@@ -201,6 +201,7 @@ public final class MultiHostManager {
     public func upsertWorkspace(_ workspace: WorkspaceRecord) throws {
         try topologyStore.upsertWorkspace(workspace)
         workspaces = topologyStore.loadActiveWorkspaces()
+        pushWorkspaceUpsert(workspace)
     }
 
     @discardableResult
@@ -215,12 +216,26 @@ public final class MultiHostManager {
             directories: directories
         )
         workspaces = topologyStore.loadActiveWorkspaces()
+        pushWorkspaceUpsert(updated)
         return updated
     }
 
     public func deleteWorkspace(id: String) throws {
+        let hostId = workspaces.first(where: { $0.id == id })?.hostId
         try topologyStore.deleteWorkspace(id: id)
         workspaces = topologyStore.loadActiveWorkspaces()
+        if let hostId, let conn = connections[hostId] {
+            Task {
+                _ = try? await conn.deleteWorkspace(id: id)
+            }
+        }
+    }
+
+    private func pushWorkspaceUpsert(_ workspace: WorkspaceRecord) {
+        guard let conn = connections[workspace.hostId] else { return }
+        Task {
+            _ = try? await conn.upsertWorkspace(workspace)
+        }
     }
 
     @discardableResult
@@ -511,6 +526,23 @@ public final class MultiHostManager {
             for ap in approvals {
                 upsertApproval(ap)
             }
+        case .workspacesLoaded(let hostId, let remoteWorkspaces):
+            if remoteWorkspaces.isEmpty {
+                let localForHost = topologyStore.loadActiveWorkspaces().filter { $0.hostId == hostId }
+                if !localForHost.isEmpty, let conn = connections[hostId] {
+                    Task {
+                        for ws in localForHost {
+                            _ = try? await conn.upsertWorkspace(ws)
+                        }
+                    }
+                    return
+                }
+            }
+            try? topologyStore.replaceWorkspaces(forHost: hostId, with: remoteWorkspaces)
+            workspaces = topologyStore.loadActiveWorkspaces()
+        case .workspacesChanged(let hostId, let remoteWorkspaces):
+            try? topologyStore.replaceWorkspaces(forHost: hostId, with: remoteWorkspaces)
+            workspaces = topologyStore.loadActiveWorkspaces()
         case .sessionSummaryChanged(let hostId, let session):
             mergeSessionSummary(session, forHost: hostId)
         case .sessionDeleted(let hostId, let sessionId):

@@ -1010,3 +1010,76 @@ async fn e2e_session_rename_and_delete_with_tombstone() {
 
     server.abort();
 }
+
+#[tokio::test]
+async fn e2e_workspace_sync_and_broadcast() {
+    let dir = tempdir().unwrap();
+    let (addr, cfg, _hub, server) = start_mock_server(dir.path(), 500).await;
+    let mut cli_mac = TestClient::connect_header(addr, "test-token-123").await;
+    let mut cli_ios = TestClient::connect_header(addr, "test-token-123").await;
+
+    let empty = cli_ios.call("x-relativity/workspaces.list", json!({})).await;
+    assert_eq!(empty["workspaces"].as_array().unwrap().len(), 0);
+
+    let upsert_res = cli_mac
+        .call(
+            "x-relativity/workspaces.upsert",
+            json!({
+                "workspace": {
+                    "id": "ws-dfly",
+                    "hostId": "ignored-client-host",
+                    "displayName": "DragonFly gfx",
+                    "directories": [
+                        { "id": "d1", "path": "/home/dev/dfly-gpu/DragonFlyBSD" },
+                        { "id": "d2", "path": "/home/dev/dfly-gpu" },
+                        { "id": "d3", "path": "/home/dev/dfly-amdgpu/DragonFlyBSD" }
+                    ],
+                    "accentColor": "purple",
+                    "icon": "terminal.fill",
+                    "pinned": true,
+                    "sortOrder": 0,
+                    "defaultExecutionMode": "worktree",
+                    "defaultHarnessId": "agy"
+                }
+            }),
+        )
+        .await;
+    assert_eq!(upsert_res["workspace"]["hostId"], json!(cfg.host_id));
+    assert_eq!(
+        upsert_res["workspace"]["directories"].as_array().unwrap().len(),
+        3
+    );
+
+    let ios_notes = cli_ios.drain_for(150).await;
+    assert!(ios_notes.iter().any(|n| {
+        n["method"] == "x-relativity/workspaces.changed"
+            && n["params"]["workspaces"].as_array().map(|a| a.len()) == Some(1)
+            && n["params"]["workspaces"][0]["directories"]
+                .as_array()
+                .map(|a| a.len())
+                == Some(3)
+    }));
+
+    let ios_listed = cli_ios.call("x-relativity/workspaces.list", json!({})).await;
+    assert_eq!(ios_listed["workspaces"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        ios_listed["workspaces"][0]["directories"].as_array().unwrap().len(),
+        3
+    );
+
+    let del_res = cli_mac
+        .call("x-relativity/workspaces.delete", json!({ "workspaceId": "ws-dfly" }))
+        .await;
+    assert_eq!(del_res["deleted"], json!(true));
+
+    let ios_del_notes = cli_ios.drain_for(150).await;
+    assert!(ios_del_notes.iter().any(|n| {
+        n["method"] == "x-relativity/workspaces.changed"
+            && n["params"]["workspaces"].as_array().map(|a| a.is_empty()) == Some(true)
+    }));
+
+    let after_del = cli_ios.call("x-relativity/workspaces.list", json!({})).await;
+    assert!(after_del["workspaces"].as_array().unwrap().is_empty());
+
+    server.abort();
+}

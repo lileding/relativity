@@ -16,6 +16,26 @@ pub enum StoreError {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct WorkspaceRecordRow {
+    pub id: String,
+    pub host_id: String,
+    pub display_name: String,
+    pub directories: Value,
+    pub accent_color: String,
+    pub icon: String,
+    pub pinned: bool,
+    pub sort_order: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_execution_mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_harness_id: Option<String>,
+    pub updated_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deleted_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SessionSummary {
     pub session_id: String,
     pub harness_id: String,
@@ -178,6 +198,20 @@ impl SqliteStore {
             CREATE TABLE IF NOT EXISTS deleted_sessions (
                 session_id TEXT PRIMARY KEY,
                 deleted_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS workspaces (
+                id TEXT PRIMARY KEY,
+                display_name TEXT NOT NULL,
+                directories_json TEXT NOT NULL,
+                accent_color TEXT NOT NULL DEFAULT 'blue',
+                icon TEXT NOT NULL DEFAULT 'folder.fill',
+                pinned INTEGER NOT NULL DEFAULT 0,
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                default_execution_mode TEXT,
+                default_harness_id TEXT,
+                updated_at TEXT NOT NULL,
+                deleted_at TEXT
             );
             "#,
         )?;
@@ -761,6 +795,86 @@ impl SqliteStore {
         )?;
         Ok(pending)
     }
+
+    pub fn list_workspaces(&self, host_id: &str) -> Result<Vec<WorkspaceRecordRow>, StoreError> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT id, display_name, directories_json, accent_color, icon, pinned, sort_order,
+                   default_execution_mode, default_harness_id, updated_at, deleted_at
+            FROM workspaces
+            WHERE deleted_at IS NULL
+            ORDER BY sort_order ASC, updated_at DESC
+            "#,
+        )?;
+        let rows = stmt.query_map([], |row| map_workspace_row(row, host_id))?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn upsert_workspace(
+        &self,
+        host_id: &str,
+        rec: &WorkspaceRecordRow,
+    ) -> Result<WorkspaceRecordRow, StoreError> {
+        let now = now_rfc3339();
+        let dirs_json = serde_json::to_string(&rec.directories)?;
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            r#"
+            INSERT INTO workspaces (
+                id, display_name, directories_json, accent_color, icon, pinned, sort_order,
+                default_execution_mode, default_harness_id, updated_at, deleted_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL)
+            ON CONFLICT(id) DO UPDATE SET
+                display_name = excluded.display_name,
+                directories_json = excluded.directories_json,
+                accent_color = excluded.accent_color,
+                icon = excluded.icon,
+                pinned = excluded.pinned,
+                sort_order = excluded.sort_order,
+                default_execution_mode = excluded.default_execution_mode,
+                default_harness_id = excluded.default_harness_id,
+                updated_at = excluded.updated_at,
+                deleted_at = NULL
+            "#,
+            params![
+                rec.id,
+                rec.display_name,
+                dirs_json,
+                rec.accent_color,
+                rec.icon,
+                if rec.pinned { 1 } else { 0 },
+                rec.sort_order,
+                rec.default_execution_mode,
+                rec.default_harness_id,
+                now,
+            ],
+        )?;
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT id, display_name, directories_json, accent_color, icon, pinned, sort_order,
+                   default_execution_mode, default_harness_id, updated_at, deleted_at
+            FROM workspaces
+            WHERE id = ?1
+            "#,
+        )?;
+        let saved = stmt.query_row(params![rec.id], |row| map_workspace_row(row, host_id))?;
+        Ok(saved)
+    }
+
+    pub fn delete_workspace(&self, workspace_id: &str) -> Result<bool, StoreError> {
+        let now = now_rfc3339();
+        let conn = self.conn.lock().unwrap();
+        let changed = conn.execute(
+            "UPDATE workspaces SET deleted_at = ?1, updated_at = ?1 WHERE id = ?2 AND deleted_at IS NULL",
+            params![now, workspace_id],
+        )?;
+        Ok(changed > 0)
+    }
 }
 
 fn map_session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary> {
@@ -812,6 +926,26 @@ fn map_approval_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ApprovalRecord>
         resolved_by: row.get(8)?,
         created_at: row.get(9)?,
         resolved_at: row.get(10)?,
+    })
+}
+
+fn map_workspace_row(row: &rusqlite::Row<'_>, host_id: &str) -> rusqlite::Result<WorkspaceRecordRow> {
+    let dirs_json: String = row.get(2)?;
+    let directories: Value =
+        serde_json::from_str(&dirs_json).unwrap_or_else(|_| Value::Array(Vec::new()));
+    Ok(WorkspaceRecordRow {
+        id: row.get(0)?,
+        host_id: host_id.to_string(),
+        display_name: row.get(1)?,
+        directories,
+        accent_color: row.get(3)?,
+        icon: row.get(4)?,
+        pinned: row.get::<_, i64>(5)? != 0,
+        sort_order: row.get(6)?,
+        default_execution_mode: row.get(7)?,
+        default_harness_id: row.get(8)?,
+        updated_at: row.get(9)?,
+        deleted_at: row.get(10)?,
     })
 }
 
@@ -950,5 +1084,52 @@ mod tests {
         assert!(!store
             .insert_discovered_session_if_absent("s1", "agy", "/tmp", Some("Reimported"), None)
             .unwrap());
+    }
+
+    #[test]
+    fn workspace_crud_and_soft_delete() {
+        let dir = tempdir().unwrap();
+        let store = SqliteStore::open(&dir.path().join("state.db")).unwrap();
+
+        let ws = WorkspaceRecordRow {
+            id: "ws-1".to_string(),
+            host_id: "host-a".to_string(),
+            display_name: "DragonFly gfx".to_string(),
+            directories: json!([
+                {"id": "d1", "path": "/home/dev/dfly-gpu/DragonFlyBSD"},
+                {"id": "d2", "path": "/home/dev/dfly-gpu"},
+                {"id": "d3", "path": "/home/dev/dfly-amdgpu/DragonFlyBSD"}
+            ]),
+            accent_color: "blue".to_string(),
+            icon: "folder.fill".to_string(),
+            pinned: true,
+            sort_order: 0,
+            default_execution_mode: Some("local".to_string()),
+            default_harness_id: Some("agy".to_string()),
+            updated_at: now_rfc3339(),
+            deleted_at: None,
+        };
+
+        let saved = store.upsert_workspace("host-a", &ws).unwrap();
+        assert_eq!(saved.host_id, "host-a");
+        assert_eq!(saved.directories.as_array().unwrap().len(), 3);
+
+        let listed = store.list_workspaces("host-a").unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].display_name, "DragonFly gfx");
+        assert_eq!(listed[0].directories.as_array().unwrap().len(), 3);
+
+        let mut updated = saved.clone();
+        updated.display_name = "DragonFly Kernel".to_string();
+        updated.pinned = false;
+        store.upsert_workspace("host-a", &updated).unwrap();
+        let listed2 = store.list_workspaces("host-a").unwrap();
+        assert_eq!(listed2.len(), 1);
+        assert_eq!(listed2[0].display_name, "DragonFly Kernel");
+        assert!(!listed2[0].pinned);
+
+        assert!(store.delete_workspace("ws-1").unwrap());
+        assert!(store.list_workspaces("host-a").unwrap().is_empty());
+        assert!(!store.delete_workspace("ws-1").unwrap());
     }
 }

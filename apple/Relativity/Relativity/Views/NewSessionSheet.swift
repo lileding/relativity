@@ -16,6 +16,7 @@ struct NewSessionSheet: View {
     @State private var selectedHarnessId: String = "agy"
 
     @State private var gitRepos: [BrowseDirectoryEntry] = []
+    @State private var nonGitDirectoryCount = 0
     @State private var isProbingGit = false
     @State private var isCreating = false
     @State private var errorMessage: String?
@@ -120,6 +121,11 @@ struct NewSessionSheet: View {
                                                 .tag(repo.path)
                                         }
                                     }
+                                    if nonGitDirectoryCount > 0 {
+                                        Text("\(nonGitDirectoryCount) non-Git \(nonGitDirectoryCount == 1 ? "directory" : "directories") excluded from Worktree mode.")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
                                 }
                             }
                         }
@@ -181,21 +187,41 @@ struct NewSessionSheet: View {
         guard let ws = activeWorkspace,
               let conn = manager.connection(for: ws.hostId) else {
             gitRepos = []
+            nonGitDirectoryCount = 0
             return
         }
         isProbingGit = true
-        var found: [BrowseDirectoryEntry] = []
+        var rawFound: [(label: String, path: String, branch: String?)] = []
+        var excluded = 0
         for dir in ws.directories {
             if let resp = try? await conn.browseDirectory(path: dir.normalizedPath), resp.isGitRepo {
-                found.append(BrowseDirectoryEntry(
-                    name: dir.displayLabel,
+                rawFound.append((
+                    label: dir.displayLabel,
                     path: resp.currentPath,
-                    isGitRepo: true,
-                    currentBranch: resp.currentBranch
+                    branch: resp.currentBranch
                 ))
+            } else {
+                excluded += 1
             }
         }
+        let labelCounts = Dictionary(grouping: rawFound, by: \.label).mapValues(\.count)
+        let found = rawFound.map { item -> BrowseDirectoryEntry in
+            let displayName: String
+            if (labelCounts[item.label] ?? 0) > 1 {
+                let parent = URL(fileURLWithPath: item.path).deletingLastPathComponent().lastPathComponent
+                displayName = (!parent.isEmpty && parent != "/") ? "\(parent)/\(item.label)" : item.path
+            } else {
+                displayName = item.label
+            }
+            return BrowseDirectoryEntry(
+                name: displayName,
+                path: item.path,
+                isGitRepo: true,
+                currentBranch: item.branch
+            )
+        }
         gitRepos = found
+        nonGitDirectoryCount = excluded
         if !found.contains(where: { $0.path == selectedRepoPath }) {
             selectedRepoPath = found.first?.path ?? ""
         }

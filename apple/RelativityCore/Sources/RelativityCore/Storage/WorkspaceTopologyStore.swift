@@ -212,6 +212,29 @@ public final class WorkspaceTopologyStore: @unchecked Sendable {
         }
     }
 
+    public func replaceWorkspaces(forHost hostId: String, with remote: [WorkspaceRecord]) throws {
+        try lock.withLock {
+            let otherHosts = readRawRecordsLocked().filter { $0.hostId != hostId }
+            let normalizedRemote = remote.map { rec in
+                WorkspaceRecord(
+                    id: rec.id,
+                    hostId: hostId,
+                    displayName: rec.displayName,
+                    directories: rec.directories,
+                    accentColor: rec.accentColor,
+                    icon: rec.icon,
+                    pinned: rec.pinned,
+                    sortOrder: rec.sortOrder,
+                    defaultExecutionMode: rec.defaultExecutionMode,
+                    defaultHarnessId: rec.defaultHarnessId,
+                    updatedAt: rec.updatedAt,
+                    deletedAt: rec.deletedAt
+                )
+            }
+            try writeRecordsLocked(otherHosts + normalizedRemote)
+        }
+    }
+
     @discardableResult
     public func mergeRemoteWorkspaces(_ incoming: [WorkspaceRecord], now: Date = Date()) throws -> [WorkspaceRecord] {
         try lock.withLock {

@@ -8,7 +8,7 @@ use crate::config::DaemonConfig;
 use crate::harness::HarnessRegistry;
 use crate::mux::ApprovalArbiter;
 use crate::store::{
-    ApprovalResolutionOutcome, EventReplay, NewSessionRecord, SqliteStore,
+    ApprovalResolutionOutcome, EventReplay, NewSessionRecord, SqliteStore, WorkspaceRecordRow,
 };
 use crate::workspace::{fs as ws_fs, worktree};
 use serde::Serialize;
@@ -425,6 +425,9 @@ impl Hub {
         let res = match method {
             "x-relativity/host.info" => Ok(json!(self.snapshot().await)),
             "x-relativity/workspaces.browse" => self.rpc_workspaces_browse(params),
+            "x-relativity/workspaces.list" => self.rpc_workspaces_list(),
+            "x-relativity/workspaces.upsert" => self.rpc_workspaces_upsert(params).await,
+            "x-relativity/workspaces.delete" => self.rpc_workspaces_delete(params).await,
             "x-relativity/sessions.list" => self.rpc_sessions_list(params),
             "x-relativity/session.rename" => self.rpc_session_rename(params).await,
             "x-relativity/session.delete" => self.rpc_session_delete(params).await,
@@ -496,6 +499,110 @@ impl Hub {
         let resp = ws_fs::browse_directory(path_opt, &self.config.workspace_roots)
             .map_err(|e| RpcError::new(-32602, e.to_string()))?;
         Ok(json!(resp))
+    }
+
+    fn rpc_workspaces_list(&self) -> Result<Value, RpcError> {
+        let workspaces = self
+            .store
+            .list_workspaces(&self.config.host_id)
+            .map_err(|e| RpcError::new(-32603, e.to_string()))?;
+        Ok(json!({ "workspaces": workspaces }))
+    }
+
+    async fn rpc_workspaces_upsert(&self, params: Value) -> Result<Value, RpcError> {
+        let ws_val = params.get("workspace").unwrap_or(&params);
+        let id = require_str(ws_val, "id")?.to_string();
+        let display_name = require_str(ws_val, "displayName")?.to_string();
+        let directories = ws_val
+            .get("directories")
+            .cloned()
+            .filter(|v| v.as_array().map(|a| !a.is_empty()).unwrap_or(false))
+            .ok_or_else(|| {
+                RpcError::new(-32602, "workspace directories must be a non-empty array")
+            })?;
+        let accent_color = ws_val
+            .get("accentColor")
+            .and_then(|v| v.as_str())
+            .unwrap_or("blue")
+            .to_string();
+        let icon = ws_val
+            .get("icon")
+            .and_then(|v| v.as_str())
+            .unwrap_or("folder.fill")
+            .to_string();
+        let pinned = ws_val
+            .get("pinned")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let sort_order = ws_val
+            .get("sortOrder")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        let default_execution_mode = ws_val
+            .get("defaultExecutionMode")
+            .and_then(|v| v.as_str())
+            .map(String::from);
+        let default_harness_id = ws_val
+            .get("defaultHarnessId")
+            .and_then(|v| v.as_str())
+            .map(String::from);
+
+        let row = WorkspaceRecordRow {
+            id,
+            host_id: self.config.host_id.clone(),
+            display_name,
+            directories,
+            accent_color,
+            icon,
+            pinned,
+            sort_order,
+            default_execution_mode,
+            default_harness_id,
+            updated_at: String::new(),
+            deleted_at: None,
+        };
+        let saved = self
+            .store
+            .upsert_workspace(&self.config.host_id, &row)
+            .map_err(|e| RpcError::new(-32603, e.to_string()))?;
+        let all = self
+            .store
+            .list_workspaces(&self.config.host_id)
+            .map_err(|e| RpcError::new(-32603, e.to_string()))?;
+        self.broadcast_all(
+            "x-relativity/workspaces.changed",
+            json!({ "workspaces": all }),
+        )
+        .await;
+        Ok(json!({ "workspace": saved }))
+    }
+
+    async fn rpc_workspaces_delete(&self, params: Value) -> Result<Value, RpcError> {
+        let workspace_id = params
+            .get("workspaceId")
+            .or_else(|| params.get("id"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| RpcError::new(-32602, "missing string field: workspaceId"))?
+            .to_string();
+
+        let deleted = self
+            .store
+            .delete_workspace(&workspace_id)
+            .map_err(|e| RpcError::new(-32603, e.to_string()))?;
+        if deleted {
+            let all = self
+                .store
+                .list_workspaces(&self.config.host_id)
+                .map_err(|e| RpcError::new(-32603, e.to_string()))?;
+            self.broadcast_all(
+                "x-relativity/workspaces.changed",
+                json!({ "workspaces": all }),
+            )
+            .await;
+        }
+        Ok(json!({ "deleted": true, "workspaceId": workspace_id }))
     }
 
     fn rpc_sessions_list(&self, params: Value) -> Result<Value, RpcError> {

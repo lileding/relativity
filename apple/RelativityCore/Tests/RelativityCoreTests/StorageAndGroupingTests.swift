@@ -194,4 +194,45 @@ final class StorageAndGroupingTests: XCTestCase {
             XCTAssertEqual(err as? WorkspaceTopologyError, .notFound)
         }
     }
+
+    func testReplaceWorkspacesIsolatesByHost() throws {
+        let topo = WorkspaceTopologyStore(backend: InMemoryKVBackend())
+        let hostA = WorkspaceRecord(
+            id: "ws-a",
+            hostId: "host-a",
+            displayName: "Host A Workspace",
+            directories: [WorkspaceDirectory(path: "/home/a/one")]
+        )
+        let hostBOld = WorkspaceRecord(
+            id: "ws-b-old",
+            hostId: "host-b",
+            displayName: "Host B Stale",
+            directories: [
+                WorkspaceDirectory(path: "/home/b/one"),
+                WorkspaceDirectory(path: "/home/b/two")
+            ]
+        )
+        try topo.upsertWorkspace(hostA)
+        try topo.upsertWorkspace(hostBOld)
+
+        let hostBSynced = WorkspaceRecord(
+            id: "ws-b-synced",
+            hostId: "ignored-host",
+            displayName: "DragonFly gfx",
+            directories: [
+                WorkspaceDirectory(path: "/home/dev/dfly-gpu/DragonFlyBSD"),
+                WorkspaceDirectory(path: "/home/dev/dfly-gpu"),
+                WorkspaceDirectory(path: "/home/dev/dfly-amdgpu/DragonFlyBSD")
+            ]
+        )
+        try topo.replaceWorkspaces(forHost: "host-b", with: [hostBSynced])
+
+        let active = topo.loadActiveWorkspaces()
+        XCTAssertEqual(active.count, 2)
+        XCTAssertTrue(active.contains(where: { $0.id == "ws-a" && $0.hostId == "host-a" }))
+        let dfly = try XCTUnwrap(active.first(where: { $0.id == "ws-b-synced" }))
+        XCTAssertEqual(dfly.hostId, "host-b")
+        XCTAssertEqual(dfly.directories.count, 3)
+        XCTAssertFalse(active.contains(where: { $0.id == "ws-b-old" }))
+    }
 }

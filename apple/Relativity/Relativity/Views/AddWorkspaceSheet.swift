@@ -235,48 +235,50 @@ struct AddWorkspaceSheet: View {
                 VStack(spacing: 10) {
                     Divider()
 
-                    if !directories.isEmpty {
-                        Button {
-                            withAnimation(.easeInOut(duration: 0.18)) {
-                                isSelectionExpanded.toggle()
-                            }
-                        } label: {
-                            HStack(spacing: 8) {
-                                Image(systemName: "folder.fill")
-                                    .foregroundStyle(Color.accentColor)
-                                Text("\(directories.count) \(directories.count == 1 ? "folder" : "folders") selected")
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(.primary)
-                                if let primary = directories.first {
-                                    Text("(\(chipLabel(for: primary)) primary)")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
+                    if !isEditing {
+                        if !directories.isEmpty {
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.18)) {
+                                    isSelectionExpanded.toggle()
                                 }
-                                Spacer()
-                                Image(systemName: isSelectionExpanded ? "chevron.down" : "chevron.up")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.secondary)
-                            }
-                            .frame(minHeight: 34)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-
-                        if isSelectionExpanded {
-                            ScrollView(.horizontal, showsIndicators: false) {
+                            } label: {
                                 HStack(spacing: 8) {
-                                    ForEach(Array(directories.enumerated()), id: \.element.id) { idx, dir in
-                                        selectedChip(dir: dir, index: idx)
+                                    Image(systemName: "folder.fill")
+                                        .foregroundStyle(Color.accentColor)
+                                    Text("\(directories.count) \(directories.count == 1 ? "folder" : "folders") selected")
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundStyle(.primary)
+                                    if let primary = directories.first {
+                                        Text("(\(chipLabel(for: primary)) primary)")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer()
+                                    Image(systemName: isSelectionExpanded ? "chevron.down" : "chevron.up")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                }
+                                .frame(minHeight: 34)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+
+                            if isSelectionExpanded {
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 8) {
+                                        ForEach(Array(directories.enumerated()), id: \.element.id) { idx, dir in
+                                            selectedChip(dir: dir, index: idx)
+                                        }
                                     }
                                 }
                             }
+                        } else {
+                            Text("Add a folder to create this workspace.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         }
-                    } else {
-                        Text("Add a folder to create this workspace.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
 
                     if let saveError {
@@ -804,7 +806,7 @@ struct AddWorkspaceSheet: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             } else {
-                ScrollView {
+                ScrollView(.vertical, showsIndicators: true) {
                     VStack(spacing: 0) {
                         ForEach(Array(directories.enumerated()), id: \.element.id) { idx, dir in
                             if idx > 0 {
@@ -881,7 +883,7 @@ struct AddWorkspaceSheet: View {
                         }
                     }
                 }
-                .frame(maxHeight: 132)
+                .frame(maxHeight: 220)
                 .background(
                     Color.primary.opacity(0.05),
                     in: RoundedRectangle(cornerRadius: 10, style: .continuous)

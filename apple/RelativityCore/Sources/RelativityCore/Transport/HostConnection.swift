@@ -5,6 +5,8 @@ public enum HostEvent: Sendable {
     case stateChanged(hostId: String, state: HostConnectionState)
     case hostInfoLoaded(hostId: String, info: HostInfo)
     case sessionsLoaded(hostId: String, sessions: [SessionSummary], pendingApprovals: [ScopedApproval])
+    case workspacesLoaded(hostId: String, workspaces: [WorkspaceRecord])
+    case workspacesChanged(hostId: String, workspaces: [WorkspaceRecord])
     case sessionSummaryChanged(hostId: String, session: SessionSummary)
     case sessionDeleted(hostId: String, sessionId: String)
     case sessionUpdate(hostId: String, envelope: SessionUpdateEnvelope)
@@ -346,6 +348,32 @@ public actor HostConnection {
         )
     }
 
+    public func listWorkspaces() async throws -> [WorkspaceRecord] {
+        let res = try await call(method: "x-relativity/workspaces.list", params: .object([:]))
+        guard let listVal = res["workspaces"] else { return [] }
+        return try Self.decodeWorkspaceValue([WorkspaceRecord].self, from: listVal)
+    }
+
+    @discardableResult
+    public func upsertWorkspace(_ workspace: WorkspaceRecord) async throws -> WorkspaceRecord {
+        let encoded = try Self.encodeWorkspaceValue(workspace)
+        let res = try await call(
+            method: "x-relativity/workspaces.upsert",
+            params: .object(["workspace": encoded])
+        )
+        guard let wsVal = res["workspace"] else {
+            throw HostConnectionError.rpc(RpcError(code: -32603, message: "missing workspace in upsert response"))
+        }
+        return try Self.decodeWorkspaceValue(WorkspaceRecord.self, from: wsVal)
+    }
+
+    public func deleteWorkspace(id: String) async throws {
+        _ = try await call(
+            method: "x-relativity/workspaces.delete",
+            params: .object(["workspaceId": .string(id)])
+        )
+    }
+
     public func loadSession(sessionId: String, cwd: String) async throws -> JSONValue {
         try await call(
             method: "session/load",
@@ -669,6 +697,10 @@ public actor HostConnection {
             let (sessions, approvals) = try await listSessions(includeClosed: false)
             await onEvent(.sessionsLoaded(hostId: hostId, sessions: sessions, pendingApprovals: approvals))
 
+            if let remoteWorkspaces = try? await listWorkspaces() {
+                await onEvent(.workspacesLoaded(hostId: hostId, workspaces: remoteWorkspaces))
+            }
+
             if let sid = activeSubscribedSessionId {
                 let cursor = await activeAfterSeqProvider?(sid) ?? 0
                 let sub = try await subscribeSession(sessionId: sid, afterSeq: cursor)
@@ -715,6 +747,11 @@ public actor HostConnection {
             if let sessionId = params["sessionId"]?.stringValue {
                 await onEvent(.sessionDeleted(hostId: hostId, sessionId: sessionId))
             }
+        case "x-relativity/workspaces.changed":
+            if let listVal = params["workspaces"],
+               let list = try? Self.decodeWorkspaceValue([WorkspaceRecord].self, from: listVal) {
+                await onEvent(.workspacesChanged(hostId: hostId, workspaces: list))
+            }
         case "x-relativity/permission.requested":
             if let approvalId = params["approvalId"]?.stringValue,
                let sessionId = params["sessionId"]?.stringValue,
@@ -747,5 +784,44 @@ public actor HostConnection {
         default:
             break
         }
+    }
+
+    private static let workspaceEncoder: JSONEncoder = {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        return encoder
+    }()
+
+    private static let workspaceDecoder: JSONDecoder = {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .custom { decoder in
+            let container = try decoder.singleValueContainer()
+            let str = try container.decode(String.self)
+            let fracFormatter = ISO8601DateFormatter()
+            fracFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            if let date = fracFormatter.date(from: str) {
+                return date
+            }
+            let stdFormatter = ISO8601DateFormatter()
+            stdFormatter.formatOptions = [.withInternetDateTime]
+            if let date = stdFormatter.date(from: str) {
+                return date
+            }
+            throw DecodingError.dataCorruptedError(
+                in: container,
+                debugDescription: "Invalid ISO8601 date string: \(str)"
+            )
+        }
+        return decoder
+    }()
+
+    private static func encodeWorkspaceValue<T: Encodable>(_ value: T) throws -> JSONValue {
+        let data = try workspaceEncoder.encode(value)
+        return try JSONDecoder().decode(JSONValue.self, from: data)
+    }
+
+    private static func decodeWorkspaceValue<T: Decodable>(_ type: T.Type, from jsonValue: JSONValue) throws -> T {
+        let data = try JSONEncoder().encode(jsonValue)
+        return try workspaceDecoder.decode(type, from: data)
     }
 }
