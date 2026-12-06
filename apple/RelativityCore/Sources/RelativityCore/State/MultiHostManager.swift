@@ -330,11 +330,19 @@ public final class MultiHostManager {
         return scoped
     }
 
-    public func sendPrompt(to scopedId: ScopedSessionID, text: String) async throws {
+    public func sendPrompt(
+        to scopedId: ScopedSessionID,
+        text: String,
+        attachments: [PromptAttachment] = []
+    ) async throws {
         guard let conn = connections[scopedId.hostId] else {
             throw HostConnectionError.notConnected
         }
-        _ = try await conn.sendPrompt(sessionId: scopedId.sessionId, text: text)
+        _ = try await conn.sendPrompt(
+            sessionId: scopedId.sessionId,
+            text: text,
+            attachments: attachments
+        )
     }
 
     public func cancelSession(_ scopedId: ScopedSessionID) async throws {

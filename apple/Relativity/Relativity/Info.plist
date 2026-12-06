@@ -24,5 +24,9 @@
 	<string>Relativity uses the camera to scan pairing QR codes printed by relativityd.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Relativity connects to relativityd peers over Tailscale and your local network.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Relativity uses the microphone for voice dictation in the message composer.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Relativity uses speech recognition to transcribe voice input into prompts.</string>
 </dict>
 </plist>

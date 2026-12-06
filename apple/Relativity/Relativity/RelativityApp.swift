@@ -85,6 +85,7 @@ private enum ActiveModal: Identifiable {
     case newChat
     case newWorkspaceSession(WorkspaceRecord)
     case addWorkspace
+    case pairHost
     case hostsManager
     case quickSwitcher
     case approvalDetail(ScopedApproval)
@@ -94,6 +95,7 @@ private enum ActiveModal: Identifiable {
         case .newChat: return "newChat"
         case .newWorkspaceSession(let ws): return "newWs:\(ws.id)"
         case .addWorkspace: return "addWs"
+        case .pairHost: return "pairHost"
         case .hostsManager: return "hosts"
         case .quickSwitcher: return "quick"
         case .approvalDetail(let ap): return "ap:\(ap.id.hostId):\(ap.id.approvalId)"
@@ -110,6 +112,7 @@ struct OverviewWorkspaceView: View {
     #endif
 
     @State private var selectedSession: ScopedSessionID?
+    @State private var selectedHostFilterId: String? = nil
     @State private var showDiffInspector = false
     @State private var activeModal: ActiveModal?
 
@@ -126,6 +129,7 @@ struct OverviewWorkspaceView: View {
                 manager: manager,
                 selection: $selectedSession,
                 fixedHostId: fixedHostId,
+                externalHostFilterId: fixedHostId == nil ? $selectedHostFilterId : nil,
                 onNewChat: { activeModal = .newChat },
                 onNewWorkspaceSession: { ws in activeModal = .newWorkspaceSession(ws) },
                 onAddWorkspace: { activeModal = .addWorkspace },
@@ -135,30 +139,91 @@ struct OverviewWorkspaceView: View {
             .safeAreaInset(edge: .bottom) {
                 VStack(spacing: 0) {
                     Divider()
-                    Button {
-                        activeModal = .hostsManager
-                    } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: "server.rack")
-                                .foregroundStyle(.secondary)
-                            Text("Hosts")
-                                .font(.subheadline.weight(.medium))
-                            Spacer()
-                            let onlineCount = manager.onlineHostIds.count
-                            HStack(spacing: 5) {
+                    if manager.hosts.isEmpty {
+                        Button {
+                            activeModal = .pairHost
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "plus.circle.fill")
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundStyle(Color.accentColor)
+                                Text("Add Host")
+                                    .font(.subheadline.weight(.semibold))
+                                Spacer()
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        let activeHost = selectedHostFilterId.flatMap { id in manager.hosts.first(where: { $0.id == id }) }
+                        let onlineCount = manager.onlineHostIds.count
+                        let activeOnline = activeHost.map { manager.hostStates[$0.id]?.isConnected == true } ?? (onlineCount > 0)
+
+                        Menu {
+                            Button {
+                                selectedHostFilterId = nil
+                            } label: {
+                                HStack {
+                                    Text("All Hosts")
+                                    if selectedHostFilterId == nil {
+                                        Image(systemName: "checkmark")
+                                    }
+                                }
+                            }
+
+                            ForEach(manager.hosts) { host in
+                                let isOnline = manager.hostStates[host.id]?.isConnected == true
+                                Button {
+                                    selectedHostFilterId = host.id
+                                } label: {
+                                    HStack {
+                                        Text("\(host.displayName)\(isOnline ? "" : " (Offline)")")
+                                        if selectedHostFilterId == host.id {
+                                            Image(systemName: "checkmark")
+                                        }
+                                    }
+                                }
+                            }
+
+                            Divider()
+
+                            Button {
+                                activeModal = .pairHost
+                            } label: {
+                                Label("Add Host...", systemImage: "plus.circle")
+                            }
+
+                            Button {
+                                activeModal = .hostsManager
+                            } label: {
+                                Label("Manage Hosts...", systemImage: "server.rack")
+                            }
+                        } label: {
+                            HStack(spacing: 8) {
                                 Circle()
-                                    .fill(onlineCount > 0 ? Color.green : Color.gray)
-                                    .frame(width: 6, height: 6)
+                                    .fill(activeOnline ? Color.green : Color.gray)
+                                    .frame(width: 7, height: 7)
+                                Text(activeHost?.displayName ?? "All Hosts")
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                Spacer()
                                 Text("\(onlineCount)/\(manager.hosts.count)")
                                     .font(.caption.monospacedDigit())
                                     .foregroundStyle(.secondary)
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
                             }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .contentShape(Rectangle())
                         }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .contentShape(Rectangle())
+                        .menuStyle(.borderlessButton)
+                        .menuIndicator(.hidden)
                     }
-                    .buttonStyle(.plain)
                 }
                 .background(.bar)
             }
@@ -236,6 +301,8 @@ struct OverviewWorkspaceView: View {
                 }
             case .addWorkspace:
                 AddWorkspaceSheet(manager: manager)
+            case .pairHost:
+                PairHostSheet(manager: manager)
             case .hostsManager:
                 NavigationStack {
                     HostsListView(manager: manager, onOpenHostWindow: openHostWindowAction)

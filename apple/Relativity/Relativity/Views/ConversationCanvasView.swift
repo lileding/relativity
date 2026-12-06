@@ -61,6 +61,7 @@ struct ConversationCanvasView: View {
                         Color.clear.frame(height: 1).id("BOTTOM_ANCHOR")
                     }
                     .padding()
+                    .padding(.bottom, 8)
                 }
                 .onChange(of: items.count) { _, _ in
                     withAnimation(.easeOut(duration: 0.15)) {
@@ -68,15 +69,18 @@ struct ConversationCanvasView: View {
                     }
                 }
             }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                VStack(spacing: 4) {
+                    if let actionError {
+                        Text(actionError)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                            .padding(.horizontal)
+                    }
 
-            if let actionError {
-                Text(actionError)
-                    .font(.caption)
-                    .foregroundStyle(.red)
-                    .padding(.horizontal)
+                    ComposerBarView(manager: manager, scopedId: scopedId, summary: summary)
+                }
             }
-
-            ComposerBarView(manager: manager, scopedId: scopedId, summary: summary)
         }
         .navigationTitle(summary?.title ?? "Conversation")
         #if os(iOS)

@@ -124,6 +124,28 @@ public struct ConfigOption: Codable, Sendable, Equatable, Hashable, Identifiable
     }
 }
 
+public struct PromptAttachment: Identifiable, Equatable, Sendable {
+    public let id: UUID
+    public let filename: String
+    public let mimeType: String
+    public let data: Data
+    public let isImage: Bool
+
+    public init(
+        id: UUID = UUID(),
+        filename: String,
+        mimeType: String,
+        data: Data,
+        isImage: Bool
+    ) {
+        self.id = id
+        self.filename = filename
+        self.mimeType = mimeType
+        self.data = data
+        self.isImage = isImage
+    }
+}
+
 public struct SessionModeInfo: Codable, Sendable, Equatable, Hashable, Identifiable {
     public let id: String
     public let name: String

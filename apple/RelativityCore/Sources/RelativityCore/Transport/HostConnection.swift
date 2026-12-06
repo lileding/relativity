@@ -256,17 +256,55 @@ public actor HostConnection {
         )
     }
 
-    public func sendPrompt(sessionId: String, text: String) async throws -> JSONValue {
-        try await call(
+    public func sendPrompt(
+        sessionId: String,
+        text: String,
+        attachments: [PromptAttachment] = []
+    ) async throws -> JSONValue {
+        var displayText = text
+        if !attachments.isEmpty {
+            let names = attachments.map(\.filename).joined(separator: ", ")
+            let suffix = "[Attachments: \(names)]"
+            displayText = text.isEmpty ? suffix : "\(text)\n\n\(suffix)"
+        }
+
+        var promptBlocks: [JSONValue] = [
+            .object([
+                "type": .string("text"),
+                "text": .string(displayText)
+            ])
+        ]
+
+        for attachment in attachments {
+            if attachment.isImage {
+                promptBlocks.append(.object([
+                    "type": .string("image"),
+                    "data": .string(attachment.data.base64EncodedString()),
+                    "mimeType": .string(attachment.mimeType)
+                ]))
+            } else if attachment.data.count <= 256 * 1024,
+                      let utf8Text = String(data: attachment.data, encoding: .utf8) {
+                promptBlocks.append(.object([
+                    "type": .string("text"),
+                    "text": .string("--- File: \(attachment.filename) ---\n\(utf8Text)")
+                ]))
+            } else {
+                promptBlocks.append(.object([
+                    "type": .string("resource"),
+                    "resource": .object([
+                        "uri": .string("file:///\(attachment.filename)"),
+                        "mimeType": .string(attachment.mimeType),
+                        "blob": .string(attachment.data.base64EncodedString())
+                    ])
+                ]))
+            }
+        }
+
+        return try await call(
             method: "session/prompt",
             params: .object([
                 "sessionId": .string(sessionId),
-                "prompt": .array([
-                    .object([
-                        "type": .string("text"),
-                        "text": .string(text)
-                    ])
-                ])
+                "prompt": .array(promptBlocks)
             ]),
             timeoutSeconds: 600
         )

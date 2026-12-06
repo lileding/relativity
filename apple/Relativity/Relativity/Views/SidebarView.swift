@@ -11,6 +11,7 @@ struct SidebarView: View {
     let manager: MultiHostManager
     @Binding var selection: ScopedSessionID?
     var fixedHostId: String? = nil
+    var externalHostFilterId: Binding<String?>? = nil
     var scope: SidebarScope = .all
     var onNewChat: () -> Void
     var onNewWorkspaceSession: (WorkspaceRecord) -> Void
@@ -21,7 +22,7 @@ struct SidebarView: View {
     @State private var searchText: String = ""
 
     private var effectiveHostFilter: String? {
-        fixedHostId ?? hostFilterId
+        fixedHostId ?? externalHostFilterId?.wrappedValue ?? hostFilterId
     }
 
     private var grouping: WorkspaceGroupingResult {
@@ -47,7 +48,49 @@ struct SidebarView: View {
 
     var body: some View {
         List {
-            if fixedHostId == nil && manager.hosts.count > 1 {
+            if scope == .all {
+                HStack(spacing: 8) {
+                    Button(action: onNewChat) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "square.and.pencil")
+                                .font(.system(size: 14, weight: .semibold))
+                            Text("New Chat")
+                                .font(.subheadline.weight(.medium))
+                                .lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 7)
+                        .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
+                        )
+                    }
+                    .buttonStyle(.plain)
+
+                    Button(action: onAddWorkspace) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "folder.badge.plus")
+                                .font(.system(size: 14, weight: .semibold))
+                            Text("Workspace")
+                                .font(.subheadline.weight(.medium))
+                                .lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 7)
+                        .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+                .listRowInsets(EdgeInsets(top: 4, leading: 10, bottom: 6, trailing: 10))
+                .listRowBackground(Color.clear)
+            }
+
+            if fixedHostId == nil && externalHostFilterId == nil && manager.hosts.count > 1 {
                 hostFilterSection
             }
 
@@ -111,7 +154,9 @@ struct SidebarView: View {
                             onNewChat()
                         } label: {
                             Image(systemName: "plus")
-                                .font(.caption.weight(.semibold))
+                                .font(.system(size: 15, weight: .semibold))
+                                .frame(width: 24, height: 24)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .help("New Global Chat")
@@ -147,7 +192,9 @@ struct SidebarView: View {
                             onAddWorkspace()
                         } label: {
                             Image(systemName: "folder.badge.plus")
-                                .font(.caption.weight(.semibold))
+                                .font(.system(size: 15, weight: .semibold))
+                                .frame(width: 24, height: 24)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .help("Add Workspace")
