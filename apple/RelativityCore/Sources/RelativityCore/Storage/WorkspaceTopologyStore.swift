@@ -39,34 +39,64 @@ public final class InMemoryKVBackend: UbiquitousKVBackend, @unchecked Sendable {
 }
 
 public final class AppleUbiquitousKVBackend: UbiquitousKVBackend, @unchecked Sendable {
-    public init() {}
+    private let defaults: UserDefaults
+    private let useUbiquitousStore: Bool
+
+    public convenience init() {
+        self.init(defaults: .standard, useUbiquitousStore: true)
+    }
+
+    public init(defaults: UserDefaults, useUbiquitousStore: Bool) {
+        self.defaults = defaults
+        self.useUbiquitousStore = useUbiquitousStore
+    }
 
     public func data(forKey key: String) -> Data? {
-        NSUbiquitousKeyValueStore.default.data(forKey: key)
+        if useUbiquitousStore, let data = NSUbiquitousKeyValueStore.default.data(forKey: key) {
+            return data
+        }
+        return defaults.data(forKey: key)
     }
 
     public func set(_ data: Data?, forKey key: String) {
         if let data {
-            NSUbiquitousKeyValueStore.default.set(data, forKey: key)
+            defaults.set(data, forKey: key)
+            if useUbiquitousStore {
+                NSUbiquitousKeyValueStore.default.set(data, forKey: key)
+            }
         } else {
-            NSUbiquitousKeyValueStore.default.removeObject(forKey: key)
+            defaults.removeObject(forKey: key)
+            if useUbiquitousStore {
+                NSUbiquitousKeyValueStore.default.removeObject(forKey: key)
+            }
         }
     }
 
     public func string(forKey key: String) -> String? {
-        NSUbiquitousKeyValueStore.default.string(forKey: key)
+        if useUbiquitousStore, let value = NSUbiquitousKeyValueStore.default.string(forKey: key) {
+            return value
+        }
+        return defaults.string(forKey: key)
     }
 
     public func setString(_ value: String?, forKey key: String) {
         if let value {
-            NSUbiquitousKeyValueStore.default.set(value, forKey: key)
+            defaults.set(value, forKey: key)
+            if useUbiquitousStore {
+                NSUbiquitousKeyValueStore.default.set(value, forKey: key)
+            }
         } else {
-            NSUbiquitousKeyValueStore.default.removeObject(forKey: key)
+            defaults.removeObject(forKey: key)
+            if useUbiquitousStore {
+                NSUbiquitousKeyValueStore.default.removeObject(forKey: key)
+            }
         }
     }
 
     public func synchronize() {
-        NSUbiquitousKeyValueStore.default.synchronize()
+        if useUbiquitousStore {
+            _ = NSUbiquitousKeyValueStore.default.synchronize()
+        }
     }
 }
 

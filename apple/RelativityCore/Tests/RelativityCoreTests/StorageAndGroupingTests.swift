@@ -122,4 +122,29 @@ final class StorageAndGroupingTests: XCTestCase {
         XCTAssertEqual(loaded?.lastAppliedSeq, 3)
         XCTAssertEqual(loaded?.items.first?.text, "cached")
     }
+
+    func testAppleUbiquitousKVBackendLocalFallbackPersistence() throws {
+        let suiteName = "dev.relativity.test.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let backend1 = AppleUbiquitousKVBackend(defaults: defaults, useUbiquitousStore: false)
+        let store1 = WorkspaceTopologyStore(backend: backend1)
+        let workspace = WorkspaceRecord(
+            id: "ws-local",
+            hostId: "h-mac",
+            displayName: "Local Workspace",
+            directories: [WorkspaceDirectory(path: "/Users/dev/relativity")],
+            pinned: true
+        )
+        try store1.upsertWorkspace(workspace)
+        store1.defaultChatHostId = "h-mac"
+
+        let backend2 = AppleUbiquitousKVBackend(defaults: defaults, useUbiquitousStore: false)
+        let store2 = WorkspaceTopologyStore(backend: backend2)
+        let loaded = store2.loadActiveWorkspaces()
+        XCTAssertEqual(loaded.map(\.id), ["ws-local"])
+        XCTAssertEqual(loaded.first?.displayName, "Local Workspace")
+        XCTAssertEqual(store2.defaultChatHostId, "h-mac")
+    }
 }

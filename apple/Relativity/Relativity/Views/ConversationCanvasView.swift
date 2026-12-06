@@ -191,8 +191,9 @@ private struct TimelineItemRow: View {
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
             }
+            .tint(.secondary)
             .padding(10)
-            .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 10))
+            .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 10))
 
         case .tool:
             if let tc = item.toolCall {
@@ -236,6 +237,7 @@ private struct TimelineItemRow: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+                .tint(.secondary)
                 .padding(10)
                 .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
             }

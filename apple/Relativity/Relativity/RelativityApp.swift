@@ -131,6 +131,7 @@ struct OverviewWorkspaceView: View {
                 onAddWorkspace: { activeModal = .addWorkspace },
                 onOpenHostWindow: openHostWindowAction
             )
+            .navigationSplitViewColumnWidth(min: 220, ideal: 265, max: 360)
             .toolbar {
                 ToolbarItemGroup(placement: .primaryAction) {
                     Button {
@@ -329,6 +330,7 @@ struct AdaptiveMobileRootView: View {
                                 scopedId: sid,
                                 onToggleDiff: { showDiffSheet = true }
                             )
+                            .toolbar(.hidden, for: .tabBar)
                             .sheet(isPresented: $showDiffSheet) {
                                 if let summary = manager.sessionSummary(for: sid) {
                                     NavigationStack {

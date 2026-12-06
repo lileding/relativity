@@ -44,7 +44,9 @@ public final class InMemorySecretBackend: KeyValueSecretBackend, @unchecked Send
     }
 }
 
-/// iCloud-synchronized Keychain backend (`kSecAttrSynchronizable = true`).
+/// iCloud-synchronized Keychain backend (`kSecAttrSynchronizable = true`),
+/// with automatic fallback to local non-synchronizable Keychain when iCloud
+/// Keychain entitlements are absent (e.g., free Personal Team builds).
 public final class AppleKeychainBackend: KeyValueSecretBackend, @unchecked Sendable {
     private let service: String
     private let accessGroup: String?
@@ -60,7 +62,7 @@ public final class AppleKeychainBackend: KeyValueSecretBackend, @unchecked Senda
         self.synchronizable = synchronizable
     }
 
-    private func baseQuery(account: String) -> [String: Any] {
+    private func baseQuery(account: String, sync: Bool) -> [String: Any] {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -69,14 +71,14 @@ public final class AppleKeychainBackend: KeyValueSecretBackend, @unchecked Senda
         if let accessGroup {
             query[kSecAttrAccessGroup as String] = accessGroup
         }
-        if synchronizable {
+        if sync {
             query[kSecAttrSynchronizable as String] = kCFBooleanTrue as Any
         }
         return query
     }
 
-    public func read(account: String) -> Data? {
-        var query = baseQuery(account: account)
+    private func readItem(account: String, sync: Bool) -> Data? {
+        var query = baseQuery(account: account, sync: sync)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: AnyObject?
@@ -85,26 +87,60 @@ public final class AppleKeychainBackend: KeyValueSecretBackend, @unchecked Senda
         return result as? Data
     }
 
-    public func write(_ data: Data, account: String) throws {
-        let query = baseQuery(account: account)
+    private func writeItem(_ data: Data, account: String, sync: Bool) -> OSStatus {
+        let query = baseQuery(account: account, sync: sync)
         let update: [String: Any] = [kSecValueData as String: data]
         let status = SecItemUpdate(query as CFDictionary, update as CFDictionary)
         if status == errSecItemNotFound {
             var addQuery = query
             addQuery[kSecValueData as String] = data
             addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-            let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
-            guard addStatus == errSecSuccess else {
-                throw SecretStoreError.osStatus(addStatus)
+            return SecItemAdd(addQuery as CFDictionary, nil)
+        }
+        return status
+    }
+
+    private func deleteItem(account: String, sync: Bool) {
+        let query = baseQuery(account: account, sync: sync)
+        SecItemDelete(query as CFDictionary)
+    }
+
+    public func read(account: String) -> Data? {
+        if synchronizable {
+            if let synced = readItem(account: account, sync: true) {
+                return synced
             }
-        } else if status != errSecSuccess {
+        }
+        return readItem(account: account, sync: false)
+    }
+
+    public func write(_ data: Data, account: String) throws {
+        if synchronizable {
+            let status = writeItem(data, account: account, sync: true)
+            if status == errSecSuccess {
+                return
+            }
+            if status == errSecMissingEntitlement || status == errSecUnimplemented || status == errSecParam {
+                let fallbackStatus = writeItem(data, account: account, sync: false)
+                guard fallbackStatus == errSecSuccess else {
+                    throw SecretStoreError.osStatus(fallbackStatus)
+                }
+                return
+            }
+            throw SecretStoreError.osStatus(status)
+        }
+
+        let status = writeItem(data, account: account, sync: false)
+        guard status == errSecSuccess else {
             throw SecretStoreError.osStatus(status)
         }
     }
 
     public func delete(account: String) {
-        let query = baseQuery(account: account)
-        SecItemDelete(query as CFDictionary)
+        if synchronizable {
+            deleteItem(account: account, sync: true)
+        }
+        deleteItem(account: account, sync: false)
     }
 }
 

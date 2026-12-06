@@ -82,18 +82,27 @@ struct ComposerBarView: View {
                             } label: {
                                 let activeLabel = opt.options.first(where: { $0.value == opt.currentValue })?.name ?? opt.currentValue
                                 HStack(spacing: 4) {
+                                    #if os(macOS)
                                     Text(opt.name + ":")
                                         .foregroundStyle(.secondary)
+                                    #endif
                                     Text(activeLabel)
                                         .fontWeight(.medium)
+                                        .foregroundStyle(.primary)
                                     Image(systemName: "chevron.up.chevron.down")
                                         .font(.caption2)
+                                        .foregroundStyle(.secondary)
                                 }
                                 .font(.caption)
+                                #if os(iOS)
+                                .padding(.horizontal, 9)
+                                #else
                                 .padding(.horizontal, 10)
+                                #endif
                                 .padding(.vertical, 5)
                                 .background(Color.primary.opacity(0.06), in: Capsule())
                             }
+                            .tint(.primary)
                             .disabled(!isHostOnline)
                         }
 
@@ -149,6 +158,7 @@ struct ComposerBarView: View {
                 } label: {
                     Image(systemName: isRunning ? "arrow.triangle.turn.up.right.circle.fill" : "arrow.up.circle.fill")
                         .font(.title2)
+                        .foregroundStyle(isRunning ? Color.orange : Color.accentColor)
                 }
                 .buttonStyle(.plain)
                 .disabled(!isHostOnline || draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSending)
