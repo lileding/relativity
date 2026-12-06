@@ -1,36 +1,8 @@
 import XCTest
+import SwiftUI
 @testable import RelativityCore
 
 final class RenderingTests: XCTestCase {
-    func testMarkdownParserExtractsBlocks() {
-        let md = """
-        # Title
-
-        Intro paragraph.
-
-        ```swift
-        let x = 1
-        ```
-
-        - Item one
-        > Quote line
-        """
-        let blocks = MarkdownParser.parse(md)
-        XCTAssertEqual(blocks.count, 5)
-        if case .heading(_, let level, let text) = blocks[0] {
-            XCTAssertEqual(level, 1)
-            XCTAssertEqual(text, "Title")
-        } else {
-            XCTFail("Expected heading")
-        }
-        if case .codeBlock(_, let lang, let code) = blocks[2] {
-            XCTAssertEqual(lang, "swift")
-            XCTAssertEqual(code, "let x = 1")
-        } else {
-            XCTFail("Expected codeBlock")
-        }
-    }
-
     func testDiffParserTracksMultipleFilesAndLineNumbers() {
         let diff = """
         diff --git a/src/main.rs b/src/main.rs
@@ -61,53 +33,122 @@ final class RenderingTests: XCTestCase {
         XCTAssertEqual(lines[2].newLineNumber, 11)
     }
 
-    func testMarkdownParserParsesGFMTablesThematicBreaksAndNestedLists() {
+    func testConversationTimelineProjectsActivityRunsAndPreservesOrder() {
+        var items: [TimelineItem] = [
+            TimelineItem(id: "u1", role: .user, text: "Summarize this project", firstSeq: 1, lastSeq: 1),
+            TimelineItem(id: "th1", role: .thought, text: "Checking repository files", firstSeq: 2, lastSeq: 2, timestamp: "2026-12-06T15:00:00Z")
+        ]
+        for idx in 1...30 {
+            let seq = UInt64(2 + idx)
+            let status = idx == 29 ? "failed" : (idx == 30 ? "in_progress" : "completed")
+            items.append(
+                TimelineItem(
+                    id: "tc-\(idx)",
+                    role: .tool,
+                    text: "",
+                    toolCall: TimelineToolCall(
+                        toolCallId: "tc-\(idx)",
+                        name: "read_file",
+                        kind: "read",
+                        title: "File src/file_\(idx).c",
+                        status: status
+                    ),
+                    firstSeq: seq,
+                    lastSeq: seq
+                )
+            )
+        }
+        items.append(TimelineItem(id: "a1", role: .assistant, text: "Initial overview.", firstSeq: 33, lastSeq: 33))
+        items.append(
+            TimelineItem(
+                id: "tc-31",
+                role: .tool,
+                text: "",
+                toolCall: TimelineToolCall(
+                    toolCallId: "tc-31",
+                    name: "run_command",
+                    kind: "execute",
+                    title: "git status",
+                    status: "completed"
+                ),
+                firstSeq: 34,
+                lastSeq: 34
+            )
+        )
+        items.append(TimelineItem(id: "a2", role: .assistant, text: "Final summary.", firstSeq: 35, lastSeq: 35))
+
+        let entries = ConversationTimeline.project(items)
+        XCTAssertEqual(entries.count, 5)
+
+        guard case .message(let m0) = entries[0],
+              case .activityRun(let run1) = entries[1],
+              case .message(let m2) = entries[2],
+              case .activityRun(let run2) = entries[3],
+              case .message(let m4) = entries[4] else {
+            return XCTFail("Unexpected projected structure")
+        }
+
+        XCTAssertEqual(m0.id, "u1")
+        XCTAssertEqual(run1.id, "run:2")
+        XCTAssertEqual(run1.stepCount, 31)
+        XCTAssertEqual(run1.thoughtCount, 1)
+        XCTAssertEqual(run1.completedToolCount, 28)
+        XCTAssertEqual(run1.failedToolCount, 1)
+        XCTAssertEqual(run1.activeToolCount, 1)
+        XCTAssertEqual(run1.latestActiveItem?.id, "tc-30")
+        XCTAssertNotNil(run1.startedAt)
+        XCTAssertEqual(m2.id, "a1")
+        XCTAssertEqual(run2.id, "run:34")
+        XCTAssertEqual(run2.stepCount, 1)
+        XCTAssertEqual(m4.id, "a2")
+
+        // Simulate late update completing an earlier tool in run1; run IDs and step count stay stable.
+        if let idx = items.firstIndex(where: { $0.id == "tc-30" }) {
+            items[idx].toolCall?.status = "completed"
+            items[idx].lastSeq = 36
+        }
+        let updated = ConversationTimeline.project(items)
+        guard case .activityRun(let run1Updated) = updated[1] else {
+            return XCTFail("Expected updated run1")
+        }
+        XCTAssertEqual(run1Updated.id, run1.id)
+        XCTAssertEqual(run1Updated.stepCount, 31)
+        XCTAssertEqual(run1Updated.activeToolCount, 0)
+        XCTAssertEqual(run1Updated.completedToolCount, 29)
+    }
+
+    func testTranscriptMarkdownAndStepTitleHelpers() {
         let md = """
-        Summary line.
+        ## Architecture
 
-        | Interface | Purpose | Metric |
-        | :--- | :---: | ---: |
-        | `en0` | Primary LAN \\| Wi-Fi | 1500 |
-        | `utun8` | Tailscale | 1280 |
+        | Layer | Key Files | Responsibilities |
+        | :--- | :--- | :--- |
+        | Device Lifecycle | `nvgpu_device.c`, `nvgpu_chip.c`, `nvgpu_unload.c`, `nvgpu_intr.c` | Manages GPU PCI device lifecycle, BAR mapping, firmware loading, and interrupt dispatch. |
+        | GSP-RM Backend | `nvgsp_boot.c`, `nvgsp_rpc.c`, `nvgsp_vram.c` | Boots RISC-V GSP firmware and handles RPC message queues. |
 
-        ---
-
-        - Parent
-          - Child item
+        ```c
+        int nvgpu_attach(device_t dev) {
+            return 0;
+        }
+        ```
         """
+        let view = TranscriptMarkdown(text: md) { _ in }
+        XCTAssertEqual(view.text, md)
 
-        let blocks = MarkdownParser.parse(md)
-        XCTAssertEqual(blocks.count, 5)
-
-        if case .table(_, let headers, let alignments, let rows) = blocks[1] {
-            XCTAssertEqual(headers, ["Interface", "Purpose", "Metric"])
-            XCTAssertEqual(alignments, [.leading, .center, .trailing])
-            XCTAssertEqual(rows.count, 2)
-            XCTAssertEqual(rows[0], ["`en0`", "Primary LAN | Wi-Fi", "1500"])
-            XCTAssertEqual(rows[1], ["`utun8`", "Tailscale", "1280"])
-        } else {
-            XCTFail("Expected table block")
-        }
-
-        if case .thematicBreak = blocks[2] {
-        } else {
-            XCTFail("Expected thematicBreak block")
-        }
-
-        if case .listItem(_, let bullet, let text, let indent) = blocks[3] {
-            XCTAssertEqual(bullet, "•")
-            XCTAssertEqual(text, "Parent")
-            XCTAssertEqual(indent, 0)
-        } else {
-            XCTFail("Expected parent list item")
-        }
-
-        if case .listItem(_, let bullet, let text, let indent) = blocks[4] {
-            XCTAssertEqual(bullet, "•")
-            XCTAssertEqual(text, "Child item")
-            XCTAssertEqual(indent, 1)
-        } else {
-            XCTFail("Expected child list item")
-        }
+        let readItem = TimelineItem(
+            id: "r1",
+            role: .tool,
+            text: "",
+            toolCall: TimelineToolCall(
+                toolCallId: "r1",
+                name: "read_file",
+                kind: "read",
+                title: "File ../../dfly-gpu/DragonFlyBSD/README.md",
+                status: "completed"
+            )
+        )
+        let (title, detail) = ConversationTimeline.readableStepTitle(for: readItem)
+        XCTAssertEqual(title, "Read README.md")
+        XCTAssertEqual(detail, "../../dfly-gpu/DragonFlyBSD/README.md")
     }
 }

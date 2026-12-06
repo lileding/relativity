@@ -63,6 +63,22 @@ extension SessionRunState {
     }
 }
 
+enum RelativityLayout {
+    static let sidebarMinWidth: CGFloat = 240
+    static let sidebarIdealWidth: CGFloat = 280
+    static let sidebarMaxWidth: CGFloat = 360
+    static let transcriptMaxWidth: CGFloat = 760
+    static let userBubbleCornerRadius: CGFloat = 14
+
+    static var transcriptHorizontalPadding: CGFloat {
+        #if os(macOS)
+        return 24
+        #else
+        return 16
+        #endif
+    }
+}
+
 enum PlatformClipboard {
     static func copy(_ text: String) {
         #if os(macOS)

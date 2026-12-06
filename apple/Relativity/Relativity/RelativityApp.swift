@@ -135,7 +135,11 @@ struct OverviewWorkspaceView: View {
                 onAddWorkspace: { preferred in activeModal = .addWorkspace(preferredHostId: preferred) },
                 onOpenHostWindow: openHostWindowAction
             )
-            .navigationSplitViewColumnWidth(min: 220, ideal: 265, max: 360)
+            .navigationSplitViewColumnWidth(
+                min: RelativityLayout.sidebarMinWidth,
+                ideal: RelativityLayout.sidebarIdealWidth,
+                max: RelativityLayout.sidebarMaxWidth
+            )
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 sidebarHostFooter
             }
@@ -266,87 +270,92 @@ struct OverviewWorkspaceView: View {
         let titleText = displayHost?.displayName ?? "All Hosts"
         let subtitleText = fixedHost != nil ? (statusState?.shortLabel ?? "Offline") : "\(onlineCount)/\(manager.hosts.count)"
 
-        Group {
-            if manager.hosts.isEmpty {
-                Button {
-                    activeModal = .pairHost
-                } label: {
-                    hostFooterCard(
-                        dotColor: nil,
-                        symbol: "plus.circle.fill",
-                        title: "Add Host",
-                        trailing: nil
-                    )
-                }
-                .buttonStyle(.plain)
-            } else {
-                #if os(macOS)
-                MacAnchoredMenuButton(placement: .aboveLeading, items: {
-                    hostMenuSpecs(fixedHost: fixedHost)
-                }) {
-                    hostFooterCard(
-                        dotColor: dotColor,
-                        symbol: nil,
-                        title: titleText,
-                        trailing: subtitleText
-                    )
-                }
-                #else
-                Menu {
-                    if fixedHostId == nil {
-                        Button {
-                            selectedHostFilterId = nil
-                        } label: {
-                            HStack {
-                                Text("All Hosts")
-                                if selectedHostFilterId == nil {
-                                    Image(systemName: "checkmark")
-                                }
-                            }
-                        }
+        VStack(spacing: 0) {
+            Divider()
+                .opacity(0.6)
 
-                        ForEach(manager.hosts) { host in
-                            let st = manager.hostStates[host.id] ?? .disconnected
+            Group {
+                if manager.hosts.isEmpty {
+                    Button {
+                        activeModal = .pairHost
+                    } label: {
+                        hostFooterCard(
+                            dotColor: nil,
+                            symbol: "plus.circle.fill",
+                            title: "Add Host",
+                            trailing: nil
+                        )
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    #if os(macOS)
+                    MacAnchoredMenuButton(placement: .aboveLeading, items: {
+                        hostMenuSpecs(fixedHost: fixedHost)
+                    }) {
+                        hostFooterCard(
+                            dotColor: dotColor,
+                            symbol: nil,
+                            title: titleText,
+                            trailing: subtitleText
+                        )
+                    }
+                    #else
+                    Menu {
+                        if fixedHostId == nil {
                             Button {
-                                selectedHostFilterId = host.id
+                                selectedHostFilterId = nil
                             } label: {
                                 HStack {
-                                    Text("\(host.displayName) — \(st.shortLabel)")
-                                    if selectedHostFilterId == host.id {
+                                    Text("All Hosts")
+                                    if selectedHostFilterId == nil {
                                         Image(systemName: "checkmark")
                                     }
                                 }
                             }
+
+                            ForEach(manager.hosts) { host in
+                                let st = manager.hostStates[host.id] ?? .disconnected
+                                Button {
+                                    selectedHostFilterId = host.id
+                                } label: {
+                                    HStack {
+                                        Text("\(host.displayName) — \(st.shortLabel)")
+                                        if selectedHostFilterId == host.id {
+                                            Image(systemName: "checkmark")
+                                        }
+                                    }
+                                }
+                            }
+
+                            Divider()
                         }
 
-                        Divider()
-                    }
+                        Button {
+                            activeModal = .pairHost
+                        } label: {
+                            Label("Add Host...", systemImage: "plus.circle")
+                        }
 
-                    Button {
-                        activeModal = .pairHost
+                        Button {
+                            activeModal = .hostsManager
+                        } label: {
+                            Label("Manage Hosts...", systemImage: "server.rack")
+                        }
                     } label: {
-                        Label("Add Host...", systemImage: "plus.circle")
+                        hostFooterCard(
+                            dotColor: dotColor,
+                            symbol: nil,
+                            title: titleText,
+                            trailing: subtitleText
+                        )
                     }
-
-                    Button {
-                        activeModal = .hostsManager
-                    } label: {
-                        Label("Manage Hosts...", systemImage: "server.rack")
-                    }
-                } label: {
-                    hostFooterCard(
-                        dotColor: dotColor,
-                        symbol: nil,
-                        title: titleText,
-                        trailing: subtitleText
-                    )
+                    .buttonStyle(.plain)
+                    #endif
                 }
-                .buttonStyle(.plain)
-                #endif
             }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
     }
 
     private func hostFooterCard(
@@ -355,10 +364,10 @@ struct OverviewWorkspaceView: View {
         title: String,
         trailing: String?
     ) -> some View {
-        HStack(spacing: 9) {
+        HStack(spacing: 8) {
             if let symbol {
                 Image(systemName: symbol)
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(Color.accentColor)
             } else if let dotColor {
                 Circle()
@@ -375,18 +384,17 @@ struct OverviewWorkspaceView: View {
 
             if let trailing {
                 Text(trailing)
-                    .font(.caption.monospacedDigit())
+                    .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(.secondary)
             }
 
             Image(systemName: symbol != nil ? "chevron.right" : "chevron.up.chevron.down")
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.secondary)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.tertiary)
         }
-        .padding(.horizontal, 12)
-        .frame(maxWidth: .infinity, minHeight: 44)
-        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .relativityGlassCard(cornerRadius: 14, interactive: true)
+        .padding(.horizontal, 8)
+        .frame(maxWidth: .infinity, minHeight: 34)
+        .contentShape(Rectangle())
     }
 
     #if os(macOS)
