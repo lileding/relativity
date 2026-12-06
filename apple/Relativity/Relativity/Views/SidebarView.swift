@@ -48,48 +48,6 @@ struct SidebarView: View {
 
     var body: some View {
         List {
-            if scope == .all {
-                HStack(spacing: 8) {
-                    Button(action: onNewChat) {
-                        HStack(spacing: 6) {
-                            Image(systemName: "square.and.pencil")
-                                .font(.system(size: 14, weight: .semibold))
-                            Text("New Chat")
-                                .font(.subheadline.weight(.medium))
-                                .lineLimit(1)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 7)
-                        .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
-                        )
-                    }
-                    .buttonStyle(.plain)
-
-                    Button(action: onAddWorkspace) {
-                        HStack(spacing: 6) {
-                            Image(systemName: "folder.badge.plus")
-                                .font(.system(size: 14, weight: .semibold))
-                            Text("Workspace")
-                                .font(.subheadline.weight(.medium))
-                                .lineLimit(1)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 7)
-                        .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
-                        )
-                    }
-                    .buttonStyle(.plain)
-                }
-                .listRowInsets(EdgeInsets(top: 4, leading: 10, bottom: 6, trailing: 10))
-                .listRowBackground(Color.clear)
-            }
-
             if fixedHostId == nil && externalHostFilterId == nil && manager.hosts.count > 1 {
                 hostFilterSection
             }
@@ -133,33 +91,22 @@ struct SidebarView: View {
                         }
                     }
                     if grouping.chatSessions.isEmpty {
-                        if scope == .chatsOnly {
-                            Button {
-                                onNewChat()
-                            } label: {
-                                Label("New Chat", systemImage: "square.and.pencil")
-                                    .font(.subheadline)
-                            }
-                        } else {
-                            Text("No active chats")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
+                        Text("No active chats")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                 } header: {
                     HStack {
                         Text("Chats")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.secondary)
                         Spacer()
-                        Button {
-                            onNewChat()
-                        } label: {
-                            Image(systemName: "plus")
-                                .font(.system(size: 15, weight: .semibold))
-                                .frame(width: 24, height: 24)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .help("New Global Chat")
+                        SectionHeaderButton(
+                            symbol: "plus",
+                            label: "New Chat",
+                            helpText: "New Global Chat",
+                            action: onNewChat
+                        )
                     }
                 }
             }
@@ -177,27 +124,22 @@ struct SidebarView: View {
                         )
                     }
                     if grouping.groupedWorkspaces.isEmpty {
-                        Button {
-                            onAddWorkspace()
-                        } label: {
-                            Label("Add Workspace", systemImage: "folder.badge.plus")
-                                .font(.subheadline)
-                        }
+                        Text("No workspaces")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                 } header: {
                     HStack {
                         Text("Workspaces")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.secondary)
                         Spacer()
-                        Button {
-                            onAddWorkspace()
-                        } label: {
-                            Image(systemName: "folder.badge.plus")
-                                .font(.system(size: 15, weight: .semibold))
-                                .frame(width: 24, height: 24)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .help("Add Workspace")
+                        SectionHeaderButton(
+                            symbol: "folder.badge.plus",
+                            label: "Add Workspace",
+                            helpText: "Add Workspace",
+                            action: onAddWorkspace
+                        )
                     }
                 }
 
@@ -238,7 +180,7 @@ struct SidebarView: View {
                 }
             }
         }
-        .searchable(text: $searchText, prompt: searchPrompt)
+        .modifier(ConditionalSearchableModifier(enabled: scope != .all, text: $searchText, prompt: searchPrompt))
         #if os(macOS)
         .listStyle(.sidebar)
         #endif
@@ -303,6 +245,52 @@ private struct FilterChip: View {
     }
 }
 
+private struct ConditionalSearchableModifier: ViewModifier {
+    let enabled: Bool
+    @Binding var text: String
+    let prompt: String
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.searchable(text: $text, prompt: prompt)
+        } else {
+            content
+        }
+    }
+}
+
+private struct SectionHeaderButton: View {
+    let symbol: String
+    let label: String
+    let helpText: String
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(isHovered ? .primary : .secondary)
+                #if os(iOS)
+                .frame(width: 44, height: 44)
+                #else
+                .frame(width: 28, height: 28)
+                #endif
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(isHovered ? Color.primary.opacity(0.08) : Color.clear)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        #if os(macOS)
+        .onHover { isHovered = $0 }
+        .help(helpText)
+        #endif
+        .accessibilityLabel(label)
+    }
+}
+
 private struct SelectableSessionRow: View {
     let manager: MultiHostManager
     let item: ScopedSession
@@ -317,11 +305,7 @@ private struct SelectableSessionRow: View {
                 .padding(.vertical, 6)
                 .background(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(isSelected ? Color.primary.opacity(0.10) : Color.clear)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(isSelected ? Color.primary.opacity(0.12) : Color.clear, lineWidth: 0.75)
+                        .fill(isSelected ? Color.primary.opacity(0.09) : Color.clear)
                 )
                 .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
@@ -424,7 +408,7 @@ struct SessionRowView: View {
                     .fill(item.summary.runState.badgeColor)
                     .frame(width: 7, height: 7)
                 Text(item.summary.title)
-                    .font(.subheadline.weight(.medium))
+                    .font(.system(size: 13, weight: .medium))
                     .lineLimit(1)
                 Spacer()
                 if item.summary.pendingApprovalCount > 0 {
@@ -445,12 +429,12 @@ struct SessionRowView: View {
                         .lineLimit(1)
                 } else if item.summary.sessionKind == .workspace {
                     Text("local")
-                        .font(.caption2)
+                        .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
                 Text(item.summary.harnessId)
-                    .font(.caption2.monospaced())
+                    .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(.tertiary)
             }
         }

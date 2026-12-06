@@ -62,4 +62,37 @@ final class ACPCodecAndModelsTests: XCTestCase {
         XCTAssertEqual(items[1].toolCall?.status, "completed")
         XCTAssertEqual(items[1].toolCall?.rawOutput?["exit_code"]?.int64Value, 0)
     }
+
+    func testComposerConfigClassificationIsMutuallyExclusive() {
+        let modelOnly = ConfigOption(
+            id: "model",
+            name: "Model",
+            category: "model",
+            currentValue: "gemini-4-neon",
+            options: [ConfigOptionChoice(value: "gemini-4-neon", name: "Gemini 4 Neon")]
+        )
+        let classifiedModelOnly = ComposerConfigClassification.classify([modelOnly])
+        XCTAssertEqual(classifiedModelOnly.model?.id, "model")
+        XCTAssertNil(classifiedModelOnly.thought)
+        XCTAssertNil(classifiedModelOnly.mode)
+
+        let thoughtOpt = ConfigOption(
+            id: "thought_level",
+            name: "Thinking Level",
+            category: nil,
+            currentValue: "high",
+            options: [ConfigOptionChoice(value: "high", name: "High")]
+        )
+        let modeOpt = ConfigOption(
+            id: "permission_mode",
+            name: "Permission Mode",
+            category: nil,
+            currentValue: "auto",
+            options: [ConfigOptionChoice(value: "auto", name: "Auto")]
+        )
+        let classifiedAll = ComposerConfigClassification.classify([modelOnly, thoughtOpt, modeOpt])
+        XCTAssertEqual(classifiedAll.model?.id, "model")
+        XCTAssertEqual(classifiedAll.thought?.id, "thought_level")
+        XCTAssertEqual(classifiedAll.mode?.id, "permission_mode")
+    }
 }

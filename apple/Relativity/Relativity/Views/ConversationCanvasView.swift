@@ -70,16 +70,19 @@ struct ConversationCanvasView: View {
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                VStack(spacing: 4) {
+                VStack(spacing: 6) {
                     if let actionError {
                         Text(actionError)
                             .font(.caption)
                             .foregroundStyle(.red)
-                            .padding(.horizontal)
                     }
 
                     ComposerBarView(manager: manager, scopedId: scopedId, summary: summary)
                 }
+                .frame(maxWidth: 800)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 12)
             }
         }
         .navigationTitle(summary?.title ?? "Conversation")

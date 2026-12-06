@@ -146,6 +146,85 @@ public struct PromptAttachment: Identifiable, Equatable, Sendable {
     }
 }
 
+/// Mutually exclusive classification of session `ConfigOption` entries into
+/// Model, Thinking Intensity, and Execution Mode slots.
+public struct ComposerConfigClassification: Equatable, Sendable {
+    public let model: ConfigOption?
+    public let thought: ConfigOption?
+    public let mode: ConfigOption?
+
+    public init(model: ConfigOption?, thought: ConfigOption?, mode: ConfigOption?) {
+        self.model = model
+        self.thought = thought
+        self.mode = mode
+    }
+
+    public static func classify(_ options: [ConfigOption]?) -> ComposerConfigClassification {
+        guard let options, !options.isEmpty else {
+            return ComposerConfigClassification(model: nil, thought: nil, mode: nil)
+        }
+
+        enum Slot { case model, thought, mode }
+
+        let modelCats: Set<String> = ["model"]
+        let thoughtCats: Set<String> = ["thought_level", "thinking_level", "reasoning_effort", "thought"]
+        let modeCats: Set<String> = ["mode", "permission_mode", "approval_mode"]
+
+        let modelNames: Set<String> = ["model"]
+        let thoughtNames: Set<String> = ["thinking", "thinking level", "thought level", "reasoning", "reasoning effort"]
+        let modeNames: Set<String> = ["mode", "permission mode", "approval mode", "execution mode"]
+
+        var claimed = Set<Int>()
+        var model: ConfigOption?
+        var thought: ConfigOption?
+        var mode: ConfigOption?
+
+        func assign(_ slot: Slot, index: Int) {
+            guard !claimed.contains(index) else { return }
+            switch slot {
+            case .model where model == nil:
+                model = options[index]
+                claimed.insert(index)
+            case .thought where thought == nil:
+                thought = options[index]
+                claimed.insert(index)
+            case .mode where mode == nil:
+                mode = options[index]
+                claimed.insert(index)
+            default:
+                break
+            }
+        }
+
+        // Pass 1: normalized category
+        for (idx, opt) in options.enumerated() {
+            guard let cat = opt.category?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                  !cat.isEmpty else { continue }
+            if modelCats.contains(cat) { assign(.model, index: idx) }
+            else if thoughtCats.contains(cat) { assign(.thought, index: idx) }
+            else if modeCats.contains(cat) { assign(.mode, index: idx) }
+        }
+
+        // Pass 2: exact normalized id
+        for (idx, opt) in options.enumerated() where !claimed.contains(idx) {
+            let id = opt.id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if modelCats.contains(id) { assign(.model, index: idx) }
+            else if thoughtCats.contains(id) { assign(.thought, index: idx) }
+            else if modeCats.contains(id) { assign(.mode, index: idx) }
+        }
+
+        // Pass 3: exact normalized display name aliases (never substring matches)
+        for (idx, opt) in options.enumerated() where !claimed.contains(idx) {
+            let name = opt.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if modelNames.contains(name) { assign(.model, index: idx) }
+            else if thoughtNames.contains(name) { assign(.thought, index: idx) }
+            else if modeNames.contains(name) { assign(.mode, index: idx) }
+        }
+
+        return ComposerConfigClassification(model: model, thought: thought, mode: mode)
+    }
+}
+
 public struct SessionModeInfo: Codable, Sendable, Equatable, Hashable, Identifiable {
     public let id: String
     public let name: String

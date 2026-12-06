@@ -136,96 +136,8 @@ struct OverviewWorkspaceView: View {
                 onOpenHostWindow: openHostWindowAction
             )
             .navigationSplitViewColumnWidth(min: 220, ideal: 265, max: 360)
-            .safeAreaInset(edge: .bottom) {
-                VStack(spacing: 0) {
-                    Divider()
-                    if manager.hosts.isEmpty {
-                        Button {
-                            activeModal = .pairHost
-                        } label: {
-                            HStack(spacing: 8) {
-                                Image(systemName: "plus.circle.fill")
-                                    .font(.system(size: 16, weight: .semibold))
-                                    .foregroundStyle(Color.accentColor)
-                                Text("Add Host")
-                                    .font(.subheadline.weight(.semibold))
-                                Spacer()
-                            }
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 10)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                    } else {
-                        let activeHost = selectedHostFilterId.flatMap { id in manager.hosts.first(where: { $0.id == id }) }
-                        let onlineCount = manager.onlineHostIds.count
-                        let activeOnline = activeHost.map { manager.hostStates[$0.id]?.isConnected == true } ?? (onlineCount > 0)
-
-                        Menu {
-                            Button {
-                                selectedHostFilterId = nil
-                            } label: {
-                                HStack {
-                                    Text("All Hosts")
-                                    if selectedHostFilterId == nil {
-                                        Image(systemName: "checkmark")
-                                    }
-                                }
-                            }
-
-                            ForEach(manager.hosts) { host in
-                                let isOnline = manager.hostStates[host.id]?.isConnected == true
-                                Button {
-                                    selectedHostFilterId = host.id
-                                } label: {
-                                    HStack {
-                                        Text("\(host.displayName)\(isOnline ? "" : " (Offline)")")
-                                        if selectedHostFilterId == host.id {
-                                            Image(systemName: "checkmark")
-                                        }
-                                    }
-                                }
-                            }
-
-                            Divider()
-
-                            Button {
-                                activeModal = .pairHost
-                            } label: {
-                                Label("Add Host...", systemImage: "plus.circle")
-                            }
-
-                            Button {
-                                activeModal = .hostsManager
-                            } label: {
-                                Label("Manage Hosts...", systemImage: "server.rack")
-                            }
-                        } label: {
-                            HStack(spacing: 8) {
-                                Circle()
-                                    .fill(activeOnline ? Color.green : Color.gray)
-                                    .frame(width: 7, height: 7)
-                                Text(activeHost?.displayName ?? "All Hosts")
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(1)
-                                Spacer()
-                                Text("\(onlineCount)/\(manager.hosts.count)")
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                                Image(systemName: "chevron.up.chevron.down")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 10)
-                            .contentShape(Rectangle())
-                        }
-                        .menuStyle(.borderlessButton)
-                        .menuIndicator(.hidden)
-                    }
-                }
-                .background(.bar)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                sidebarHostFooter
             }
             .toolbar {
                 ToolbarItem(placement: .navigation) {
@@ -251,16 +163,22 @@ struct OverviewWorkspaceView: View {
                     Text("Pair a macOS or Linux host running `relativityd` over Tailscale to get started.")
                 } actions: {
                     Button("Pair Host") {
-                        activeModal = .hostsManager
+                        activeModal = .pairHost
                     }
-                    .buttonStyle(.borderedProminent)
+                    .relativityGlassButton(prominent: true)
                 }
             } else {
-                ContentUnavailableView(
-                    "Select a Conversation",
-                    systemImage: "bubble.left.and.bubble.right",
-                    description: Text("Choose a chat or workspace conversation from the sidebar, or press Cmd+K.")
-                )
+                VStack(spacing: 8) {
+                    Image(systemName: "bubble.left.and.bubble.right")
+                        .font(.system(size: 30))
+                        .foregroundStyle(.secondary)
+                    Text("Select a conversation")
+                        .font(.system(size: 17, weight: .semibold))
+                    Text("Choose one in the sidebar or press ⌘K.")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .navigationTitle(windowTitle)
@@ -336,6 +254,183 @@ struct OverviewWorkspaceView: View {
         return nil
         #endif
     }
+
+    @ViewBuilder
+    private var sidebarHostFooter: some View {
+        let onlineCount = manager.onlineHostIds.count
+        let fixedHost = fixedHostId.flatMap { id in manager.hosts.first(where: { $0.id == id }) }
+        let selectedHost = selectedHostFilterId.flatMap { id in manager.hosts.first(where: { $0.id == id }) }
+        let displayHost = fixedHost ?? selectedHost
+        let statusState = displayHost.map { manager.hostStates[$0.id] ?? .disconnected }
+        let dotColor: Color = statusState?.statusColor ?? (onlineCount > 0 ? .green : .gray)
+        let titleText = displayHost?.displayName ?? "All Hosts"
+        let subtitleText = fixedHost != nil ? (statusState?.shortLabel ?? "Offline") : "\(onlineCount)/\(manager.hosts.count)"
+
+        Group {
+            if manager.hosts.isEmpty {
+                Button {
+                    activeModal = .pairHost
+                } label: {
+                    hostFooterCard(
+                        dotColor: nil,
+                        symbol: "plus.circle.fill",
+                        title: "Add Host",
+                        trailing: nil
+                    )
+                }
+                .buttonStyle(.plain)
+            } else {
+                #if os(macOS)
+                MacAnchoredMenuButton(placement: .aboveLeading, items: {
+                    hostMenuSpecs(fixedHost: fixedHost)
+                }) {
+                    hostFooterCard(
+                        dotColor: dotColor,
+                        symbol: nil,
+                        title: titleText,
+                        trailing: subtitleText
+                    )
+                }
+                #else
+                Menu {
+                    if fixedHostId == nil {
+                        Button {
+                            selectedHostFilterId = nil
+                        } label: {
+                            HStack {
+                                Text("All Hosts")
+                                if selectedHostFilterId == nil {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+
+                        ForEach(manager.hosts) { host in
+                            let st = manager.hostStates[host.id] ?? .disconnected
+                            Button {
+                                selectedHostFilterId = host.id
+                            } label: {
+                                HStack {
+                                    Text("\(host.displayName) — \(st.shortLabel)")
+                                    if selectedHostFilterId == host.id {
+                                        Image(systemName: "checkmark")
+                                    }
+                                }
+                            }
+                        }
+
+                        Divider()
+                    }
+
+                    Button {
+                        activeModal = .pairHost
+                    } label: {
+                        Label("Add Host...", systemImage: "plus.circle")
+                    }
+
+                    Button {
+                        activeModal = .hostsManager
+                    } label: {
+                        Label("Manage Hosts...", systemImage: "server.rack")
+                    }
+                } label: {
+                    hostFooterCard(
+                        dotColor: dotColor,
+                        symbol: nil,
+                        title: titleText,
+                        trailing: subtitleText
+                    )
+                }
+                .buttonStyle(.plain)
+                #endif
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+    }
+
+    private func hostFooterCard(
+        dotColor: Color?,
+        symbol: String?,
+        title: String,
+        trailing: String?
+    ) -> some View {
+        HStack(spacing: 9) {
+            if let symbol {
+                Image(systemName: symbol)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+            } else if let dotColor {
+                Circle()
+                    .fill(dotColor)
+                    .frame(width: 7, height: 7)
+            }
+
+            Text(title)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+
+            Spacer(minLength: 6)
+
+            if let trailing {
+                Text(trailing)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+
+            Image(systemName: symbol != nil ? "chevron.right" : "chevron.up.chevron.down")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity, minHeight: 44)
+        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .relativityGlassCard(cornerRadius: 14, interactive: true)
+    }
+
+    #if os(macOS)
+    private func hostMenuSpecs(fixedHost: HostProfile?) -> [MacMenuItemSpec] {
+        var specs: [MacMenuItemSpec] = []
+        if let fixedHost {
+            let st = manager.hostStates[fixedHost.id] ?? .disconnected
+            specs.append(.action(
+                title: "\(fixedHost.displayName) — \(st.shortLabel)",
+                symbol: st.isConnected ? "circle.fill" : "circle",
+                isSelected: true,
+                isEnabled: false
+            ) {})
+            specs.append(.separator)
+        } else {
+            specs.append(.action(
+                title: "All Hosts",
+                symbol: "server.rack",
+                isSelected: selectedHostFilterId == nil
+            ) {
+                selectedHostFilterId = nil
+            })
+            for host in manager.hosts {
+                let st = manager.hostStates[host.id] ?? .disconnected
+                specs.append(.action(
+                    title: "\(host.displayName) — \(st.shortLabel)",
+                    symbol: st.isConnected ? "circle.fill" : "circle",
+                    isSelected: selectedHostFilterId == host.id
+                ) {
+                    selectedHostFilterId = host.id
+                })
+            }
+            specs.append(.separator)
+        }
+
+        specs.append(.action(title: "Add Host...", symbol: "plus.circle") {
+            activeModal = .pairHost
+        })
+        specs.append(.action(title: "Manage Hosts...", symbol: "server.rack") {
+            activeModal = .hostsManager
+        })
+        return specs
+    }
+    #endif
 }
 
 #if os(macOS)
@@ -411,15 +506,6 @@ struct AdaptiveMobileRootView: View {
                             onAddWorkspace: { activeModal = .addWorkspace }
                         )
                         .navigationTitle("Workspace")
-                        .toolbar {
-                            ToolbarItem(placement: .primaryAction) {
-                                Button {
-                                    activeModal = .addWorkspace
-                                } label: {
-                                    Image(systemName: "folder.badge.plus")
-                                }
-                            }
-                        }
                         .navigationDestination(item: $selectedWorkspaceSession) { sid in
                             conversationDestination(for: sid)
                         }
@@ -439,15 +525,6 @@ struct AdaptiveMobileRootView: View {
                             onAddWorkspace: { activeModal = .addWorkspace }
                         )
                         .navigationTitle("Chat")
-                        .toolbar {
-                            ToolbarItem(placement: .primaryAction) {
-                                Button {
-                                    activeModal = .newChat
-                                } label: {
-                                    Image(systemName: "square.and.pencil")
-                                }
-                            }
-                        }
                         .navigationDestination(item: $selectedChatSession) { sid in
                             conversationDestination(for: sid)
                         }
@@ -488,6 +565,8 @@ struct AdaptiveMobileRootView: View {
                         }
                     case .addWorkspace:
                         AddWorkspaceSheet(manager: manager)
+                    case .pairHost:
+                        PairHostSheet(manager: manager)
                     case .approvalDetail(let approval):
                         ApprovalDetailSheet(manager: manager, approval: approval)
                     case .hostsManager, .quickSwitcher:

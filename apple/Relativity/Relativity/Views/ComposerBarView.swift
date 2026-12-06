@@ -37,6 +37,12 @@ struct ComposerBarView: View {
         manager.hostStates[scopedId.hostId]?.isConnected == true
     }
 
+    private var placeholderText: String {
+        isRunning
+            ? "Steer current turn..."
+            : "Message \(summary?.harnessId ?? "agent") (type / for commands)..."
+    }
+
     private var commands: [AvailableCommand] {
         manager.availableCommands[scopedId] ?? []
     }
@@ -52,43 +58,22 @@ struct ComposerBarView: View {
         return Array(commands.filter { $0.name.lowercased().contains(prefix) }.prefix(6))
     }
 
-    private var modelOption: ConfigOption? {
-        summary?.configOptions?.first {
-            ($0.category ?? "").lowercased() == "model"
-                || $0.id.lowercased() == "model"
-                || $0.name.lowercased().contains("model")
-        }
-    }
-
-    private var thoughtOption: ConfigOption? {
-        summary?.configOptions?.first {
-            ($0.category ?? "").lowercased().contains("thought")
-                || $0.id.lowercased().contains("thought")
-                || $0.name.lowercased().contains("think")
-        }
-    }
-
-    private var modeOption: ConfigOption? {
-        summary?.configOptions?.first {
-            ($0.category ?? "").lowercased() == "mode"
-                || $0.id.lowercased() == "mode"
-                || $0.name.lowercased().contains("mode")
-                || $0.name.lowercased().contains("permission")
-        }
+    private var classifiedConfig: ComposerConfigClassification {
+        ComposerConfigClassification.classify(summary?.configOptions)
     }
 
     private var activeModelLabel: String? {
-        guard let opt = modelOption else { return nil }
+        guard let opt = classifiedConfig.model else { return nil }
         return opt.options.first(where: { $0.value == opt.currentValue })?.name ?? opt.currentValue
     }
 
     private var activeThoughtLabel: String? {
-        guard let opt = thoughtOption else { return nil }
+        guard let opt = classifiedConfig.thought else { return nil }
         return opt.options.first(where: { $0.value == opt.currentValue })?.name ?? opt.currentValue
     }
 
     private var activeModeLabel: String? {
-        if let opt = modeOption {
+        if let opt = classifiedConfig.mode {
             return opt.options.first(where: { $0.value == opt.currentValue })?.name ?? opt.currentValue
         }
         if let modes = summary?.modes {
@@ -158,58 +143,60 @@ struct ComposerBarView: View {
                 borderlessEditor
 
                 HStack(alignment: .center, spacing: 8) {
-                    addAttachmentMenu
-                    modelThinkingMenu
+                    HStack(alignment: .center, spacing: 6) {
+                        addAttachmentMenu
+                        modelThinkingMenu
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
-                    Spacer(minLength: 6)
+                    HStack(alignment: .center, spacing: 6) {
+                        contextUsageBadge
+                        permissionModeMenu
+                        voiceInputButton
 
-                    contextUsageBadge
-                    permissionModeMenu
-                    voiceInputButton
+                        if isRunning {
+                            Button {
+                                cancelTurn()
+                            } label: {
+                                Image(systemName: "stop.fill")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 30, height: 30)
+                                    .background(Circle().fill(Color.red))
+                            }
+                            .buttonStyle(.plain)
+                            .help("Cancel current turn (Cmd+.)")
+                        }
 
-                    if isRunning {
                         Button {
-                            cancelTurn()
+                            sendPrompt()
                         } label: {
-                            Image(systemName: "stop.fill")
-                                .font(.system(size: 11, weight: .bold))
-                                .foregroundStyle(.white)
-                                .frame(width: 28, height: 28)
-                                .background(Circle().fill(Color.red))
+                            Image(systemName: isRunning ? "arrow.triangle.turn.up.right" : "arrow.up")
+                                .font(.system(size: 14, weight: .bold))
+                                .foregroundStyle(canSend ? Color.white : Color.secondary)
+                                .frame(width: 32, height: 32)
+                                .background(
+                                    Circle().fill(
+                                        canSend
+                                            ? (isRunning ? Color.orange : Color.accentColor)
+                                            : Color.primary.opacity(0.12)
+                                    )
+                                )
                         }
                         .buttonStyle(.plain)
-                        .help("Cancel current turn (Cmd+.)")
+                        .disabled(!canSend)
+                        .help(isRunning ? "Steer current turn" : "Send message")
                     }
-
-                    Button {
-                        sendPrompt()
-                    } label: {
-                        Image(systemName: isRunning ? "arrow.triangle.turn.up.right" : "arrow.up")
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundStyle(canSend ? Color.white : Color.secondary)
-                            .frame(width: 30, height: 30)
-                            .background(
-                                Circle().fill(
-                                    canSend
-                                        ? (isRunning ? Color.orange : Color.accentColor)
-                                        : Color.primary.opacity(0.12)
-                                )
-                            )
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!canSend)
-                    .help(isRunning ? "Steer current turn" : "Send message")
+                    .layoutPriority(1)
                 }
+                .frame(minHeight: 32)
             }
-            .padding(.horizontal, 14)
+            .padding(.horizontal, 16)
             .padding(.top, 12)
             .padding(.bottom, 10)
-            .relativityGlassCard(cornerRadius: 22)
-            .shadow(color: .black.opacity(0.14), radius: 14, y: 6)
+            .relativityGlassCard(cornerRadius: 24)
+            .shadow(color: .black.opacity(0.12), radius: 14, y: 5)
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 4)
-        .padding(.bottom, 12)
         .photosPicker(
             isPresented: $showPhotoPicker,
             selection: $selectedPhotoItems,
@@ -248,50 +235,70 @@ struct ComposerBarView: View {
 
     @ViewBuilder
     private var borderlessEditor: some View {
-        ZStack(alignment: .topLeading) {
-            if draftText.isEmpty {
-                Text(isRunning ? "Steer current turn..." : "Message \(summary?.harnessId ?? "agent") (type / for commands)...")
-                    .font(.body)
-                    .foregroundStyle(.tertiary)
-                    .padding(.top, 2)
-                    .allowsHitTesting(false)
-            }
+        #if os(macOS)
+        AutoGrowingMacTextView(
+            text: $draftText,
+            measuredHeight: $macEditorHeight,
+            placeholder: placeholderText,
+            isEditable: isHostOnline,
+            onSubmit: sendPrompt
+        )
+        .frame(height: macEditorHeight)
+        #else
+        TextField(
+            "",
+            text: $draftText,
+            prompt: Text(placeholderText).foregroundStyle(.tertiary),
+            axis: .vertical
+        )
+        .font(.body)
+        .textFieldStyle(.plain)
+        .lineLimit(1...7)
+        .scrollIndicators(.automatic)
+        .disabled(!isHostOnline)
+        #endif
+    }
 
-            #if os(macOS)
-            AutoGrowingMacTextView(
-                text: $draftText,
-                measuredHeight: $macEditorHeight,
-                isEditable: isHostOnline,
-                onSubmit: sendPrompt
-            )
-            .frame(height: macEditorHeight)
+    private var plusTriggerLabel: some View {
+        Image(systemName: "plus")
+            .font(.system(size: 14, weight: .semibold))
+            .foregroundStyle(.secondary)
+            #if os(iOS)
+            .frame(width: 36, height: 36)
             #else
-            TextField("", text: $draftText, axis: .vertical)
-                .font(.body)
-                .lineLimit(1...7)
-                .textFieldStyle(.plain)
-                .scrollIndicators(.visible)
-                .disabled(!isHostOnline)
+            .frame(width: 28, height: 28)
             #endif
-        }
+            .background(Color.primary.opacity(0.08), in: Circle())
+            .contentShape(Circle())
     }
 
     @ViewBuilder
     private var addAttachmentMenu: some View {
+        #if os(macOS)
+        MacAnchoredMenuButton(placement: .aboveLeading, items: {
+            [
+                .action(title: "Take Screenshot", symbol: "camera.viewfinder") {
+                    captureScreenshotMac()
+                },
+                .action(title: "Photo Library", symbol: "photo.on.rectangle") {
+                    showPhotoPicker = true
+                },
+                .action(title: "Choose File...", symbol: "doc") {
+                    showFileImporter = true
+                }
+            ]
+        }) {
+            plusTriggerLabel
+        }
+        .disabled(!isHostOnline)
+        .help("Add screenshot, photo, or file")
+        #else
         Menu {
-            #if os(iOS)
             Button {
                 showCamera = true
             } label: {
                 Label("Take Photo", systemImage: "camera")
             }
-            #elseif os(macOS)
-            Button {
-                captureScreenshotMac()
-            } label: {
-                Label("Take Screenshot", systemImage: "camera.viewfinder")
-            }
-            #endif
 
             Button {
                 showPhotoPicker = true
@@ -305,24 +312,30 @@ struct ComposerBarView: View {
                 Label("Choose File", systemImage: "doc")
             }
         } label: {
-            Image(systemName: "plus")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .frame(width: 28, height: 28)
-                .background(Color.primary.opacity(0.07), in: Circle())
+            plusTriggerLabel
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
+        .buttonStyle(.plain)
         .disabled(!isHostOnline)
-        .help("Add photos, camera capture, or files")
+        #endif
     }
 
     @ViewBuilder
     private var modelThinkingMenu: some View {
-        if let modelOpt = modelOption {
+        let modelOpt = classifiedConfig.model
+        let thoughtOpt = classifiedConfig.thought
+
+        if modelOpt != nil || thoughtOpt != nil {
+            #if os(macOS)
+            MacAnchoredMenuButton(placement: .aboveLeading, items: {
+                macModelMenuSpecs(modelOpt: modelOpt, thoughtOpt: thoughtOpt)
+            }) {
+                modelTriggerLabel(hasModel: modelOpt != nil)
+            }
+            .disabled(!isHostOnline)
+            .help("Select model and thinking level")
+            #else
             Menu {
-                if let thoughtOpt = thoughtOption {
+                if let modelOpt, let thoughtOpt {
                     ForEach(modelOpt.options) { modelChoice in
                         Menu {
                             Section("Thinking Level") {
@@ -354,7 +367,7 @@ struct ComposerBarView: View {
                             }
                         }
                     }
-                } else {
+                } else if let modelOpt {
                     ForEach(modelOpt.options) { modelChoice in
                         Button {
                             selectOption(configId: modelOpt.id, value: modelChoice.value)
@@ -367,65 +380,100 @@ struct ComposerBarView: View {
                             }
                         }
                     }
-                }
-            } label: {
-                HStack(spacing: 5) {
-                    Text(activeModelLabel ?? "Model")
-                        .fontWeight(.medium)
-                        .foregroundStyle(.primary)
-                    if let thoughtLabel = activeThoughtLabel {
-                        Text(thoughtLabel)
-                            .foregroundStyle(.secondary)
-                    }
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                }
-                .font(.caption)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .contentShape(Capsule())
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .tint(.primary)
-            .disabled(!isHostOnline)
-            .help("Select model and thinking level")
-        } else if let thoughtOpt = thoughtOption {
-            Menu {
-                ForEach(thoughtOpt.options) { level in
-                    Button {
-                        selectOption(configId: thoughtOpt.id, value: level.value)
-                    } label: {
-                        HStack {
-                            Text(level.name)
-                            if level.value == thoughtOpt.currentValue {
-                                Image(systemName: "checkmark")
+                } else if let thoughtOpt {
+                    ForEach(thoughtOpt.options) { level in
+                        Button {
+                            selectOption(configId: thoughtOpt.id, value: level.value)
+                        } label: {
+                            HStack {
+                                Text(level.name)
+                                if level.value == thoughtOpt.currentValue {
+                                    Image(systemName: "checkmark")
+                                }
                             }
                         }
                     }
                 }
             } label: {
-                HStack(spacing: 4) {
-                    Text(activeThoughtLabel ?? "Thinking")
-                        .fontWeight(.medium)
-                        .foregroundStyle(.primary)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                }
-                .font(.caption)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
+                modelTriggerLabel(hasModel: modelOpt != nil)
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .tint(.primary)
+            .buttonStyle(.plain)
             .disabled(!isHostOnline)
+            #endif
         }
     }
+
+    private func modelTriggerLabel(hasModel: Bool) -> some View {
+        HStack(spacing: 5) {
+            if hasModel {
+                Text(activeModelLabel ?? "Model")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                if let thoughtLabel = activeThoughtLabel {
+                    Text(thoughtLabel)
+                        .font(.system(size: 12, weight: .regular))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            } else if let thoughtLabel = activeThoughtLabel {
+                Text(thoughtLabel)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+            }
+            Image(systemName: "chevron.down")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 8)
+        .frame(minHeight: 28)
+        .contentShape(Capsule())
+    }
+
+    #if os(macOS)
+    private func macModelMenuSpecs(modelOpt: ConfigOption?, thoughtOpt: ConfigOption?) -> [MacMenuItemSpec] {
+        if let modelOpt, let thoughtOpt {
+            return modelOpt.options.map { modelChoice in
+                let isCurrentModel = (modelChoice.value == modelOpt.currentValue)
+                let children: [MacMenuItemSpec] = thoughtOpt.options.map { level in
+                    .action(
+                        title: level.name,
+                        isSelected: isCurrentModel && level.value == thoughtOpt.currentValue
+                    ) {
+                        selectModelAndThinking(
+                            modelOpt: modelOpt,
+                            modelValue: modelChoice.value,
+                            thoughtOpt: thoughtOpt,
+                            thoughtValue: level.value
+                        )
+                    }
+                }
+                return .submenu(
+                    title: modelChoice.name,
+                    isSelected: isCurrentModel,
+                    children: children
+                )
+            }
+        }
+        if let modelOpt {
+            return modelOpt.options.map { choice in
+                .action(title: choice.name, isSelected: choice.value == modelOpt.currentValue) {
+                    selectOption(configId: modelOpt.id, value: choice.value)
+                }
+            }
+        }
+        if let thoughtOpt {
+            return thoughtOpt.options.map { level in
+                .action(title: level.name, isSelected: level.value == thoughtOpt.currentValue) {
+                    selectOption(configId: thoughtOpt.id, value: level.value)
+                }
+            }
+        }
+        return []
+    }
+    #endif
 
     @ViewBuilder
     private var contextUsageBadge: some View {
@@ -438,7 +486,10 @@ struct ComposerBarView: View {
                         .stroke(Color.primary.opacity(0.15), lineWidth: 2)
                     Circle()
                         .trim(from: 0, to: ratio)
-                        .stroke(ratio > 0.8 ? Color.orange : Color.accentColor, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                        .stroke(
+                            ratio > 0.8 ? Color.orange : Color.accentColor,
+                            style: StrokeStyle(lineWidth: 2, lineCap: .round)
+                        )
                         .rotationEffect(.degrees(-90))
                 }
                 .frame(width: 12, height: 12)
@@ -447,83 +498,92 @@ struct ComposerBarView: View {
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
+            .padding(.horizontal, 4)
             .help("Context window: \(usage.used) / \(usage.size) tokens")
         }
     }
 
     @ViewBuilder
     private var permissionModeMenu: some View {
-        if let modeOpt = modeOption {
+        let modeOpt = classifiedConfig.mode
+        let fallbackModes = summary?.modes
+
+        if modeOpt != nil || (fallbackModes?.availableModes.isEmpty == false) {
+            #if os(macOS)
+            MacAnchoredMenuButton(placement: .aboveLeading, items: {
+                if let modeOpt {
+                    return modeOpt.options.map { choice in
+                        .action(title: choice.name, isSelected: choice.value == modeOpt.currentValue) {
+                            selectOption(configId: modeOpt.id, value: choice.value)
+                        }
+                    }
+                } else if let fallbackModes {
+                    return fallbackModes.availableModes.map { mode in
+                        .action(title: mode.name, isSelected: mode.id == fallbackModes.currentModeId) {
+                            selectSessionMode(mode.id)
+                        }
+                    }
+                }
+                return []
+            }) {
+                permissionTriggerLabel
+            }
+            .disabled(!isHostOnline)
+            .help("Permission mode")
+            #else
             Menu {
-                ForEach(modeOpt.options) { choice in
-                    Button {
-                        selectOption(configId: modeOpt.id, value: choice.value)
-                    } label: {
-                        HStack {
-                            Text(choice.name)
-                            if choice.value == modeOpt.currentValue {
-                                Image(systemName: "checkmark")
+                if let modeOpt {
+                    ForEach(modeOpt.options) { choice in
+                        Button {
+                            selectOption(configId: modeOpt.id, value: choice.value)
+                        } label: {
+                            HStack {
+                                Text(choice.name)
+                                if choice.value == modeOpt.currentValue {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+                    }
+                } else if let fallbackModes {
+                    ForEach(fallbackModes.availableModes) { mode in
+                        Button {
+                            selectSessionMode(mode.id)
+                        } label: {
+                            HStack {
+                                Text(mode.name)
+                                if mode.id == fallbackModes.currentModeId {
+                                    Image(systemName: "checkmark")
+                                }
                             }
                         }
                     }
                 }
             } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "shield")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                    Text(activeModeLabel ?? "Mode")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 8, weight: .semibold))
-                        .foregroundStyle(.tertiary)
-                }
-                .padding(.horizontal, 6)
-                .padding(.vertical, 5)
+                permissionTriggerLabel
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .tint(.primary)
+            .buttonStyle(.plain)
             .disabled(!isHostOnline)
-            .help("Execution permission mode")
-        } else if let modes = summary?.modes, !modes.availableModes.isEmpty {
-            Menu {
-                ForEach(modes.availableModes) { mode in
-                    Button {
-                        selectSessionMode(mode.id)
-                    } label: {
-                        HStack {
-                            Text(mode.name)
-                            if mode.id == modes.currentModeId {
-                                Image(systemName: "checkmark")
-                            }
-                        }
-                    }
-                }
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "shield")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                    Text(activeModeLabel ?? "Mode")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 8, weight: .semibold))
-                        .foregroundStyle(.tertiary)
-                }
-                .padding(.horizontal, 6)
-                .padding(.vertical, 5)
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .tint(.primary)
-            .disabled(!isHostOnline)
-            .help("Execution permission mode")
+            #endif
         }
+    }
+
+    private var permissionTriggerLabel: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "shield")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.secondary)
+            Text(activeModeLabel ?? "Mode")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            Image(systemName: "chevron.down")
+                .font(.system(size: 8, weight: .semibold))
+                .foregroundStyle(.tertiary)
+        }
+        .padding(.horizontal, 6)
+        .frame(minHeight: 28)
+        .contentShape(Capsule())
     }
 
     private var voiceInputButton: some View {
@@ -537,7 +597,7 @@ struct ComposerBarView: View {
             }
         } label: {
             Image(systemName: dictation.isRecording ? "mic.fill" : "mic")
-                .font(.system(size: 13, weight: .medium))
+                .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(dictation.isRecording ? Color.white : Color.secondary)
                 .frame(width: 28, height: 28)
                 .background(
@@ -607,8 +667,8 @@ struct ComposerBarView: View {
                         value: modelValue
                     )
                 }
-                let updatedThought = latestOptions.first(where: { $0.id == thoughtOpt.id }) ?? thoughtOpt
-                if updatedThought.options.contains(where: { $0.value == thoughtValue }),
+                if let updatedThought = latestOptions.first(where: { $0.id == thoughtOpt.id }),
+                   updatedThought.options.contains(where: { $0.value == thoughtValue }),
                    updatedThought.currentValue != thoughtValue {
                     try await manager.setConfigOption(
                         on: scopedId,
@@ -759,9 +819,51 @@ private struct AttachmentChipView: View {
 }
 
 #if os(macOS)
+private final class ComposerMacTextView: NSTextView {
+    var placeholderText: String = "" {
+        didSet {
+            if oldValue != placeholderText {
+                needsDisplay = true
+            }
+        }
+    }
+    var onLayoutRelevantChange: (() -> Void)?
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        if string.isEmpty && !hasMarkedText() && !placeholderText.isEmpty {
+            let activeFont = font ?? .systemFont(ofSize: NSFont.systemFontSize)
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: activeFont,
+                .foregroundColor: NSColor.tertiaryLabelColor
+            ]
+            NSAttributedString(string: placeholderText, attributes: attrs).draw(at: textContainerOrigin)
+        }
+    }
+
+    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        needsDisplay = true
+        onLayoutRelevantChange?()
+    }
+
+    override func unmarkText() {
+        super.unmarkText()
+        needsDisplay = true
+        onLayoutRelevantChange?()
+    }
+
+    override func didChangeText() {
+        super.didChangeText()
+        needsDisplay = true
+        onLayoutRelevantChange?()
+    }
+}
+
 private struct AutoGrowingMacTextView: NSViewRepresentable {
     @Binding var text: String
     @Binding var measuredHeight: CGFloat
+    let placeholder: String
     let isEditable: Bool
     let onSubmit: () -> Void
 
@@ -780,8 +882,9 @@ private struct AutoGrowingMacTextView: NSViewRepresentable {
         scrollView.hasHorizontalScroller = false
         scrollView.autohidesScrollers = false
         scrollView.scrollerStyle = .overlay
+        scrollView.contentView.postsFrameChangedNotifications = true
 
-        let textView = NSTextView()
+        let textView = ComposerMacTextView()
         textView.delegate = context.coordinator
         textView.drawsBackground = false
         textView.focusRingType = .none
@@ -791,6 +894,7 @@ private struct AutoGrowingMacTextView: NSViewRepresentable {
         textView.font = .systemFont(ofSize: NSFont.systemFontSize)
         textView.textColor = .labelColor
         textView.insertionPointColor = .labelColor
+        textView.placeholderText = placeholder
         textView.textContainerInset = NSSize(width: 0, height: 2)
         textView.textContainer?.lineFragmentPadding = 0
         textView.textContainer?.widthTracksTextView = true
@@ -798,10 +902,14 @@ private struct AutoGrowingMacTextView: NSViewRepresentable {
         textView.isVerticallyResizable = true
         textView.isHorizontallyResizable = false
         textView.autoresizingMask = [.width]
+        textView.onLayoutRelevantChange = { [weak coordinator = context.coordinator] in
+            coordinator?.recalculateHeight()
+        }
 
         scrollView.documentView = textView
         context.coordinator.scrollView = scrollView
         context.coordinator.textView = textView
+        context.coordinator.observeResize(of: scrollView.contentView)
         return scrollView
     }
 
@@ -813,8 +921,12 @@ private struct AutoGrowingMacTextView: NSViewRepresentable {
             textView.isEditable = isEditable
             textView.isSelectable = true
         }
+        if textView.placeholderText != placeholder {
+            textView.placeholderText = placeholder
+        }
         if textView.string != text && !textView.hasMarkedText() {
             textView.string = text
+            textView.needsDisplay = true
         }
 
         let coordinator = context.coordinator
@@ -826,18 +938,38 @@ private struct AutoGrowingMacTextView: NSViewRepresentable {
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: AutoGrowingMacTextView
         weak var scrollView: NSScrollView?
-        weak var textView: NSTextView?
+        weak var textView: ComposerMacTextView?
+        private var resizeObserver: NSObjectProtocol?
 
         init(_ parent: AutoGrowingMacTextView) {
             self.parent = parent
         }
 
+        deinit {
+            if let resizeObserver {
+                NotificationCenter.default.removeObserver(resizeObserver)
+            }
+        }
+
+        func observeResize(of clipView: NSClipView) {
+            resizeObserver = NotificationCenter.default.addObserver(
+                forName: NSView.frameDidChangeNotification,
+                object: clipView,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.recalculateHeight()
+                }
+            }
+        }
+
         func textDidChange(_ notification: Notification) {
-            guard let textView = notification.object as? NSTextView else { return }
+            guard let textView = notification.object as? ComposerMacTextView else { return }
             let nextText = textView.string
             if parent.text != nextText {
                 parent.text = nextText
             }
+            textView.needsDisplay = true
             recalculateHeight()
         }
 
@@ -861,13 +993,16 @@ private struct AutoGrowingMacTextView: NSViewRepresentable {
                   let layoutManager = textView.layoutManager,
                   let textContainer = textView.textContainer else { return }
 
-            let targetWidth = max(scrollView.contentSize.width, 120)
+            let clipWidth = scrollView.contentView.bounds.width
+            let targetWidth = max(clipWidth > 0 ? clipWidth : scrollView.contentSize.width, 120)
             if textContainer.containerSize.width != targetWidth {
                 textContainer.containerSize = NSSize(width: targetWidth, height: .greatestFiniteMagnitude)
             }
             layoutManager.ensureLayout(for: textContainer)
             let usedRect = layoutManager.usedRect(for: textContainer)
-            let rawHeight = ceil(usedRect.height + textView.textContainerInset.height * 2)
+            let extraHeight = layoutManager.extraLineFragmentRect.height
+            let textHeight = max(usedRect.height, extraHeight > 0 ? usedRect.maxY : usedRect.height)
+            let rawHeight = ceil(textHeight + textView.textContainerInset.height * 2)
             let clamped = min(max(rawHeight, AutoGrowingMacTextView.minHeight), AutoGrowingMacTextView.maxHeight)
 
             let needsScroll = rawHeight > AutoGrowingMacTextView.maxHeight

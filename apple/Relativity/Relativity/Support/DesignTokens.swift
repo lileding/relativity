@@ -95,19 +95,153 @@ struct HostBadge: View {
                 .fill(isOnline ? color.swiftUIColor : .gray)
                 .frame(width: 6, height: 6)
             Text(name)
-                .font(.caption2.weight(.medium))
-                .foregroundStyle(.primary.opacity(0.85))
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
                 .lineLimit(1)
         }
-        .padding(.horizontal, 7)
-        .padding(.vertical, 2)
-        .background(Color.primary.opacity(0.09), in: Capsule())
-        .overlay(
-            Capsule()
-                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5)
-        )
     }
 }
+
+#if os(macOS)
+enum MacMenuPlacement {
+    case belowLeading
+    case aboveLeading
+}
+
+enum MacMenuItemSpec {
+    case action(
+        title: String,
+        symbol: String? = nil,
+        isSelected: Bool = false,
+        isEnabled: Bool = true,
+        handler: @MainActor () -> Void
+    )
+    case submenu(
+        title: String,
+        symbol: String? = nil,
+        isSelected: Bool = false,
+        children: [MacMenuItemSpec]
+    )
+    case separator
+}
+
+private final class MacMenuAnchorHolder {
+    weak var view: FlippedMenuAnchorNSView?
+}
+
+private final class FlippedMenuAnchorNSView: NSView {
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+private final class MacMenuActionTarget: NSObject {
+    private let handler: @MainActor () -> Void
+
+    init(handler: @escaping @MainActor () -> Void) {
+        self.handler = handler
+    }
+
+    @objc func invoke() {
+        MainActor.assumeIsolated {
+            handler()
+        }
+    }
+}
+
+private struct MacMenuAnchorRepresentable: NSViewRepresentable {
+    let holder: MacMenuAnchorHolder
+
+    func makeNSView(context: Context) -> FlippedMenuAnchorNSView {
+        let view = FlippedMenuAnchorNSView(frame: .zero)
+        holder.view = view
+        return view
+    }
+
+    func updateNSView(_ nsView: FlippedMenuAnchorNSView, context: Context) {
+        holder.view = nsView
+    }
+}
+
+/// SwiftUI-styled button whose activation pops an anchored AppKit `NSMenu` at its bounds.
+struct MacAnchoredMenuButton<Label: View>: View {
+    var placement: MacMenuPlacement = .belowLeading
+    let items: () -> [MacMenuItemSpec]
+    @ViewBuilder let label: () -> Label
+
+    @State private var holder = MacMenuAnchorHolder()
+
+    var body: some View {
+        Button {
+            presentMenu()
+        } label: {
+            label()
+        }
+        .buttonStyle(.plain)
+        .background(
+            MacMenuAnchorRepresentable(holder: holder)
+                .allowsHitTesting(false)
+        )
+    }
+
+    private func presentMenu() {
+        guard let anchorView = holder.view else { return }
+        let specs = items()
+        guard !specs.isEmpty else { return }
+
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        populate(menu: menu, with: specs)
+        menu.update()
+
+        let point: NSPoint
+        switch placement {
+        case .belowLeading:
+            point = NSPoint(x: 0, y: anchorView.bounds.height + 6)
+        case .aboveLeading:
+            let menuHeight = max(menu.size.height, 44)
+            point = NSPoint(x: 0, y: -(menuHeight + 6))
+        }
+        menu.popUp(positioning: nil, at: point, in: anchorView)
+    }
+
+    private func populate(menu: NSMenu, with specs: [MacMenuItemSpec]) {
+        for spec in specs {
+            switch spec {
+            case .separator:
+                menu.addItem(.separator())
+            case .action(let title, let symbol, let isSelected, let isEnabled, let handler):
+                let target = MacMenuActionTarget(handler: handler)
+                let item = NSMenuItem(
+                    title: title,
+                    action: #selector(MacMenuActionTarget.invoke),
+                    keyEquivalent: ""
+                )
+                item.target = target
+                item.representedObject = target
+                item.isEnabled = isEnabled
+                item.state = isSelected ? .on : .off
+                if let symbol, let image = NSImage(systemSymbolName: symbol, accessibilityDescription: title) {
+                    image.isTemplate = true
+                    item.image = image
+                }
+                menu.addItem(item)
+            case .submenu(let title, let symbol, let isSelected, let children):
+                let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+                item.state = isSelected ? .on : .off
+                if let symbol, let image = NSImage(systemSymbolName: symbol, accessibilityDescription: title) {
+                    image.isTemplate = true
+                    item.image = image
+                }
+                let sub = NSMenu(title: title)
+                sub.autoenablesItems = false
+                populate(menu: sub, with: children)
+                item.submenu = sub
+                menu.addItem(item)
+            }
+        }
+    }
+}
+#endif
 
 extension View {
     /// Applies native Apple Liquid Glass on iOS 26 / macOS 26+, falling back to
