@@ -13,7 +13,6 @@ struct NewSessionSheet: View {
     @State private var selectedWorkspaceId: String?
     @State private var executionMode: ExecutionMode = .local
     @State private var selectedRepoPath: String = ""
-    @State private var baseRef: String = ""
     @State private var selectedHarnessId: String = "agy"
 
     @State private var gitRepos: [BrowseDirectoryEntry] = []
@@ -121,11 +120,6 @@ struct NewSessionSheet: View {
                                                 .tag(repo.path)
                                         }
                                     }
-                                    TextField("Base ref (default HEAD)", text: $baseRef)
-                                        #if os(iOS)
-                                        .textInputAutocapitalization(.never)
-                                        #endif
-                                        .autocorrectionDisabled()
                                 }
                             }
                         }
@@ -224,7 +218,7 @@ struct NewSessionSheet: View {
                         created = try await manager.createWorktreeSession(
                             workspace: ws,
                             sourceRepoPath: selectedRepoPath,
-                            baseRef: baseRef.isEmpty ? nil : baseRef,
+                            baseRef: nil,
                             harnessId: selectedHarnessId
                         )
                     } else {

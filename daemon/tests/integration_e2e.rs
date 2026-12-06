@@ -650,7 +650,7 @@ async fn e2e_chat_local_worktree_and_daemon_restart_resume() {
     assert!(local_text.contains("add=1"), "got: {local_text}");
     assert!(local_text.contains("resumed=False"), "got: {local_text}");
 
-    // 3. Workspace + worktree mode -> creates isolated git worktree & protects dirty cleanup
+    // 3. Workspace + worktree mode -> uses existing git worktree directly without auto-creating/deleting branches
     let wt_res = cli
         .call(
             "session/new",
@@ -668,29 +668,22 @@ async fn e2e_chat_local_worktree_and_daemon_restart_resume() {
         .await;
     let wt_sid = wt_res["sessionId"].as_str().unwrap().to_string();
     let wt_cwd = wt_res["sessionSummary"]["cwd"].as_str().unwrap().to_string();
+    let expected_wt_cwd = fs::canonicalize(&repo).unwrap().display().to_string();
+    assert_eq!(wt_cwd, expected_wt_cwd);
     assert_eq!(wt_res["sessionSummary"]["executionMode"], json!("worktree"));
+    assert_eq!(wt_res["sessionSummary"]["worktreeBranch"], json!("main"));
     assert!(Path::new(&wt_cwd).is_dir());
 
-    // Make dirty file -> cleanup without force must fail with -32010
-    fs::write(Path::new(&wt_cwd).join("uncommitted.txt"), "wip").unwrap();
+    // Refuse cleanup on user-owned worktree outside daemon worktrees_dir
     let clean_err_id = cli
         .send_rpc(
-            "x-relativity/worktree.cleanup",
-            json!({ "sessionId": wt_sid, "force": false }),
-        )
-        .await;
-    let clean_err = cli.wait_raw_response(clean_err_id).await;
-    assert_eq!(clean_err["error"]["code"], json!(-32010));
-
-    // Force cleanup succeeds
-    let clean_ok = cli
-        .call(
             "x-relativity/worktree.cleanup",
             json!({ "sessionId": wt_sid, "force": true }),
         )
         .await;
-    assert_eq!(clean_ok["cleaned"], json!(true));
-    assert!(!Path::new(&wt_cwd).exists());
+    let clean_err = cli.wait_raw_response(clean_err_id).await;
+    assert_eq!(clean_err["error"]["code"], json!(-32002));
+    assert!(repo.is_dir());
 
     // 4. Simulate Daemon restart: drop server & hub, start a brand new Hub against same SQLite DB
     drop(cli);

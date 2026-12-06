@@ -203,7 +203,7 @@ async fn admin_worktrees(State(hub): State<Arc<Hub>>, headers: HeaderMap) -> Res
     if !is_authorized(&headers, &hub.config.api_token) {
         return unauthorized_response();
     }
-    let worktrees = worktree::list_worktrees(&hub.store, None, None);
+    let worktrees = worktree::list_worktrees(&hub.store, &hub.config.worktrees_dir, None, None);
     Json(json!({ "worktrees": worktrees })).into_response()
 }
 
@@ -229,7 +229,13 @@ async fn admin_worktrees_cleanup(
     if !is_authorized(&headers, &hub.config.api_token) {
         return unauthorized_response();
     }
-    match worktree::cleanup_worktree(&hub.store, &body.session_id, body.delete_branch, body.force) {
+    match worktree::cleanup_worktree(
+        &hub.store,
+        &hub.config.worktrees_dir,
+        &body.session_id,
+        body.delete_branch,
+        body.force,
+    ) {
         Ok(()) => Json(json!({ "cleaned": true, "sessionId": body.session_id })).into_response(),
         Err(worktree::WorktreeError::DirtyWorktree { dirty_files }) => (
             StatusCode::CONFLICT,

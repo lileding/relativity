@@ -121,8 +121,17 @@ pub fn git_dirty_files(path: &Path) -> Vec<String> {
         .collect()
 }
 
+fn is_managed_worktree_path(path: &Path, worktrees_root: &Path) -> bool {
+    let Ok(canon_root) = fs::canonicalize(worktrees_root) else {
+        return false;
+    };
+    let canon_path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    canon_path != canon_root && canon_path.starts_with(&canon_root)
+}
+
 pub fn list_worktrees(
     store: &SqliteStore,
+    worktrees_root: &Path,
     workspace_id_filter: Option<&str>,
     source_repo_filter: Option<&str>,
 ) -> Vec<WorktreeInfo> {
@@ -143,6 +152,9 @@ pub fn list_worktrees(
             }
         }
         let wt_path = Path::new(&s.cwd);
+        if !is_managed_worktree_path(wt_path, worktrees_root) {
+            continue;
+        }
         let exists_on_disk = wt_path.is_dir();
         if !exists_on_disk && s.closed {
             continue;
@@ -167,6 +179,7 @@ pub fn list_worktrees(
 
 pub fn cleanup_worktree(
     store: &SqliteStore,
+    worktrees_root: &Path,
     session_id: &str,
     delete_branch: bool,
     force: bool,
@@ -182,6 +195,11 @@ pub fn cleanup_worktree(
     }
 
     let wt_path = Path::new(&session.cwd);
+    if !is_managed_worktree_path(wt_path, worktrees_root) {
+        return Err(WorktreeError::NotFound(format!(
+            "session {session_id} does not own a daemon-managed worktree"
+        )));
+    }
     if wt_path.is_dir() {
         let dirty = git_dirty_files(wt_path);
         if !dirty.is_empty() && !force {
@@ -280,12 +298,35 @@ mod tests {
 
         // Write uncommitted file -> cleanup without force must fail
         fs::write(created.worktree_path.join("dirty.txt"), "uncommitted").unwrap();
-        let err = cleanup_worktree(&store, "sess-wt-1", true, false).unwrap_err();
+        let err = cleanup_worktree(&store, &wt_root, "sess-wt-1", true, false).unwrap_err();
         assert!(matches!(err, WorktreeError::DirtyWorktree { .. }));
         assert!(created.worktree_path.is_dir());
 
         // Cleanup with force removes worktree
-        cleanup_worktree(&store, "sess-wt-1", true, true).unwrap();
+        cleanup_worktree(&store, &wt_root, "sess-wt-1", true, true).unwrap();
         assert!(!created.worktree_path.exists());
+
+        // Cleanup refuses to touch a user-owned repo/worktree outside wt_root.
+        store
+            .upsert_session(&NewSessionRecord {
+                session_id: "sess-wt-user".into(),
+                harness_id: "agy".into(),
+                session_kind: "workspace".into(),
+                workspace_id: Some("ws-1".into()),
+                execution_mode: "worktree".into(),
+                cwd: repo.display().to_string(),
+                additional_directories: vec![],
+                source_repo_path: Some(repo.display().to_string()),
+                worktree_branch: Some("main".into()),
+                worktree_base_ref: None,
+                title: "User WT Session".into(),
+                config_options: None,
+                modes: None,
+                run_state: "idle".into(),
+            })
+            .unwrap();
+        let err_user = cleanup_worktree(&store, &wt_root, "sess-wt-user", true, true).unwrap_err();
+        assert!(matches!(err_user, WorktreeError::NotFound(_)));
+        assert!(repo.is_dir());
     }
 }

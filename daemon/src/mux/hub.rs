@@ -14,6 +14,7 @@ use crate::workspace::{fs as ws_fs, worktree};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot, Mutex, RwLock};
 use tracing::{debug, info, warn};
@@ -671,7 +672,12 @@ impl Hub {
     fn rpc_worktree_list(&self, params: Value) -> Result<Value, RpcError> {
         let ws_filter = params.get("workspaceId").and_then(|v| v.as_str());
         let repo_filter = params.get("sourceRepoPath").and_then(|v| v.as_str());
-        let worktrees = worktree::list_worktrees(&self.store, ws_filter, repo_filter);
+        let worktrees = worktree::list_worktrees(
+            &self.store,
+            &self.config.worktrees_dir,
+            ws_filter,
+            repo_filter,
+        );
         Ok(json!({ "worktrees": worktrees }))
     }
 
@@ -686,7 +692,13 @@ impl Hub {
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
 
-        match worktree::cleanup_worktree(&self.store, session_id, delete_branch, force) {
+        match worktree::cleanup_worktree(
+            &self.store,
+            &self.config.worktrees_dir,
+            session_id,
+            delete_branch,
+            force,
+        ) {
             Ok(()) => Ok(json!({ "cleaned": true, "sessionId": session_id })),
             Err(worktree::WorktreeError::DirtyWorktree { dirty_files }) => Err(RpcError::with_data(
                 -32010,
@@ -794,10 +806,6 @@ impl Hub {
             .get("sourceRepoPath")
             .and_then(|v| v.as_str())
             .map(String::from);
-        let req_base_ref = meta
-            .get("baseRef")
-            .and_then(|v| v.as_str())
-            .map(String::from);
         let mcp_servers = params
             .get("mcpServers")
             .cloned()
@@ -823,23 +831,30 @@ impl Hub {
         } else if req_exec_mode == "worktree" {
             let repo_path = req_source_repo
                 .or_else(|| params.get("cwd").and_then(|v| v.as_str()).map(String::from))
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
                 .ok_or_else(|| {
                     RpcError::new(-32602, "worktree mode requires sourceRepoPath or cwd")
                 })?;
-            let created = worktree::create_worktree(
-                &self.config.worktrees_dir,
-                &repo_path,
-                req_base_ref.as_deref(),
-            )
-            .map_err(|e| RpcError::new(-32602, e.to_string()))?;
+            let (is_git, current_branch) = ws_fs::probe_git_repo(Path::new(&repo_path));
+            if !is_git {
+                return Err(RpcError::new(
+                    -32602,
+                    format!("path is not a git repository: {repo_path}"),
+                ));
+            }
+            let canonical_str = std::fs::canonicalize(Path::new(&repo_path))
+                .unwrap_or_else(|_| PathBuf::from(&repo_path))
+                .display()
+                .to_string();
 
             (
-                created.worktree_path.display().to_string(),
+                canonical_str.clone(),
                 Vec::new(),
                 "worktree".to_string(),
-                Some(created.source_repo_path),
-                Some(created.branch),
-                Some(created.base_ref),
+                Some(canonical_str),
+                current_branch,
+                None,
             )
         } else {
             let cwd_str = params

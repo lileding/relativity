@@ -6,9 +6,6 @@ struct ConversationCanvasView: View {
     let scopedId: ScopedSessionID
     var onToggleDiff: (() -> Void)? = nil
 
-    @State private var showCleanupConfirm = false
-    @State private var showForceCleanupConfirm = false
-    @State private var dirtyFilesAlert: [String] = []
     @State private var actionError: String?
 
     private var summary: SessionSummary? {
@@ -114,17 +111,10 @@ struct ConversationCanvasView: View {
                         }
                     }
                     Divider()
-                    if summary?.executionMode == .worktree {
-                        Button("Close & Cleanup Worktree", role: .destructive) {
-                            showCleanupConfirm = true
-                        }
-                        .disabled(!isHostOnline)
-                    } else {
-                        Button("Close Conversation", role: .destructive) {
-                            Task { try? await manager.closeSession(scopedId) }
-                        }
-                        .disabled(!isHostOnline)
+                    Button("Close Conversation", role: .destructive) {
+                        Task { try? await manager.closeSession(scopedId) }
                     }
+                    .disabled(!isHostOnline)
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }
@@ -133,43 +123,6 @@ struct ConversationCanvasView: View {
         }
         .task(id: scopedId) {
             await manager.openSession(scopedId)
-        }
-        .confirmationDialog(
-            "Close and remove managed worktree?",
-            isPresented: $showCleanupConfirm,
-            titleVisibility: .visible
-        ) {
-            Button("Remove Worktree & Branch", role: .destructive) {
-                Task { await attemptWorktreeCleanup(force: false) }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(summary?.worktreeBranch ?? summary?.cwd ?? "")
-        }
-        .alert("Uncommitted Changes Detected", isPresented: $showForceCleanupConfirm) {
-            Button("Force Remove Anyway", role: .destructive) {
-                Task { await attemptWorktreeCleanup(force: true) }
-            }
-            Button("Keep Worktree", role: .cancel) {}
-        } message: {
-            Text(dirtyFilesAlert.joined(separator: "\n"))
-        }
-    }
-
-    private func attemptWorktreeCleanup(force: Bool) async {
-        guard let conn = manager.connection(for: scopedId.hostId) else { return }
-        do {
-            try await conn.cleanupWorktree(sessionId: scopedId.sessionId, deleteBranch: true, force: force)
-            try? await manager.closeSession(scopedId)
-        } catch let HostConnectionError.rpc(err) where err.code == -32010 {
-            if let files = err.data?["dirtyFiles"]?.arrayValue?.compactMap(\.stringValue) {
-                dirtyFilesAlert = files
-            } else {
-                dirtyFilesAlert = ["Worktree has uncommitted changes."]
-            }
-            showForceCleanupConfirm = true
-        } catch {
-            actionError = error.localizedDescription
         }
     }
 }
