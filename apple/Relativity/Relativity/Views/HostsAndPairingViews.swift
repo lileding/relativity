@@ -318,69 +318,82 @@ struct PairHostSheet: View {
     let manager: MultiHostManager
 
     @State private var pairURI: String = ""
-    @State private var manualName: String = ""
-    @State private var manualURL: String = ""
-    @State private var manualToken: String = ""
-    @State private var accentColor: HostAccentColor = .blue
     @State private var showScanner = false
     @State private var errorMessage: String?
+
+    private var parsedPayload: PairingPayload? {
+        PairingPayload.parse(pairURI)
+    }
+
+    private var nextAccentColor: HostAccentColor {
+        HostAccentColor.allCases[manager.hosts.count % HostAccentColor.allCases.count]
+    }
 
     var body: some View {
         NavigationStack {
             Form {
-                Section("Quick Pair via URI or QR") {
-                    #if os(iOS)
+                #if os(iOS)
+                Section {
                     Button {
                         showScanner = true
                     } label: {
-                        Label("Scan Terminal QR Code", systemImage: "qrcode.viewfinder")
+                        Label("Scan QR Code", systemImage: "qrcode.viewfinder")
+                            .font(.headline)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
                     }
-                    #endif
+                    .buttonStyle(.borderedProminent)
+                    .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                    .listRowBackground(Color.clear)
+                } footer: {
+                    Text("Run `relativityd pair` on your host to display a QR code.")
+                }
+                #endif
 
-                    TextField("relativity://pair?v=2&...", text: $pairURI)
+                Section("Pair via URL") {
+                    TextField("relativity://pair?v=2&...", text: $pairURI, axis: .vertical)
+                        .lineLimit(2...4)
                         #if os(iOS)
                         .textInputAutocapitalization(.never)
                         #endif
                         .autocorrectionDisabled()
 
+                    if let payload = parsedPayload {
+                        HStack(spacing: 8) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundStyle(.green)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(payload.name)
+                                    .font(.subheadline.weight(.medium))
+                                Text(payload.endpointURL)
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+
                     HStack {
-                        Button("Paste from Clipboard") {
+                        Button("Paste") {
                             if let clip = PlatformClipboard.readString() {
-                                pairURI = clip
+                                pairURI = clip.trimmingCharacters(in: .whitespacesAndNewlines)
                             }
                         }
                         Spacer()
-                        Button("Pair URI") {
+                        Button("Pair Host") {
                             pairWithURI()
                         }
                         .buttonStyle(.borderedProminent)
-                        .disabled(PairingPayload.parse(pairURI) == nil)
+                        .disabled(parsedPayload == nil)
                     }
-                }
-
-                Section("Manual Configuration") {
-                    TextField("Host Name (e.g. gpu-01)", text: $manualName)
-                    TextField("WebSocket URL (wss://host.ts.net/ws/v2)", text: $manualURL)
-                        #if os(iOS)
-                        .textInputAutocapitalization(.never)
-                        #endif
-                        .autocorrectionDisabled()
-                    SecureField("Bearer Token", text: $manualToken)
-                    Picker("Accent Color", selection: $accentColor) {
-                        ForEach(HostAccentColor.allCases, id: \.self) { color in
-                            Text(color.rawValue.capitalized).tag(color)
-                        }
-                    }
-                    Button("Save Manual Host") {
-                        pairManual()
-                    }
-                    .disabled(manualURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || manualToken.isEmpty)
                 }
 
                 if let errorMessage {
-                    Text(errorMessage)
-                        .font(.caption)
-                        .foregroundStyle(.red)
+                    Section {
+                        Text(errorMessage)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
                 }
             }
             .navigationTitle("Pair Host")
@@ -401,31 +414,14 @@ struct PairHostSheet: View {
             }
         }
         #if os(macOS)
-        .frame(minWidth: 460, minHeight: 380)
+        .frame(minWidth: 440, minHeight: 240)
         #endif
     }
 
     private func pairWithURI() {
         Task {
             do {
-                _ = try await manager.pair(uriString: pairURI, accentColor: accentColor)
-                dismiss()
-            } catch {
-                errorMessage = error.localizedDescription
-            }
-        }
-    }
-
-    private func pairManual() {
-        let profile = HostProfile(
-            id: UUID().uuidString,
-            displayName: manualName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Host" : manualName,
-            endpointURL: manualURL.trimmingCharacters(in: .whitespacesAndNewlines),
-            accentColor: accentColor
-        )
-        Task {
-            do {
-                try await manager.upsertHost(profile, token: manualToken)
+                _ = try await manager.pair(uriString: pairURI, accentColor: nextAccentColor)
                 dismiss()
             } catch {
                 errorMessage = error.localizedDescription
