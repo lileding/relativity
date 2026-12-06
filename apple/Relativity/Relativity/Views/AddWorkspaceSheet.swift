@@ -48,6 +48,7 @@ struct AddWorkspaceSheet: View {
             _lastAutoSuggestedName = State(initialValue: editingWorkspace.displayName)
             _hasCustomName = State(initialValue: true)
             _directories = State(initialValue: editingWorkspace.directories)
+            _isSelectionExpanded = State(initialValue: true)
         } else {
             let initialHost: String = {
                 if let preferredHostId,
@@ -106,15 +107,21 @@ struct AddWorkspaceSheet: View {
     var body: some View {
         #if os(macOS)
         macContent
-            .frame(minWidth: 580, idealWidth: 660, minHeight: 480, idealHeight: 560)
+            .frame(minWidth: 580, idealWidth: 660, minHeight: 520, idealHeight: 620)
             .task(id: selectedHostId) {
-                await loadBrowse(path: initialBrowsePath, clearFilterOnSuccess: false)
+                let loaded = await loadBrowse(path: initialBrowsePath, clearFilterOnSuccess: false)
+                if !loaded && initialBrowsePath != nil && isSelectedHostOnline {
+                    await loadBrowse(path: nil, clearFilterOnSuccess: false)
+                }
             }
         #else
         iosContent
             .presentationDetents([.large])
             .task(id: selectedHostId) {
-                await loadBrowse(path: initialBrowsePath, clearFilterOnSuccess: false)
+                let loaded = await loadBrowse(path: initialBrowsePath, clearFilterOnSuccess: false)
+                if !loaded && initialBrowsePath != nil && isSelectedHostOnline {
+                    await loadBrowse(path: nil, clearFilterOnSuccess: false)
+                }
             }
         #endif
     }
@@ -135,6 +142,10 @@ struct AddWorkspaceSheet: View {
                 }
 
                 workspaceNameField
+
+                if isEditing {
+                    editableDirectoriesSection
+                }
             }
             .padding(.horizontal, 20)
             .padding(.top, 18)
@@ -144,9 +155,13 @@ struct AddWorkspaceSheet: View {
                 .padding(.horizontal, 20)
                 .frame(maxHeight: .infinity)
 
-            macSelectionStrip
-                .padding(.horizontal, 20)
-                .padding(.vertical, 12)
+            if !isEditing {
+                macSelectionStrip
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 12)
+            } else {
+                Spacer().frame(height: 12)
+            }
 
             if let saveError {
                 errorBanner(saveError)
@@ -198,6 +213,9 @@ struct AddWorkspaceSheet: View {
                 VStack(alignment: .leading, spacing: 12) {
                     hostPickerControl
                     workspaceNameField
+                    if isEditing {
+                        editableDirectoriesSection
+                    }
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
@@ -764,7 +782,117 @@ struct AddWorkspaceSheet: View {
         }
     }
 
-    // MARK: - Selected Directories Strip
+    // MARK: - Selected Directories Strip & Editable Order
+
+    private var editableDirectoriesSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Directories (\(directories.count))")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text("First directory is primary")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tertiary)
+            }
+
+            if directories.isEmpty {
+                Text("Add at least one folder below to save this workspace.")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            } else {
+                ScrollView {
+                    VStack(spacing: 0) {
+                        ForEach(Array(directories.enumerated()), id: \.element.id) { idx, dir in
+                            if idx > 0 {
+                                Divider().opacity(0.4)
+                            }
+                            HStack(spacing: 8) {
+                                Image(systemName: idx == 0 ? "star.fill" : "folder.fill")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(idx == 0 ? Color.accentColor : Color.secondary)
+                                    .frame(width: 14)
+
+                                VStack(alignment: .leading, spacing: 1) {
+                                    HStack(spacing: 6) {
+                                        Text(chipLabel(for: dir))
+                                            .font(.system(size: 12, weight: .medium))
+                                            .lineLimit(1)
+                                        if idx == 0 {
+                                            Text("Primary")
+                                                .font(.system(size: 10, weight: .semibold))
+                                                .foregroundStyle(Color.accentColor)
+                                                .padding(.horizontal, 5)
+                                                .padding(.vertical, 1)
+                                                .background(Color.accentColor.opacity(0.14), in: Capsule())
+                                        }
+                                    }
+                                    Text(dir.normalizedPath)
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                }
+                                Spacer(minLength: 6)
+
+                                Button {
+                                    moveDirectoryUp(at: idx)
+                                } label: {
+                                    Image(systemName: "chevron.up")
+                                        .font(.system(size: 11, weight: .medium))
+                                        .frame(width: 24, height: 24)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(idx == 0 ? Color.secondary.opacity(0.35) : Color.secondary)
+                                .disabled(idx == 0)
+                                .accessibilityLabel("Move \(dir.displayLabel) up")
+
+                                Button {
+                                    moveDirectoryDown(at: idx)
+                                } label: {
+                                    Image(systemName: "chevron.down")
+                                        .font(.system(size: 11, weight: .medium))
+                                        .frame(width: 24, height: 24)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(idx + 1 >= directories.count ? Color.secondary.opacity(0.35) : Color.secondary)
+                                .disabled(idx + 1 >= directories.count)
+                                .accessibilityLabel("Move \(dir.displayLabel) down")
+
+                                Button {
+                                    removeDirectory(dir)
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.system(size: 12))
+                                        .frame(width: 24, height: 24)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(.secondary)
+                                .accessibilityLabel("Remove \(dir.displayLabel)")
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                        }
+                    }
+                }
+                .frame(maxHeight: 132)
+                .background(
+                    Color.primary.opacity(0.05),
+                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.75)
+                )
+            }
+        }
+    }
 
     @ViewBuilder
     private var macSelectionStrip: some View {
@@ -947,6 +1075,16 @@ struct AddWorkspaceSheet: View {
         let moved = directories.remove(at: idx)
         directories.insert(moved, at: 0)
         syncAutoNameIfNeeded()
+    }
+
+    private func moveDirectoryUp(at index: Int) {
+        guard index > 0, index < directories.count else { return }
+        directories.swapAt(index, index - 1)
+    }
+
+    private func moveDirectoryDown(at index: Int) {
+        guard index >= 0, index + 1 < directories.count else { return }
+        directories.swapAt(index, index + 1)
     }
 
     private func removeDirectory(_ dir: WorkspaceDirectory) {

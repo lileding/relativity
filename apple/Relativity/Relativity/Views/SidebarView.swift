@@ -231,6 +231,7 @@ struct SidebarView: View {
                             usesNativeSelection: usesNativeSelection,
                             showHostSubtitle: showHostSubtitleInAllHosts,
                             onPin: { pinProject(project) },
+                            onPinAndEdit: { pinProject(project, openEditor: true) },
                             onRenameSession: onRenameSession,
                             onDeleteSession: onDeleteSession
                         )
@@ -319,7 +320,7 @@ struct SidebarView: View {
         return "\(parent) / \(project.displayName)"
     }
 
-    private func pinProject(_ project: DiscoveredProject) {
+    private func pinProject(_ project: DiscoveredProject, openEditor: Bool = false) {
         let preservedSelection = selection
         do {
             let record = try manager.pinDiscoveredProject(project)
@@ -328,6 +329,9 @@ struct SidebarView: View {
             expandedWorkspaceIds.insert(record.id)
             if let preservedSelection {
                 selection = preservedSelection
+            }
+            if openEditor {
+                onEditWorkspace?(record)
             }
         } catch {
             pinErrorMessage = error.localizedDescription
@@ -653,7 +657,7 @@ private struct WorkspaceDisclosureRow: View {
                     .disabled(!isHostOnline)
             }
         } label: {
-            HStack(alignment: .top, spacing: 8) {
+            HStack(alignment: .top, spacing: 6) {
                 Image(systemName: group.workspace.icon)
                     .font(.system(size: 13))
                     .foregroundStyle(isHostOnline ? group.workspace.accentColor.swiftUIColor : .secondary)
@@ -682,28 +686,52 @@ private struct WorkspaceDisclosureRow: View {
                     }
                 }
                 .layoutPriority(1)
-                #if os(macOS)
-                Button(action: onNewSession) {
-                    Image(systemName: "plus")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 22, height: 22)
-                        .contentShape(Rectangle())
+                HStack(spacing: 2) {
+                    if let onEditWorkspace {
+                        Button(action: onEditWorkspace) {
+                            Image(systemName: "pencil")
+                                #if os(macOS)
+                                .font(.system(size: 11, weight: .medium))
+                                .frame(width: 22, height: 22)
+                                #else
+                                .font(.system(size: 13, weight: .medium))
+                                .frame(width: 28, height: 28)
+                                #endif
+                                .foregroundStyle(.secondary)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        #if os(macOS)
+                        .help("Edit Workspace...")
+                        #endif
+                        .accessibilityLabel("Edit Workspace")
+                    }
+                    #if os(macOS)
+                    Button(action: onNewSession) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 22, height: 22)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("New Conversation")
+                    .disabled(!isHostOnline)
+                    .opacity(isHovered && isHostOnline ? 1 : 0)
+                    .allowsHitTesting(isHovered && isHostOnline)
+                    #else
+                    Button(action: onNewSession) {
+                        Image(systemName: "plus.circle")
+                            .foregroundStyle(.secondary)
+                            .frame(width: 28, height: 28)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!isHostOnline)
+                    #endif
                 }
-                .buttonStyle(.plain)
-                .help("New Conversation")
-                .disabled(!isHostOnline)
-                .opacity(isHovered && isHostOnline ? 1 : 0)
-                .allowsHitTesting(isHovered && isHostOnline)
-                #else
-                Button(action: onNewSession) {
-                    Image(systemName: "plus.circle")
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-                .disabled(!isHostOnline)
-                #endif
             }
+            .contentShape(Rectangle())
             #if os(macOS)
             .onHover { isHovered = $0 }
             #endif
@@ -746,6 +774,7 @@ private struct DiscoveredProjectRow: View {
     let usesNativeSelection: Bool
     let showHostSubtitle: Bool
     let onPin: () -> Void
+    let onPinAndEdit: () -> Void
     let onRenameSession: ((ScopedSession) -> Void)?
     let onDeleteSession: ((ScopedSession) -> Void)?
 
@@ -780,7 +809,7 @@ private struct DiscoveredProjectRow: View {
                 ))
             }
         } label: {
-            HStack(alignment: .top, spacing: 8) {
+            HStack(alignment: .top, spacing: 6) {
                 Image(systemName: "folder")
                     .font(.system(size: 13))
                     .foregroundStyle(.secondary)
@@ -808,30 +837,54 @@ private struct DiscoveredProjectRow: View {
                     }
                 }
                 .layoutPriority(1)
-                #if os(macOS)
-                Button(action: onPin) {
-                    Image(systemName: "pin")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 22, height: 22)
-                        .contentShape(Rectangle())
+                HStack(spacing: 2) {
+                    Button(action: onPinAndEdit) {
+                        Image(systemName: "pencil")
+                            #if os(macOS)
+                            .font(.system(size: 11, weight: .medium))
+                            .frame(width: 22, height: 22)
+                            #else
+                            .font(.system(size: 13, weight: .medium))
+                            .frame(width: 28, height: 28)
+                            #endif
+                            .foregroundStyle(.secondary)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    #if os(macOS)
+                    .help("Pin & Edit Workspace...")
+                    #endif
+                    .accessibilityLabel("Pin and Edit Workspace")
+
+                    #if os(macOS)
+                    Button(action: onPin) {
+                        Image(systemName: "pin")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 22, height: 22)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Pin to Workspaces")
+                    .opacity(isHovered ? 1 : 0)
+                    .allowsHitTesting(isHovered)
+                    #endif
                 }
-                .buttonStyle(.plain)
-                .help("Pin to Workspaces")
-                .opacity(isHovered ? 1 : 0)
-                .allowsHitTesting(isHovered)
-                #endif
             }
+            .contentShape(Rectangle())
             #if os(macOS)
             .onHover { isHovered = $0 }
             .help(project.path)
             #else
             .swipeActions(edge: .trailing) {
-                Button("Pin", action: onPin)
+                Button("Edit", action: onPinAndEdit)
                     .tint(.accentColor)
+                Button("Pin", action: onPin)
+                    .tint(.secondary)
             }
             #endif
             .contextMenu {
+                Button("Pin & Edit Workspace...", action: onPinAndEdit)
                 Button("Pin to Workspaces", action: onPin)
                 Button("Copy Project Path") {
                     PlatformClipboard.copy(project.path)
