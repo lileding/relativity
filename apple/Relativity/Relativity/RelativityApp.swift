@@ -132,18 +132,44 @@ struct OverviewWorkspaceView: View {
                 onOpenHostWindow: openHostWindowAction
             )
             .navigationSplitViewColumnWidth(min: 220, ideal: 265, max: 360)
-            .toolbar {
-                ToolbarItemGroup(placement: .primaryAction) {
+            .safeAreaInset(edge: .bottom) {
+                VStack(spacing: 0) {
+                    Divider()
                     Button {
                         activeModal = .hostsManager
                     } label: {
-                        Label("Hosts", systemImage: "server.rack")
+                        HStack(spacing: 8) {
+                            Image(systemName: "server.rack")
+                                .foregroundStyle(.secondary)
+                            Text("Hosts")
+                                .font(.subheadline.weight(.medium))
+                            Spacer()
+                            let onlineCount = manager.onlineHostIds.count
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(onlineCount > 0 ? Color.green : Color.gray)
+                                    .frame(width: 6, height: 6)
+                                Text("\(onlineCount)/\(manager.hosts.count)")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                }
+                .background(.bar)
+            }
+            .toolbar {
+                ToolbarItem(placement: .navigation) {
                     Button {
                         activeModal = .quickSwitcher
                     } label: {
                         Label("Quick Switcher", systemImage: "magnifyingglass")
                     }
+                    .help("Quick Switcher (Cmd+K)")
                 }
             }
         } detail: {

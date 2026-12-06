@@ -146,6 +146,7 @@ struct NewSessionSheet: View {
                         .foregroundStyle(.red)
                 }
             }
+            .formStyle(.grouped)
             .navigationTitle(sessionKind == .chat ? "New Global Chat" : "New Conversation")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

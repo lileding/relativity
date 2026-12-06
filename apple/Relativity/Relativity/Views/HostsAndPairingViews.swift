@@ -113,18 +113,38 @@ struct HostDetailView: View {
     var body: some View {
         Form {
             Section("Connection") {
-                LabeledContent("Status", value: state.shortLabel)
-                LabeledContent("Endpoint", value: host.endpointURL)
+                LabeledContent("Status") {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(state.statusColor)
+                            .frame(width: 7, height: 7)
+                        Text(state.shortLabel)
+                            .font(.subheadline.weight(.medium))
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(state.statusColor.opacity(0.14), in: Capsule())
+                }
+                LabeledContent("Endpoint") {
+                    Text(host.endpointURL)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
                 if let hostInfo {
                     LabeledContent("Daemon", value: "v\(hostInfo.daemonVersion) (\(hostInfo.os)/\(hostInfo.arch))")
                 }
-                if let onOpenHostWindow {
-                    Button("Open Host Window") {
-                        onOpenHostWindow(host.id)
+                HStack(spacing: 10) {
+                    if let onOpenHostWindow {
+                        Button("Open Host Window") {
+                            onOpenHostWindow(host.id)
+                        }
+                        .relativityGlassButton(prominent: false)
                     }
-                }
-                Button("Reconnect") {
-                    Task { await manager.connection(for: host.id)?.reconnectNow() }
+                    Button("Reconnect") {
+                        Task { await manager.connection(for: host.id)?.reconnectNow() }
+                    }
+                    .relativityGlassButton(prominent: false)
                 }
             }
 
@@ -190,6 +210,7 @@ struct HostDetailView: View {
                                     .foregroundStyle(.secondary)
                             }
                         }
+                        .toggleStyle(.switch)
                     }
                 } else {
                     Text("No MCP servers reported.")
@@ -216,6 +237,7 @@ struct HostDetailView: View {
                                 }
                             }
                         }
+                        .toggleStyle(.switch)
                     }
                 } else {
                     Text("No plugins reported.")
@@ -248,6 +270,7 @@ struct HostDetailView: View {
                     } label: {
                         Label("Open Admin Console", systemImage: "safari")
                     }
+                    .relativityGlassButton(prominent: false)
                 }
             }
 
@@ -259,6 +282,7 @@ struct HostDetailView: View {
                 }
             }
         }
+        .formStyle(.grouped)
         .navigationTitle(host.displayName)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
@@ -628,6 +652,7 @@ struct ClusterBundleSheet: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            .formStyle(.grouped)
             .navigationTitle("Cluster Bundle")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

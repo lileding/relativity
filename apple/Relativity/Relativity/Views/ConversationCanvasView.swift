@@ -86,8 +86,9 @@ struct ConversationCanvasView: View {
             ToolbarItemGroup(placement: .primaryAction) {
                 if let summary, summary.sessionKind == .workspace, let onToggleDiff {
                     Button(action: onToggleDiff) {
-                        Label("Diff", systemImage: "doc.text.magnifyingglass")
+                        Label("Diff", systemImage: "sidebar.right")
                     }
+                    .help("Toggle Diff Inspector")
                     .disabled(!isHostOnline)
                 }
 
@@ -98,6 +99,12 @@ struct ConversationCanvasView: View {
                             Text("Branch: \(branch)")
                         }
                         Text("CWD: \(summary.cwd)")
+                        Divider()
+                        Button {
+                            PlatformClipboard.copy(summary.cwd)
+                        } label: {
+                            Label("Copy Working Directory", systemImage: "doc.on.doc")
+                        }
                     }
                     Divider()
                     if summary?.executionMode == .worktree {
@@ -114,6 +121,7 @@ struct ConversationCanvasView: View {
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }
+                .menuIndicator(.hidden)
             }
         }
         .task(id: scopedId) {

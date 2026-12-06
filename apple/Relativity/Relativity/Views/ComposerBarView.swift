@@ -62,68 +62,17 @@ struct ComposerBarView: View {
                 }
             }
 
-            if let options = summary?.configOptions, !options.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(options) { opt in
-                            Menu {
-                                ForEach(opt.options) { choice in
-                                    Button {
-                                        selectOption(configId: opt.id, value: choice.value)
-                                    } label: {
-                                        HStack {
-                                            Text(choice.name)
-                                            if choice.value == opt.currentValue {
-                                                Image(systemName: "checkmark")
-                                            }
-                                        }
-                                    }
-                                }
-                            } label: {
-                                let activeLabel = opt.options.first(where: { $0.value == opt.currentValue })?.name ?? opt.currentValue
-                                HStack(spacing: 4) {
-                                    #if os(macOS)
-                                    Text(opt.name + ":")
-                                        .foregroundStyle(.secondary)
-                                    #endif
-                                    Text(activeLabel)
-                                        .fontWeight(.medium)
-                                        .foregroundStyle(.primary)
-                                    Image(systemName: "chevron.up.chevron.down")
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                }
-                                .font(.caption)
-                                #if os(iOS)
-                                .padding(.horizontal, 9)
-                                #else
-                                .padding(.horizontal, 10)
-                                #endif
-                                .padding(.vertical, 5)
-                                .background(Color.primary.opacity(0.06), in: Capsule())
-                            }
-                            .tint(.primary)
-                            .disabled(!isHostOnline)
-                        }
-
-                        if let usage = manager.contextUsage[scopedId], usage.size > 0 {
-                            let pct = Int((Double(usage.used) / Double(usage.size)) * 100)
-                            Text("\(pct)% ctx")
-                                .font(.caption2.monospaced())
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 8)
-                        }
-                    }
-                }
-            }
-
             if let errorText {
                 Text(errorText)
                     .font(.caption2)
                     .foregroundStyle(.red)
+                    .padding(.horizontal, 4)
             }
 
-            HStack(alignment: .bottom, spacing: 8) {
+            let trimmedDraft = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
+            let canSend = isHostOnline && !trimmedDraft.isEmpty && !isSending
+
+            VStack(alignment: .leading, spacing: 8) {
                 TextField(
                     isRunning ? "Steer current turn..." : "Message \(summary?.harnessId ?? "agent") (type / for commands)...",
                     text: $draftText,
@@ -131,9 +80,6 @@ struct ComposerBarView: View {
                 )
                 .lineLimit(1...6)
                 .textFieldStyle(.plain)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
                 .disabled(!isHostOnline)
                 .onSubmit {
                     #if os(macOS)
@@ -141,32 +87,95 @@ struct ComposerBarView: View {
                     #endif
                 }
 
-                if isRunning {
+                HStack(alignment: .center, spacing: 8) {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            if let options = summary?.configOptions, !options.isEmpty {
+                                ForEach(options) { opt in
+                                    Menu {
+                                        ForEach(opt.options) { choice in
+                                            Button {
+                                                selectOption(configId: opt.id, value: choice.value)
+                                            } label: {
+                                                HStack {
+                                                    Text(choice.name)
+                                                    if choice.value == opt.currentValue {
+                                                        Image(systemName: "checkmark")
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    } label: {
+                                        let activeLabel = opt.options.first(where: { $0.value == opt.currentValue })?.name ?? opt.currentValue
+                                        HStack(spacing: 4) {
+                                            Text(activeLabel)
+                                                .fontWeight(.medium)
+                                                .foregroundStyle(.primary)
+                                            Image(systemName: "chevron.down")
+                                                .font(.system(size: 9, weight: .semibold))
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        .font(.caption)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 4)
+                                        .background(Color.primary.opacity(0.06), in: Capsule())
+                                    }
+                                    .menuIndicator(.hidden)
+                                    .tint(.primary)
+                                    .disabled(!isHostOnline)
+                                }
+                            }
+
+                            if let usage = manager.contextUsage[scopedId], usage.size > 0 {
+                                let pct = Int((Double(usage.used) / Double(usage.size)) * 100)
+                                Text("\(pct)% ctx")
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 6)
+                            }
+                        }
+                    }
+
+                    if isRunning {
+                        Button {
+                            cancelTurn()
+                        } label: {
+                            Image(systemName: "stop.fill")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 30, height: 30)
+                                .background(Circle().fill(Color.red))
+                        }
+                        .buttonStyle(.plain)
+                        .help("Cancel current turn (Cmd+.)")
+                    }
+
                     Button {
-                        cancelTurn()
+                        sendPrompt()
                     } label: {
-                        Image(systemName: "stop.circle.fill")
-                            .font(.title2)
-                            .foregroundStyle(.red)
+                        Image(systemName: isRunning ? "arrow.triangle.turn.up.right" : "arrow.up")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(canSend ? Color.white : Color.secondary)
+                            .frame(width: 30, height: 30)
+                            .background(
+                                Circle().fill(
+                                    canSend
+                                        ? (isRunning ? Color.orange : Color.accentColor)
+                                        : Color.primary.opacity(0.12)
+                                )
+                            )
                     }
                     .buttonStyle(.plain)
-                    .help("Cancel current turn (Cmd+.)")
+                    .disabled(!canSend)
                 }
-
-                Button {
-                    sendPrompt()
-                } label: {
-                    Image(systemName: isRunning ? "arrow.triangle.turn.up.right.circle.fill" : "arrow.up.circle.fill")
-                        .font(.title2)
-                        .foregroundStyle(isRunning ? Color.orange : Color.accentColor)
-                }
-                .buttonStyle(.plain)
-                .disabled(!isHostOnline || draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSending)
             }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .relativityGlassCard(cornerRadius: 20)
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(.bar)
+        .padding(.top, 6)
+        .padding(.bottom, 12)
     }
 
     private func sendPrompt() {

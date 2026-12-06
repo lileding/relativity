@@ -34,7 +34,7 @@ struct MarkdownContentView: View {
                     }
                     .padding(.vertical, 2)
 
-                case .listItem(_, let bullet, let content):
+                case .listItem(_, let bullet, let content, let indentLevel):
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text(bullet)
                             .font(.callout.weight(.semibold))
@@ -43,6 +43,19 @@ struct MarkdownContentView: View {
                             .font(.body)
                             .textSelection(.enabled)
                     }
+                    .padding(.leading, CGFloat(indentLevel) * 16)
+
+                case .table(_, let headers, let alignments, let rows):
+                    MarkdownTableView(
+                        headers: headers,
+                        alignments: alignments,
+                        rows: rows,
+                        inlineRenderer: inlineMarkdown
+                    )
+
+                case .thematicBreak:
+                    Divider()
+                        .padding(.vertical, 4)
 
                 case .paragraph(_, let content):
                     Text(inlineMarkdown(content))
@@ -55,20 +68,96 @@ struct MarkdownContentView: View {
 
     private func headingFont(_ level: Int) -> Font {
         switch level {
-        case 1: return .title3
-        case 2: return .headline
-        default: return .subheadline
+        case 1: return .title2.bold()
+        case 2: return .title3.weight(.semibold)
+        case 3: return .headline
+        default: return .subheadline.weight(.semibold)
         }
     }
 
     private func inlineMarkdown(_ raw: String) -> AttributedString {
-        if let attr = try? AttributedString(
+        guard var attr = try? AttributedString(
             markdown: raw,
             options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        ) {
-            return attr
+        ) else {
+            return AttributedString(raw)
         }
-        return AttributedString(raw)
+        for run in attr.runs {
+            if run.inlinePresentationIntent?.contains(.code) == true {
+                attr[run.range].font = .system(.callout, design: .monospaced)
+                attr[run.range].backgroundColor = Color.primary.opacity(0.09)
+            }
+            if run.link != nil {
+                attr[run.range].foregroundColor = .accentColor
+            }
+        }
+        return attr
+    }
+}
+
+private struct MarkdownTableView: View {
+    let headers: [String]
+    let alignments: [RelativityCore.TableColumnAlignment]
+    let rows: [[String]]
+    let inlineRenderer: (String) -> AttributedString
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: true) {
+            Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
+                GridRow {
+                    ForEach(headers.indices, id: \.self) { col in
+                        let colAlign = col < alignments.count ? alignments[col] : .leading
+                        Text(inlineRenderer(headers[col]))
+                            .font(.subheadline.weight(.semibold))
+                            .textSelection(.enabled)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .frame(maxWidth: 320, alignment: swiftUIAlignment(colAlign))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .background(Color.primary.opacity(0.07))
+
+                Divider()
+
+                ForEach(rows.indices, id: \.self) { rowIdx in
+                    let row = rows[rowIdx]
+                    GridRow {
+                        ForEach(headers.indices, id: \.self) { col in
+                            let colAlign = col < alignments.count ? alignments[col] : .leading
+                            let cellText = col < row.count ? row[col] : ""
+                            Text(inlineRenderer(cellText))
+                                .font(.callout)
+                                .textSelection(.enabled)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .frame(maxWidth: 320, alignment: swiftUIAlignment(colAlign))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .background(rowIdx % 2 == 1 ? Color.primary.opacity(0.025) : Color.clear)
+
+                    if rowIdx < rows.count - 1 {
+                        Divider()
+                            .opacity(0.6)
+                    }
+                }
+            }
+        }
+        .background(Color.primary.opacity(0.03))
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.75)
+        )
+    }
+
+    private func swiftUIAlignment(_ alignment: RelativityCore.TableColumnAlignment) -> Alignment {
+        switch alignment {
+        case .leading: return .leading
+        case .center: return .center
+        case .trailing: return .trailing
+        }
     }
 }
 

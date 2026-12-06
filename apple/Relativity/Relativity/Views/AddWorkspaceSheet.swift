@@ -112,6 +112,7 @@ struct AddWorkspaceSheet: View {
                     }
                 }
             }
+            .formStyle(.grouped)
             .navigationTitle("Add Workspace")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

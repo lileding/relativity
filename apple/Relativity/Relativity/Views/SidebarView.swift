@@ -46,7 +46,7 @@ struct SidebarView: View {
     }
 
     var body: some View {
-        List(selection: $selection) {
+        List {
             if fixedHostId == nil && manager.hosts.count > 1 {
                 hostFilterSection
             }
@@ -65,8 +65,14 @@ struct SidebarView: View {
             if !attentionList.isEmpty {
                 Section("Attention") {
                     ForEach(attentionList) { item in
-                        SessionRowView(manager: manager, item: item, showHostBadge: fixedHostId == nil)
-                            .tag(item.id)
+                        SelectableSessionRow(
+                            manager: manager,
+                            item: item,
+                            showHostBadge: fixedHostId == nil,
+                            isSelected: selection == item.id
+                        ) {
+                            selection = item.id
+                        }
                     }
                 }
             }
@@ -74,8 +80,14 @@ struct SidebarView: View {
             if scope == .all || scope == .chatsOnly {
                 Section {
                     ForEach(grouping.chatSessions) { item in
-                        SessionRowView(manager: manager, item: item, showHostBadge: fixedHostId == nil)
-                            .tag(item.id)
+                        SelectableSessionRow(
+                            manager: manager,
+                            item: item,
+                            showHostBadge: fixedHostId == nil,
+                            isSelected: selection == item.id
+                        ) {
+                            selection = item.id
+                        }
                     }
                     if grouping.chatSessions.isEmpty {
                         if scope == .chatsOnly {
@@ -113,6 +125,7 @@ struct SidebarView: View {
                         WorkspaceSectionRow(
                             manager: manager,
                             group: group,
+                            selection: $selection,
                             showHostBadge: fixedHostId == nil,
                             onNewSession: { onNewWorkspaceSession(group.workspace) },
                             onOpenHostWindow: onOpenHostWindow
@@ -146,8 +159,14 @@ struct SidebarView: View {
                         ForEach(grouping.discoveredProjects) { project in
                             DisclosureGroup {
                                 ForEach(project.sessions) { item in
-                                    SessionRowView(manager: manager, item: item, showHostBadge: fixedHostId == nil)
-                                        .tag(item.id)
+                                    SelectableSessionRow(
+                                        manager: manager,
+                                        item: item,
+                                        showHostBadge: fixedHostId == nil,
+                                        isSelected: selection == item.id
+                                    ) {
+                                        selection = item.id
+                                    }
                                 }
                             } label: {
                                 HStack {
@@ -237,9 +256,37 @@ private struct FilterChip: View {
     }
 }
 
+private struct SelectableSessionRow: View {
+    let manager: MultiHostManager
+    let item: ScopedSession
+    let showHostBadge: Bool
+    let isSelected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            SessionRowView(manager: manager, item: item, showHostBadge: showHostBadge)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(isSelected ? Color.primary.opacity(0.10) : Color.clear)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(isSelected ? Color.primary.opacity(0.12) : Color.clear, lineWidth: 0.75)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .listRowInsets(EdgeInsets(top: 2, leading: 8, bottom: 2, trailing: 8))
+    }
+}
+
 private struct WorkspaceSectionRow: View {
     let manager: MultiHostManager
     let group: GroupedWorkspace
+    @Binding var selection: ScopedSessionID?
     let showHostBadge: Bool
     let onNewSession: () -> Void
     var onOpenHostWindow: ((String) -> Void)?
@@ -255,8 +302,14 @@ private struct WorkspaceSectionRow: View {
     var body: some View {
         DisclosureGroup {
             ForEach(group.sessions) { item in
-                SessionRowView(manager: manager, item: item, showHostBadge: false)
-                    .tag(item.id)
+                SelectableSessionRow(
+                    manager: manager,
+                    item: item,
+                    showHostBadge: false,
+                    isSelected: selection == item.id
+                ) {
+                    selection = item.id
+                }
             }
             if group.sessions.isEmpty {
                 Button("Start Conversation", action: onNewSession)

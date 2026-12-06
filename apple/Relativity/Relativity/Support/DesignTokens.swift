@@ -90,18 +90,22 @@ struct HostBadge: View {
     var isOnline: Bool = true
 
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 5) {
             Circle()
                 .fill(isOnline ? color.swiftUIColor : .gray)
                 .frame(width: 6, height: 6)
             Text(name)
                 .font(.caption2.weight(.medium))
+                .foregroundStyle(.primary.opacity(0.85))
                 .lineLimit(1)
         }
-        .padding(.horizontal, 6)
+        .padding(.horizontal, 7)
         .padding(.vertical, 2)
-        .background(color.swiftUIColor.opacity(0.14), in: Capsule())
-        .foregroundStyle(isOnline ? color.swiftUIColor : .secondary)
+        .background(Color.primary.opacity(0.09), in: Capsule())
+        .overlay(
+            Capsule()
+                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5)
+        )
     }
 }
 
