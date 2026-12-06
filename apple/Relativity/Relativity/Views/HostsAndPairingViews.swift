@@ -321,83 +321,93 @@ struct PairHostSheet: View {
     @State private var showScanner = false
     @State private var errorMessage: String?
 
+    private var normalizedURI: String {
+        pairURI.components(separatedBy: .whitespacesAndNewlines).joined()
+    }
+
     private var parsedPayload: PairingPayload? {
-        PairingPayload.parse(pairURI)
+        PairingPayload.parse(normalizedURI)
     }
 
     private var nextAccentColor: HostAccentColor {
         HostAccentColor.allCases[manager.hosts.count % HostAccentColor.allCases.count]
     }
 
+    private var editorBorderColor: Color {
+        if parsedPayload != nil {
+            return .green.opacity(0.6)
+        }
+        if !normalizedURI.isEmpty {
+            return .orange.opacity(0.55)
+        }
+        return Color.primary.opacity(0.12)
+    }
+
     var body: some View {
         NavigationStack {
-            Form {
-                #if os(iOS)
-                Section {
-                    Button {
-                        showScanner = true
-                    } label: {
-                        Label("Scan QR Code", systemImage: "qrcode.viewfinder")
-                            .font(.headline)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 6)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
-                    .listRowBackground(Color.clear)
-                } footer: {
-                    Text("Run `relativityd pair` on your host to display a QR code.")
-                }
-                #endif
+            ZStack {
+                RadialGradient(
+                    colors: [Color.accentColor.opacity(0.10), Color.clear],
+                    center: .top,
+                    startRadius: 20,
+                    endRadius: 340
+                )
+                .ignoresSafeArea()
 
-                Section("Pair via URL") {
-                    TextField("relativity://pair?v=2&...", text: $pairURI, axis: .vertical)
-                        .lineLimit(2...4)
+                ScrollView {
+                    VStack(spacing: 18) {
+                        headerSection
+
                         #if os(iOS)
-                        .textInputAutocapitalization(.never)
+                        scanCardSection
+
+                        HStack(spacing: 12) {
+                            Rectangle()
+                                .fill(Color.primary.opacity(0.12))
+                                .frame(height: 0.5)
+                            Text("OR")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            Rectangle()
+                                .fill(Color.primary.opacity(0.12))
+                                .frame(height: 0.5)
+                        }
+                        .padding(.horizontal, 8)
                         #endif
-                        .autocorrectionDisabled()
 
-                    if let payload = parsedPayload {
-                        HStack(spacing: 8) {
-                            Image(systemName: "checkmark.circle.fill")
-                                .foregroundStyle(.green)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(payload.name)
-                                    .font(.subheadline.weight(.medium))
-                                Text(payload.endpointURL)
-                                    .font(.caption2.monospaced())
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
-                        }
-                    }
+                        urlEditorCardSection
 
-                    HStack {
-                        Button("Paste") {
-                            if let clip = PlatformClipboard.readString() {
-                                pairURI = clip.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if let errorMessage {
+                            HStack(spacing: 8) {
+                                Image(systemName: "exclamationmark.octagon.fill")
+                                    .foregroundStyle(.red)
+                                Text(errorMessage)
+                                    .font(.caption)
+                                    .foregroundStyle(.red)
+                                Spacer()
                             }
+                            .padding(12)
+                            .background(Color.red.opacity(0.10), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                         }
-                        Spacer()
-                        Button("Pair Host") {
+
+                        Button {
                             pairWithURI()
+                        } label: {
+                            Label("Pair Host", systemImage: "checkmark.circle.fill")
+                                .font(.headline)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 6)
                         }
-                        .buttonStyle(.borderedProminent)
+                        .relativityGlassButton(prominent: true)
+                        .controlSize(.large)
                         .disabled(parsedPayload == nil)
+                        .keyboardShortcut(.return, modifiers: .command)
                     }
-                }
-
-                if let errorMessage {
-                    Section {
-                        Text(errorMessage)
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                    }
+                    .padding(20)
                 }
             }
-            .navigationTitle("Pair Host")
             #if os(iOS)
+            .navigationTitle("Pair Host")
             .navigationBarTitleDisplayMode(.inline)
             .sheet(isPresented: $showScanner) {
                 QRScannerView { scanned in
@@ -414,14 +424,155 @@ struct PairHostSheet: View {
             }
         }
         #if os(macOS)
-        .frame(minWidth: 440, minHeight: 240)
+        .frame(width: 480)
+        .frame(minHeight: 390, idealHeight: 420)
         #endif
     }
 
+    private var headerSection: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "link.badge.plus")
+                .font(.title2.weight(.semibold))
+                .foregroundStyle(Color.accentColor)
+                .frame(width: 52, height: 52)
+                .relativityGlassCard(cornerRadius: 26, tint: Color.accentColor.opacity(0.18))
+
+            Text("Pair a Host")
+                .font(.title3.weight(.semibold))
+
+            Text("Run relativityd pair on your host, then scan the QR code or paste the pairing URL.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 340)
+        }
+        .padding(.top, 2)
+    }
+
+    #if os(iOS)
+    private var scanCardSection: some View {
+        Button {
+            showScanner = true
+        } label: {
+            HStack(spacing: 14) {
+                Image(systemName: "qrcode.viewfinder")
+                    .font(.title2.weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .frame(width: 42, height: 42)
+                    .background(Color.accentColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Scan QR Code")
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+                    Text("Point camera at terminal QR code")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                Spacer()
+
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(14)
+            .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .relativityGlassCard(cornerRadius: 20, tint: Color.accentColor.opacity(0.16), interactive: true)
+    }
+    #endif
+
+    private var urlEditorCardSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Label("Pair URL", systemImage: "link")
+                    .font(.subheadline.weight(.semibold))
+
+                Spacer()
+
+                if !pairURI.isEmpty {
+                    Button("Clear") {
+                        pairURI = ""
+                        errorMessage = nil
+                    }
+                    .controlSize(.small)
+                    .relativityGlassButton(prominent: false)
+                }
+
+                Button {
+                    if let clip = PlatformClipboard.readString() {
+                        pairURI = clip.trimmingCharacters(in: .whitespacesAndNewlines)
+                        errorMessage = nil
+                    }
+                } label: {
+                    Label("Paste", systemImage: "doc.on.clipboard")
+                }
+                .controlSize(.small)
+                .relativityGlassButton(prominent: false)
+            }
+
+            ZStack(alignment: .topLeading) {
+                if pairURI.isEmpty {
+                    Text("relativity://pair?v=2&id=...&name=...&url=...&token=...")
+                        .font(.system(.callout, design: .monospaced))
+                        .foregroundStyle(.tertiary)
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 12)
+                        .allowsHitTesting(false)
+                }
+
+                TextEditor(text: $pairURI)
+                    .font(.system(.callout, design: .monospaced))
+                    .scrollContentBackground(.hidden)
+                    .frame(minHeight: 96, maxHeight: 136)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never)
+                    #endif
+                    .autocorrectionDisabled()
+            }
+            .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(editorBorderColor, lineWidth: 1)
+            )
+
+            if let payload = parsedPayload {
+                HStack(spacing: 10) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(payload.name)
+                            .font(.subheadline.weight(.semibold))
+                        Text(payload.endpointURL)
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Color.green.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            } else if !normalizedURI.isEmpty {
+                Label("Expected a relativity://pair?v=2&... link", systemImage: "exclamationmark.triangle")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+        }
+        .padding(16)
+        .relativityGlassCard(cornerRadius: 20)
+    }
+
     private func pairWithURI() {
+        let target = normalizedURI
+        guard !target.isEmpty else { return }
         Task {
             do {
-                _ = try await manager.pair(uriString: pairURI, accentColor: nextAccentColor)
+                _ = try await manager.pair(uriString: target, accentColor: nextAccentColor)
                 dismiss()
             } catch {
                 errorMessage = error.localizedDescription

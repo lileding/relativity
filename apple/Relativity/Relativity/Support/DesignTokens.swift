@@ -104,3 +104,45 @@ struct HostBadge: View {
         .foregroundStyle(isOnline ? color.swiftUIColor : .secondary)
     }
 }
+
+extension View {
+    /// Applies native Apple Liquid Glass on iOS 26 / macOS 26+, falling back to
+    /// an ultra-thin material card on earlier OS versions.
+    @ViewBuilder
+    func relativityGlassCard(
+        cornerRadius: CGFloat = 20,
+        tint: Color? = nil,
+        interactive: Bool = false
+    ) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        if #available(iOS 26.0, macOS 26.0, *) {
+            let base = tint.map { Glass.regular.tint($0) } ?? Glass.regular
+            let configured = interactive ? base.interactive() : base
+            glassEffect(configured, in: shape)
+        } else {
+            background(.ultraThinMaterial, in: shape)
+                .overlay(
+                    shape.strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.75)
+                )
+        }
+    }
+
+    /// Applies native Liquid Glass button styles on iOS 26 / macOS 26+, with
+    /// bordered fallbacks on earlier OS versions.
+    @ViewBuilder
+    func relativityGlassButton(prominent: Bool = false) -> some View {
+        if #available(iOS 26.0, macOS 26.0, *) {
+            if prominent {
+                buttonStyle(.glassProminent)
+            } else {
+                buttonStyle(.glass)
+            }
+        } else {
+            if prominent {
+                buttonStyle(.borderedProminent)
+            } else {
+                buttonStyle(.bordered)
+            }
+        }
+    }
+}
