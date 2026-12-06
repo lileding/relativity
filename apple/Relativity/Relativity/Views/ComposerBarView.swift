@@ -248,7 +248,7 @@ struct ComposerBarView: View {
         TextField(
             "",
             text: $draftText,
-            prompt: Text(placeholderText).foregroundStyle(.tertiary),
+            prompt: Text(placeholderText).foregroundStyle(.secondary),
             axis: .vertical
         )
         .font(.body)
@@ -835,7 +835,7 @@ private final class ComposerMacTextView: NSTextView {
             let activeFont = font ?? .systemFont(ofSize: NSFont.systemFontSize)
             let attrs: [NSAttributedString.Key: Any] = [
                 .font: activeFont,
-                .foregroundColor: NSColor.tertiaryLabelColor
+                .foregroundColor: NSColor.secondaryLabelColor
             ]
             NSAttributedString(string: placeholderText, attributes: attrs).draw(at: textContainerOrigin)
         }
