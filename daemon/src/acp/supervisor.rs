@@ -1,0 +1,455 @@
+use crate::acp::codec::{
+    parse_jsonrpc_line, JsonRpcMessage, JsonRpcNotification, JsonRpcRequest, JsonRpcResponse,
+    RpcError, RpcId,
+};
+use crate::harness::{HarnessRegistry, HarnessSpec};
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::Arc;
+use thiserror::Error;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::Command;
+use tokio::sync::{mpsc, oneshot, Mutex};
+use tracing::{debug, info, warn};
+
+#[derive(Debug, Error)]
+pub enum SupervisorError {
+    #[error("unknown or unavailable harness: {0}")]
+    HarnessUnavailable(String),
+    #[error("failed to spawn process: {0}")]
+    SpawnFailed(String),
+    #[error("acp rpc error ({code}): {message}")]
+    Rpc {
+        code: i64,
+        message: String,
+        data: Option<Value>,
+    },
+    #[error("downstream transport closed")]
+    TransportClosed,
+}
+
+impl SupervisorError {
+    pub fn to_rpc_error(&self) -> RpcError {
+        match self {
+            SupervisorError::HarnessUnavailable(msg) => RpcError::new(-32602, msg.clone()),
+            SupervisorError::SpawnFailed(msg) => RpcError::new(-32001, msg.clone()),
+            SupervisorError::Rpc {
+                code,
+                message,
+                data,
+            } => RpcError {
+                code: *code,
+                message: message.clone(),
+                data: data.clone(),
+            },
+            SupervisorError::TransportClosed => {
+                RpcError::new(-32002, "downstream ACP process closed")
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum DownstreamEvent {
+    Notification {
+        harness_id: String,
+        method: String,
+        params: Value,
+    },
+    ServerRequest {
+        harness_id: String,
+        id: RpcId,
+        method: String,
+        params: Value,
+    },
+    ProcessExited {
+        harness_id: String,
+    },
+}
+
+struct HarnessProcess {
+    #[allow(dead_code)]
+    harness_id: String,
+    stdin_tx: mpsc::UnboundedSender<String>,
+    next_id: AtomicI64,
+    pending: Mutex<HashMap<i64, oneshot::Sender<Result<Value, RpcError>>>>,
+    attached_sessions: Mutex<HashSet<String>>,
+    alive: AtomicBool,
+    init_result: Mutex<Value>,
+}
+
+impl HarnessProcess {
+    async fn call(&self, method: &str, params: Value) -> Result<Value, SupervisorError> {
+        if !self.alive.load(Ordering::SeqCst) {
+            return Err(SupervisorError::TransportClosed);
+        }
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut guard = self.pending.lock().await;
+            guard.insert(id, tx);
+        }
+        let req = JsonRpcRequest {
+            jsonrpc: "2.0".to_string(),
+            id: RpcId::Int(id),
+            method: method.to_string(),
+            params: Some(params),
+        };
+        let line = serde_json::to_string(&req).map_err(|e| {
+            SupervisorError::SpawnFailed(format!("failed to serialize request: {e}"))
+        })?;
+        if self.stdin_tx.send(line).is_err() {
+            let mut guard = self.pending.lock().await;
+            guard.remove(&id);
+            return Err(SupervisorError::TransportClosed);
+        }
+        match rx.await {
+            Ok(Ok(val)) => Ok(val),
+            Ok(Err(err)) => Err(SupervisorError::Rpc {
+                code: err.code,
+                message: err.message,
+                data: err.data,
+            }),
+            Err(_) => Err(SupervisorError::TransportClosed),
+        }
+    }
+
+    fn send_response(&self, id: RpcId, result: Value) -> Result<(), SupervisorError> {
+        if !self.alive.load(Ordering::SeqCst) {
+            return Err(SupervisorError::TransportClosed);
+        }
+        let resp = JsonRpcResponse::ok(id, result);
+        let line = serde_json::to_string(&resp).map_err(|e| {
+            SupervisorError::SpawnFailed(format!("failed to serialize response: {e}"))
+        })?;
+        self.stdin_tx
+            .send(line)
+            .map_err(|_| SupervisorError::TransportClosed)
+    }
+
+    fn send_error(&self, id: RpcId, error: RpcError) -> Result<(), SupervisorError> {
+        if !self.alive.load(Ordering::SeqCst) {
+            return Err(SupervisorError::TransportClosed);
+        }
+        let resp = JsonRpcResponse::err(id, error);
+        let line = serde_json::to_string(&resp).map_err(|e| {
+            SupervisorError::SpawnFailed(format!("failed to serialize error response: {e}"))
+        })?;
+        self.stdin_tx
+            .send(line)
+            .map_err(|_| SupervisorError::TransportClosed)
+    }
+}
+
+#[derive(Clone)]
+pub struct AcpSupervisor {
+    registry: HarnessRegistry,
+    processes: Arc<Mutex<HashMap<String, Arc<HarnessProcess>>>>,
+    spawn_lock: Arc<Mutex<()>>,
+    event_tx: mpsc::UnboundedSender<DownstreamEvent>,
+}
+
+impl AcpSupervisor {
+    pub fn new(
+        registry: HarnessRegistry,
+        event_tx: mpsc::UnboundedSender<DownstreamEvent>,
+    ) -> Self {
+        Self {
+            registry,
+            processes: Arc::new(Mutex::new(HashMap::new())),
+            spawn_lock: Arc::new(Mutex::new(())),
+            event_tx,
+        }
+    }
+
+    pub async fn get_or_spawn(&self, harness_id: &str) -> Result<Arc<HarnessProcessHandle>, SupervisorError> {
+        {
+            let guard = self.processes.lock().await;
+            if let Some(proc_arc) = guard.get(harness_id) {
+                if proc_arc.alive.load(Ordering::SeqCst) {
+                    return Ok(Arc::new(HarnessProcessHandle {
+                        inner: proc_arc.clone(),
+                    }));
+                }
+            }
+        }
+
+        let _spawn_guard = self.spawn_lock.lock().await;
+        {
+            let guard = self.processes.lock().await;
+            if let Some(proc_arc) = guard.get(harness_id) {
+                if proc_arc.alive.load(Ordering::SeqCst) {
+                    return Ok(Arc::new(HarnessProcessHandle {
+                        inner: proc_arc.clone(),
+                    }));
+                }
+            }
+        }
+
+        let spec = self
+            .registry
+            .get(harness_id)
+            .cloned()
+            .filter(|s| s.available)
+            .ok_or_else(|| SupervisorError::HarnessUnavailable(harness_id.to_string()))?;
+
+        let proc_arc = self.spawn_process(&spec).await?;
+        {
+            let mut guard = self.processes.lock().await;
+            guard.insert(harness_id.to_string(), proc_arc.clone());
+        }
+        Ok(Arc::new(HarnessProcessHandle { inner: proc_arc }))
+    }
+
+    async fn spawn_process(&self, spec: &HarnessSpec) -> Result<Arc<HarnessProcess>, SupervisorError> {
+        info!(harness = %spec.id, cmd = %spec.command, args = ?spec.args, "spawning downstream ACP process");
+
+        let mut cmd = Command::new(&spec.command);
+        cmd.args(&spec.args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| SupervisorError::SpawnFailed(format!("{}: {e}", spec.command)))?;
+
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| SupervisorError::SpawnFailed("missing child stdin".into()))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| SupervisorError::SpawnFailed("missing child stdout".into()))?;
+        let stderr = child.stderr.take();
+
+        let (stdin_tx, mut stdin_rx) = mpsc::unbounded_channel::<String>();
+        let proc_arc = Arc::new(HarnessProcess {
+            harness_id: spec.id.clone(),
+            stdin_tx,
+            next_id: AtomicI64::new(1),
+            pending: Mutex::new(HashMap::new()),
+            attached_sessions: Mutex::new(HashSet::new()),
+            alive: AtomicBool::new(true),
+            init_result: Mutex::new(Value::Null),
+        });
+
+        // Writer task
+        tokio::spawn(async move {
+            let mut stdin = stdin;
+            while let Some(line) = stdin_rx.recv().await {
+                if stdin.write_all(line.as_bytes()).await.is_err() {
+                    break;
+                }
+                if stdin.write_all(b"\n").await.is_err() {
+                    break;
+                }
+                if stdin.flush().await.is_err() {
+                    break;
+                }
+            }
+        });
+
+        // Stderr log task
+        if let Some(err_stream) = stderr {
+            let hid = spec.id.clone();
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(err_stream).lines();
+                while let Ok(Some(line)) = reader.next_line().await {
+                    if !line.trim().is_empty() {
+                        debug!(harness = %hid, stderr = %line, "downstream acp stderr");
+                    }
+                }
+            });
+        }
+
+        // Reader + process exit task
+        let reader_proc = proc_arc.clone();
+        let event_tx = self.event_tx.clone();
+        let processes_map = self.processes.clone();
+        let hid = spec.id.clone();
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(stdout).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                match parse_jsonrpc_line(trimmed) {
+                    Ok(JsonRpcMessage::Response(resp)) => {
+                        if let RpcId::Int(id_num) = resp.id {
+                            let tx = {
+                                let mut pending = reader_proc.pending.lock().await;
+                                pending.remove(&id_num)
+                            };
+                            if let Some(tx) = tx {
+                                if let Some(err) = resp.error {
+                                    let _ = tx.send(Err(err));
+                                } else {
+                                    let _ = tx.send(Ok(resp.result.unwrap_or(Value::Null)));
+                                }
+                            }
+                        }
+                    }
+                    Ok(JsonRpcMessage::Notification(JsonRpcNotification { method, params, .. })) => {
+                        let _ = event_tx.send(DownstreamEvent::Notification {
+                            harness_id: hid.clone(),
+                            method,
+                            params: params.unwrap_or(Value::Null),
+                        });
+                    }
+                    Ok(JsonRpcMessage::Request(req)) => {
+                        let _ = event_tx.send(DownstreamEvent::ServerRequest {
+                            harness_id: hid.clone(),
+                            id: req.id,
+                            method: req.method,
+                            params: req.params.unwrap_or(Value::Null),
+                        });
+                    }
+                    Err(err) => {
+                        warn!(harness = %hid, error = %err, line = %trimmed, "failed to parse downstream JSON-RPC line");
+                    }
+                }
+            }
+
+            reader_proc.alive.store(false, Ordering::SeqCst);
+            let _ = child.wait().await;
+            {
+                let mut pending = reader_proc.pending.lock().await;
+                for (_, tx) in pending.drain() {
+                    let _ = tx.send(Err(RpcError::new(-32002, "downstream ACP process exited")));
+                }
+            }
+            {
+                let mut map = processes_map.lock().await;
+                if let Some(current) = map.get(&hid) {
+                    if Arc::ptr_eq(current, &reader_proc) {
+                        map.remove(&hid);
+                    }
+                }
+            }
+            let _ = event_tx.send(DownstreamEvent::ProcessExited { harness_id: hid });
+        });
+
+        let init_res = proc_arc
+            .call(
+                "initialize",
+                json!({
+                    "protocolVersion": 1,
+                    "clientInfo": {
+                        "name": "RemoteAgy",
+                        "version": env!("CARGO_PKG_VERSION")
+                    },
+                    "clientCapabilities": {
+                        "fs": { "readTextFile": false, "writeTextFile": false },
+                        "terminal": false
+                    }
+                }),
+            )
+            .await?;
+
+        {
+            let mut guard = proc_arc.init_result.lock().await;
+            *guard = init_res;
+        }
+
+        Ok(proc_arc)
+    }
+
+    pub async fn call(
+        &self,
+        harness_id: &str,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, SupervisorError> {
+        let proc_handle = self.get_or_spawn(harness_id).await?;
+        proc_handle.inner.call(method, params).await
+    }
+
+    pub async fn mark_session_attached(&self, harness_id: &str, session_id: &str) {
+        let guard = self.processes.lock().await;
+        if let Some(p) = guard.get(harness_id) {
+            let mut attached = p.attached_sessions.lock().await;
+            attached.insert(session_id.to_string());
+        }
+    }
+
+    pub async fn unmark_session_attached(&self, harness_id: &str, session_id: &str) {
+        let guard = self.processes.lock().await;
+        if let Some(p) = guard.get(harness_id) {
+            let mut attached = p.attached_sessions.lock().await;
+            attached.remove(session_id);
+        }
+    }
+
+    pub async fn ensure_session_attached(
+        &self,
+        harness_id: &str,
+        session_id: &str,
+        cwd: &str,
+    ) -> Result<Option<Value>, SupervisorError> {
+        let proc_handle = self.get_or_spawn(harness_id).await?;
+        {
+            let attached = proc_handle.inner.attached_sessions.lock().await;
+            if attached.contains(session_id) {
+                return Ok(None);
+            }
+        }
+        let res = proc_handle
+            .inner
+            .call(
+                "session/resume",
+                json!({
+                    "sessionId": session_id,
+                    "cwd": cwd,
+                    "mcpServers": []
+                }),
+            )
+            .await?;
+        {
+            let mut attached = proc_handle.inner.attached_sessions.lock().await;
+            attached.insert(session_id.to_string());
+        }
+        Ok(Some(res))
+    }
+
+    pub async fn send_response(
+        &self,
+        harness_id: &str,
+        id: RpcId,
+        result: Value,
+    ) -> Result<(), SupervisorError> {
+        let guard = self.processes.lock().await;
+        let proc_arc = guard
+            .get(harness_id)
+            .ok_or(SupervisorError::TransportClosed)?;
+        proc_arc.send_response(id, result)
+    }
+
+    pub async fn send_error(
+        &self,
+        harness_id: &str,
+        id: RpcId,
+        error: RpcError,
+    ) -> Result<(), SupervisorError> {
+        let guard = self.processes.lock().await;
+        let proc_arc = guard
+            .get(harness_id)
+            .ok_or(SupervisorError::TransportClosed)?;
+        proc_arc.send_error(id, error)
+    }
+}
+
+pub struct HarnessProcessHandle {
+    inner: Arc<HarnessProcess>,
+}
+
+impl HarnessProcessHandle {
+    pub async fn init_result(&self) -> Value {
+        self.inner.init_result.lock().await.clone()
+    }
+}

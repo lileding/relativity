@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RemoteAgy Host Admin</title>
+  <style>
+    :root { color-scheme: dark light; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif; }
+    body { max-width: 920px; margin: 24px auto; padding: 0 16px; line-height: 1.5; }
+    header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #8884; padding-bottom: 12px; margin-bottom: 20px; }
+    .card { border: 1px solid #8884; border-radius: 10px; padding: 14px 16px; margin-bottom: 16px; }
+    .row { display: flex; justify-content: space-between; align-items: center; padding: 8px 0; border-bottom: 1px solid #8882; gap: 12px; }
+    .row:last-child { border-bottom: none; }
+    button { padding: 6px 12px; border-radius: 6px; border: 1px solid #8886; cursor: pointer; background: transparent; }
+    input { padding: 6px 10px; border-radius: 6px; border: 1px solid #8886; min-width: 260px; }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.9em; }
+    .muted { opacity: 0.7; font-size: 0.9em; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h2 style="margin:0;">RemoteAgy Host Admin Console</h2>
+      <div class="muted" id="host-meta">Enter Bearer token or pass ?token=...</div>
+    </div>
+    <div>
+      <input id="token-input" type="password" placeholder="Bearer token" />
+      <button onclick="saveAndLoad()">Connect</button>
+    </div>
+  </header>
+
+  <section class="card">
+    <h3 style="margin-top:0;">MCP Servers</h3>
+    <div id="mcp-list" class="muted">Not loaded</div>
+  </section>
+
+  <section class="card">
+    <h3 style="margin-top:0;">Plugins</h3>
+    <div id="plugin-list" class="muted">Not loaded</div>
+  </section>
+
+  <section class="card">
+    <h3 style="margin-top:0;">Skills</h3>
+    <div id="skill-list" class="muted">Not loaded</div>
+  </section>
+
+  <section class="card">
+    <h3 style="margin-top:0;">Managed Git Worktrees</h3>
+    <div id="wt-list" class="muted">Not loaded</div>
+  </section>
+
+  <script>
+    const params = new URLSearchParams(location.search);
+    if (params.get("token")) {
+      sessionStorage.setItem("remote_agy_token", params.get("token"));
+      history.replaceState({}, "", "/admin");
+    }
+    const tokenInput = document.getElementById("token-input");
+    tokenInput.value = sessionStorage.getItem("remote_agy_token") || "";
+
+    function saveAndLoad() {
+      sessionStorage.setItem("remote_agy_token", tokenInput.value.trim());
+      loadAll();
+    }
+
+    async function api(path, opts = {}) {
+      const token = sessionStorage.getItem("remote_agy_token") || "";
+      const res = await fetch(path, {
+        ...opts,
+        headers: {
+          "Authorization": "Bearer " + token,
+          "Content-Type": "application/json",
+          ...(opts.headers || {})
+        }
+      });
+      if (!res.ok) throw new Error(await res.text());
+      return res.json();
+    }
+
+    async function toggle(kind, name, enabled) {
+      await api("/api/v2/admin/toggle", {
+        method: "POST",
+        body: JSON.stringify({ kind, name, enabled })
+      });
+      await loadAll();
+    }
+
+    async function cleanupWt(sessionId, force = false) {
+      try {
+        await api("/api/v2/admin/worktrees/cleanup", {
+          method: "POST",
+          body: JSON.stringify({ sessionId, deleteBranch: true, force })
+        });
+        await loadAll();
+      } catch (e) {
+        if (!force && confirm("Worktree has uncommitted changes. Force remove?\n" + e.message)) {
+          await cleanupWt(sessionId, true);
+        }
+      }
+    }
+
+    async function loadAll() {
+      try {
+        const [info, inv, wts] = await Promise.all([
+          api("/api/v2/info"),
+          api("/api/v2/admin/inventory"),
+          api("/api/v2/admin/worktrees")
+        ]);
+        document.getElementById("host-meta").textContent =
+          `${info.hostName} (${info.hostId}) · v${info.daemonVersion}`;
+
+        document.getElementById("mcp-list").innerHTML = inv.mcpServers.length
+          ? inv.mcpServers.map(m => `<div class="row"><div><b>${m.name}</b> <span class="muted">${m.transport} ${m.target || ""}</span></div><button onclick="toggle('mcp','${m.name}',${!m.enabled})">${m.enabled ? "Disable" : "Enable"}</button></div>`).join("")
+          : '<span class="muted">No MCP servers configured.</span>';
+
+        document.getElementById("plugin-list").innerHTML = inv.plugins.length
+          ? inv.plugins.map(p => `<div class="row"><div><b>${p.name}</b> <span class="muted">v${p.version || "?"}</span></div><button onclick="toggle('plugin','${p.name}',${!p.enabled})">${p.enabled ? "Disable" : "Enable"}</button></div>`).join("")
+          : '<span class="muted">No plugins found.</span>';
+
+        document.getElementById("skill-list").innerHTML = inv.skills.length
+          ? inv.skills.map(s => `<div class="row"><div><b>${s.name}</b> <span class="muted">[${s.source}] ${s.description || ""}</span></div><code>${s.path}</code></div>`).join("")
+          : '<span class="muted">No standalone skills found.</span>';
+
+        document.getElementById("wt-list").innerHTML = wts.worktrees.length
+          ? wts.worktrees.map(w => `<div class="row"><div><b>${w.branch || w.sessionId}</b> <span class="muted">${w.worktreePath} ${w.isDirty ? "(dirty)" : "(clean)"}</span></div><button onclick="cleanupWt('${w.sessionId}', false)">Cleanup</button></div>`).join("")
+          : '<span class="muted">No active worktrees.</span>';
+      } catch (err) {
+        document.getElementById("host-meta").textContent = "Auth required or error: " + err.message;
+      }
+    }
+
+    if (tokenInput.value) loadAll();
+  </script>
+</body>
+</html>

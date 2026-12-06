@@ -1,0 +1,1271 @@
+use crate::acp::codec::{
+    permission_cancelled_result, permission_selected_result, JsonRpcNotification, JsonRpcResponse,
+    RpcError, RpcId,
+};
+use crate::acp::supervisor::{AcpSupervisor, DownstreamEvent};
+use crate::admin::agy_cli;
+use crate::config::DaemonConfig;
+use crate::harness::HarnessRegistry;
+use crate::mux::ApprovalArbiter;
+use crate::store::{
+    ApprovalResolutionOutcome, EventReplay, NewSessionRecord, SqliteStore,
+};
+use crate::workspace::{fs as ws_fs, worktree};
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use tokio::sync::{mpsc, oneshot, Mutex, RwLock};
+use tracing::{debug, info, warn};
+
+pub const CLIENT_QUEUE_CAPACITY: usize = 512;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubStateSnapshot {
+    pub host_id: String,
+    pub host_name: String,
+    pub daemon_version: String,
+    pub os: String,
+    pub arch: String,
+    pub connected_clients: usize,
+    pub harnesses: Vec<crate::harness::HarnessSpec>,
+    pub workspace_roots: Vec<String>,
+    pub scratch_dir: String,
+}
+
+struct ClientSlot {
+    tx: mpsc::Sender<String>,
+    subscriptions: HashSet<String>,
+}
+
+struct LoadingSessionState {
+    client_id: String,
+    record_into_sqlite: bool,
+}
+
+pub struct Hub {
+    pub config: DaemonConfig,
+    pub registry: HarnessRegistry,
+    pub store: SqliteStore,
+    pub supervisor: AcpSupervisor,
+    pub arbiter: ApprovalArbiter,
+    clients: RwLock<HashMap<String, ClientSlot>>,
+    loading_sessions: Mutex<HashMap<String, LoadingSessionState>>,
+    barrier_tx: mpsc::UnboundedSender<oneshot::Sender<()>>,
+}
+
+impl Hub {
+    pub fn start(config: DaemonConfig, registry: HarnessRegistry, store: SqliteStore) -> Arc<Self> {
+        let _ = store.reset_running_on_startup();
+        let (event_tx, event_rx) = mpsc::unbounded_channel();
+        let (barrier_tx, barrier_rx) = mpsc::unbounded_channel();
+        let supervisor = AcpSupervisor::new(registry.clone(), event_tx);
+        let arbiter = ApprovalArbiter::new(store.clone());
+
+        let hub = Arc::new(Self {
+            config,
+            registry,
+            store,
+            supervisor,
+            arbiter,
+            clients: RwLock::new(HashMap::new()),
+            loading_sessions: Mutex::new(HashMap::new()),
+            barrier_tx,
+        });
+
+        let hub_bg = hub.clone();
+        tokio::spawn(async move {
+            hub_bg.run_downstream_loop(event_rx, barrier_rx).await;
+        });
+
+        hub
+    }
+
+    pub async fn snapshot(&self) -> HubStateSnapshot {
+        let connected_clients = self.clients.read().await.len();
+        HubStateSnapshot {
+            host_id: self.config.host_id.clone(),
+            host_name: self.config.host_name.clone(),
+            daemon_version: env!("CARGO_PKG_VERSION").to_string(),
+            os: std::env::consts::OS.to_string(),
+            arch: std::env::consts::ARCH.to_string(),
+            connected_clients,
+            harnesses: self.registry.list(),
+            workspace_roots: self
+                .config
+                .workspace_roots
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect(),
+            scratch_dir: self.config.scratch_dir.display().to_string(),
+        }
+    }
+
+    pub async fn register_client(&self, client_id: String) -> mpsc::Receiver<String> {
+        let (tx, rx) = mpsc::channel(CLIENT_QUEUE_CAPACITY);
+        let mut guard = self.clients.write().await;
+        guard.insert(
+            client_id,
+            ClientSlot {
+                tx,
+                subscriptions: HashSet::new(),
+            },
+        );
+        rx
+    }
+
+    pub async fn unregister_client(&self, client_id: &str) {
+        let mut guard = self.clients.write().await;
+        guard.remove(client_id);
+    }
+
+    pub async fn send_json_to_client(&self, client_id: &str, value: &Value) {
+        let Ok(line) = serde_json::to_string(value) else {
+            return;
+        };
+        let mut slow = false;
+        {
+            let guard = self.clients.read().await;
+            if let Some(slot) = guard.get(client_id) {
+                match slot.tx.try_send(line) {
+                    Ok(()) => {}
+                    Err(mpsc::error::TrySendError::Full(_))
+                    | Err(mpsc::error::TrySendError::Closed(_)) => {
+                        slow = true;
+                    }
+                }
+            }
+        }
+        if slow {
+            warn!(client_id = %client_id, "disconnecting slow or closed WS client");
+            self.unregister_client(client_id).await;
+        }
+    }
+
+    pub async fn broadcast_all(&self, method: &str, params: Value) {
+        let notif = JsonRpcNotification {
+            jsonrpc: "2.0".to_string(),
+            method: method.to_string(),
+            params: Some(params),
+        };
+        let Ok(line) = serde_json::to_string(&notif) else {
+            return;
+        };
+        let mut drop_ids = Vec::new();
+        {
+            let guard = self.clients.read().await;
+            for (cid, slot) in guard.iter() {
+                if slot.tx.try_send(line.clone()).is_err() {
+                    drop_ids.push(cid.clone());
+                }
+            }
+        }
+        if !drop_ids.is_empty() {
+            let mut guard = self.clients.write().await;
+            for cid in drop_ids {
+                warn!(client_id = %cid, "dropping slow WS client during global broadcast");
+                guard.remove(&cid);
+            }
+        }
+    }
+
+    pub async fn broadcast_session_subscribers(&self, session_id: &str, method: &str, params: Value) {
+        let notif = JsonRpcNotification {
+            jsonrpc: "2.0".to_string(),
+            method: method.to_string(),
+            params: Some(params),
+        };
+        let Ok(line) = serde_json::to_string(&notif) else {
+            return;
+        };
+        let mut drop_ids = Vec::new();
+        {
+            let guard = self.clients.read().await;
+            for (cid, slot) in guard.iter() {
+                if slot.subscriptions.contains(session_id) && slot.tx.try_send(line.clone()).is_err()
+                {
+                    drop_ids.push(cid.clone());
+                }
+            }
+        }
+        if !drop_ids.is_empty() {
+            let mut guard = self.clients.write().await;
+            for cid in drop_ids {
+                warn!(client_id = %cid, "dropping slow WS client during session broadcast");
+                guard.remove(&cid);
+            }
+        }
+    }
+
+    async fn flush_event_barrier(&self) {
+        let (tx, rx) = oneshot::channel();
+        if self.barrier_tx.send(tx).is_ok() {
+            let _ = rx.await;
+        }
+    }
+
+    async fn run_downstream_loop(
+        self: Arc<Self>,
+        mut event_rx: mpsc::UnboundedReceiver<DownstreamEvent>,
+        mut barrier_rx: mpsc::UnboundedReceiver<oneshot::Sender<()>>,
+    ) {
+        loop {
+            tokio::select! {
+                biased;
+                maybe_ev = event_rx.recv() => {
+                    let Some(ev) = maybe_ev else { break };
+                    self.handle_downstream_event(ev).await;
+                }
+                maybe_barrier = barrier_rx.recv() => {
+                    if let Some(tx) = maybe_barrier {
+                        // Drain all currently queued events before resolving barrier
+                        while let Ok(ev) = event_rx.try_recv() {
+                            self.handle_downstream_event(ev).await;
+                        }
+                        let _ = tx.send(());
+                    }
+                }
+            }
+        }
+    }
+
+    async fn handle_downstream_event(&self, ev: DownstreamEvent) {
+        match ev {
+            DownstreamEvent::Notification {
+                harness_id: _,
+                method,
+                params,
+            } => {
+                if method == "session/update" {
+                    self.handle_session_update(params).await;
+                } else {
+                    debug!(method = %method, "unhandled downstream notification");
+                }
+            }
+            DownstreamEvent::ServerRequest {
+                harness_id,
+                id,
+                method,
+                params,
+            } => {
+                if method == "session/request_permission" {
+                    self.handle_permission_request(&harness_id, id, params)
+                        .await;
+                } else {
+                    warn!(method = %method, "unsupported downstream server request");
+                    let _ = self
+                        .supervisor
+                        .send_error(
+                            &harness_id,
+                            id,
+                            RpcError::new(-32601, format!("unsupported client method: {method}")),
+                        )
+                        .await;
+                }
+            }
+            DownstreamEvent::ProcessExited { harness_id } => {
+                self.handle_process_exited(&harness_id).await;
+            }
+        }
+    }
+
+    async fn handle_session_update(&self, params: Value) {
+        let session_id = params
+            .get("sessionId")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        if session_id.is_empty() {
+            return;
+        }
+
+        let loading_state = {
+            let guard = self.loading_sessions.lock().await;
+            guard.get(&session_id).map(|l| (l.client_id.clone(), l.record_into_sqlite))
+        };
+
+        if let Some((client_id, false)) = loading_state {
+            // Replay of already-persisted session via session/load: forward only to requesting client
+            let msg = json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": params
+            });
+            self.send_json_to_client(&client_id, &msg).await;
+            return;
+        }
+
+        let mut summary_dirty = false;
+        if let Some(update) = params.get("update") {
+            if update.get("sessionUpdate").and_then(|v| v.as_str()) == Some("session_info_update") {
+                if let Some(title) = update.get("title").and_then(|v| v.as_str()) {
+                    if !title.trim().is_empty() {
+                        let _ = self.store.update_session_title(&session_id, title.trim());
+                        summary_dirty = true;
+                    }
+                }
+            }
+        }
+
+        match self.store.append_event(
+            &session_id,
+            "session/update",
+            &params,
+            self.config.max_events_per_session,
+        ) {
+            Ok((seq, ts)) => {
+                let mut enriched = params;
+                if let Some(obj) = enriched.as_object_mut() {
+                    let meta = obj
+                        .entry("_meta".to_string())
+                        .or_insert_with(|| Value::Object(serde_json::Map::new()));
+                    if let Some(meta_obj) = meta.as_object_mut() {
+                        meta_obj.insert("remoteAgySeq".to_string(), Value::from(seq));
+                        meta_obj.insert("ts".to_string(), Value::from(ts));
+                    }
+                }
+                self.broadcast_session_subscribers(&session_id, "session/update", enriched)
+                    .await;
+                if summary_dirty {
+                    self.broadcast_session_summary(&session_id).await;
+                }
+            }
+            Err(err) => {
+                warn!(session_id = %session_id, error = %err, "failed to persist session/update");
+            }
+        }
+    }
+
+    async fn handle_permission_request(&self, harness_id: &str, id: RpcId, params: Value) {
+        let session_id = params
+            .get("sessionId")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+
+        match self.arbiter.register_permission_request(&id, &params) {
+            Ok(rec) => {
+                let _ = self
+                    .store
+                    .update_session_run_state(&session_id, "waitingApproval");
+                self.broadcast_session_summary(&session_id).await;
+                self.broadcast_all(
+                    "x-remote/permission.requested",
+                    json!({
+                        "approvalId": rec.approval_id,
+                        "sessionId": rec.session_id,
+                        "harnessId": harness_id,
+                        "toolName": rec.tool_name,
+                        "toolCall": rec.tool_call,
+                        "options": rec.options,
+                        "createdAt": rec.created_at
+                    }),
+                )
+                .await;
+            }
+            Err(err) => {
+                warn!(session_id = %session_id, error = %err, "failed to register permission request");
+                let _ = self
+                    .supervisor
+                    .send_response(harness_id, id, permission_cancelled_result())
+                    .await;
+            }
+        }
+    }
+
+    async fn handle_process_exited(&self, harness_id: &str) {
+        info!(harness = %harness_id, "downstream ACP process exited");
+        let sessions = self.store.list_sessions(false).unwrap_or_default();
+        for s in sessions {
+            if s.harness_id == harness_id
+                && (s.run_state == "running" || s.run_state == "waitingApproval")
+            {
+                let canceled = self.arbiter.cancel_for_session(&s.session_id).unwrap_or_default();
+                for ap in canceled {
+                    self.broadcast_all(
+                        "x-remote/permission.resolved",
+                        json!({
+                            "approvalId": ap.approval_id,
+                            "sessionId": ap.session_id,
+                            "optionId": Value::Null,
+                            "resolvedBy": "process_exited",
+                            "status": "canceled"
+                        }),
+                    )
+                    .await;
+                }
+                let _ = self.store.update_session_run_state(&s.session_id, "crashed");
+                self.broadcast_session_summary(&s.session_id).await;
+            }
+        }
+    }
+
+    async fn broadcast_session_summary(&self, session_id: &str) {
+        if let Ok(Some(summary)) = self.store.get_session(session_id) {
+            self.broadcast_all(
+                "x-remote/session.summaryChanged",
+                json!({ "session": summary }),
+            )
+            .await;
+        }
+    }
+
+    pub async fn handle_client_request(
+        &self,
+        client_id: &str,
+        id: RpcId,
+        method: &str,
+        params: Value,
+    ) -> JsonRpcResponse {
+        let res = match method {
+            "x-remote/host.info" => Ok(json!(self.snapshot().await)),
+            "x-remote/workspaces.browse" => self.rpc_workspaces_browse(params),
+            "x-remote/sessions.list" => self.rpc_sessions_list(params),
+            "x-remote/session.subscribe" => self.rpc_session_subscribe(client_id, params).await,
+            "x-remote/session.unsubscribe" => {
+                self.rpc_session_unsubscribe(client_id, params).await
+            }
+            "x-remote/permission.respond" => self.rpc_permission_respond(client_id, params).await,
+            "x-remote/workspace.gitDiff" => self.rpc_workspace_git_diff(params),
+            "x-remote/workspace.readFile" => self.rpc_workspace_read_file(params),
+            "x-remote/worktree.list" => self.rpc_worktree_list(params),
+            "x-remote/worktree.cleanup" => self.rpc_worktree_cleanup(params),
+            "x-remote/admin.inventory" => Ok(json!(agy_cli::get_inventory(&self.registry.agy_command()))),
+            "x-remote/admin.toggle" => self.rpc_admin_toggle(params),
+
+            // Standard ACP v1 methods routed through Daemon
+            "initialize" => Ok(json!({
+                "protocolVersion": 1,
+                "agentInfo": {
+                    "name": "RemoteAgy Daemon",
+                    "version": env!("CARGO_PKG_VERSION")
+                },
+                "agentCapabilities": {
+                    "loadSession": true,
+                    "promptCapabilities": {
+                        "image": true,
+                        "audio": false,
+                        "embeddedContext": true
+                    },
+                    "sessionCapabilities": {
+                        "list": {},
+                        "load": {},
+                        "resume": {},
+                        "close": {},
+                        "fork": {},
+                        "additionalDirectories": {}
+                    }
+                }
+            })),
+            "session/new" => self.rpc_session_new(params).await,
+            "session/list" => self.rpc_acp_session_list(params).await,
+            "session/load" => self.rpc_session_load(client_id, params).await,
+            "session/resume" => self.rpc_session_resume(params).await,
+            "session/close" => self.rpc_session_close(params).await,
+            "session/fork" => self.rpc_session_fork(params).await,
+            "session/prompt" => self.rpc_session_prompt(params).await,
+            "session/cancel" => self.rpc_session_cancel(params).await,
+            "session/set_mode" => self.rpc_session_set_mode(params).await,
+            "session/set_config_option" => self.rpc_session_set_config_option(params).await,
+            _ => Err(RpcError::new(-32601, format!("method not found: {method}"))),
+        };
+
+        match res {
+            Ok(val) => JsonRpcResponse::ok(id, val),
+            Err(err) => JsonRpcResponse::err(id, err),
+        }
+    }
+
+    fn rpc_workspaces_browse(&self, params: Value) -> Result<Value, RpcError> {
+        let path_opt = params.get("path").and_then(|v| v.as_str());
+        let resp = ws_fs::browse_directory(path_opt, &self.config.workspace_roots)
+            .map_err(|e| RpcError::new(-32602, e.to_string()))?;
+        Ok(json!(resp))
+    }
+
+    fn rpc_sessions_list(&self, params: Value) -> Result<Value, RpcError> {
+        let include_closed = params
+            .get("includeClosed")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let sessions = self
+            .store
+            .list_sessions(include_closed)
+            .map_err(|e| RpcError::new(-32603, e.to_string()))?;
+        let pending_approvals = self
+            .arbiter
+            .list_pending(None)
+            .map_err(|e| RpcError::new(-32603, e))?;
+        Ok(json!({
+            "sessions": sessions,
+            "pendingApprovals": pending_approvals
+        }))
+    }
+
+    async fn rpc_session_subscribe(
+        &self,
+        client_id: &str,
+        params: Value,
+    ) -> Result<Value, RpcError> {
+        let session_id = require_str(&params, "sessionId")?;
+        let after_seq = params.get("afterSeq").and_then(|v| v.as_u64()).unwrap_or(0);
+
+        {
+            let mut guard = self.clients.write().await;
+            if let Some(slot) = guard.get_mut(client_id) {
+                slot.subscriptions.insert(session_id.to_string());
+            }
+        }
+
+        let replay = self
+            .store
+            .events_after(session_id, after_seq)
+            .map_err(|e| RpcError::new(-32603, e.to_string()))?;
+
+        let pending_approvals = self
+            .arbiter
+            .list_pending(Some(session_id))
+            .unwrap_or_default();
+
+        match replay {
+            EventReplay::Events { events, latest_seq } => {
+                for ev in events {
+                    let msg = json!({
+                        "jsonrpc": "2.0",
+                        "method": ev.method,
+                        "params": ev.payload
+                    });
+                    self.send_json_to_client(client_id, &msg).await;
+                }
+                Ok(json!({
+                    "subscribed": true,
+                    "sessionId": session_id,
+                    "resyncRequired": false,
+                    "latestSeq": latest_seq,
+                    "pendingApprovals": pending_approvals
+                }))
+            }
+            EventReplay::ResyncRequired { latest_seq } => Ok(json!({
+                "subscribed": true,
+                "sessionId": session_id,
+                "resyncRequired": true,
+                "latestSeq": latest_seq,
+                "pendingApprovals": pending_approvals
+            })),
+        }
+    }
+
+    async fn rpc_session_unsubscribe(
+        &self,
+        client_id: &str,
+        params: Value,
+    ) -> Result<Value, RpcError> {
+        let session_id = require_str(&params, "sessionId")?;
+        let mut guard = self.clients.write().await;
+        if let Some(slot) = guard.get_mut(client_id) {
+            slot.subscriptions.remove(session_id);
+        }
+        Ok(json!({ "unsubscribed": true, "sessionId": session_id }))
+    }
+
+    async fn rpc_permission_respond(
+        &self,
+        client_id: &str,
+        params: Value,
+    ) -> Result<Value, RpcError> {
+        let approval_id = require_str(&params, "approvalId")?;
+        let option_id = require_str(&params, "optionId")?;
+        let resolved_by = params
+            .get("resolvedBy")
+            .and_then(|v| v.as_str())
+            .unwrap_or(client_id);
+
+        match self
+            .arbiter
+            .respond(approval_id, option_id, resolved_by)
+            .map_err(|e| RpcError::new(-32603, e))?
+        {
+            ApprovalResolutionOutcome::Resolved(rec) => {
+                let sess = self
+                    .store
+                    .get_session(&rec.session_id)
+                    .ok()
+                    .flatten();
+                let harness_id = sess
+                    .as_ref()
+                    .map(|s| s.harness_id.as_str())
+                    .unwrap_or("agy");
+                let rpc_id: RpcId = serde_json::from_value(rec.upstream_rpc_id.clone())
+                    .unwrap_or_else(|_| RpcId::Int(0));
+
+                self.supervisor
+                    .send_response(harness_id, rpc_id, permission_selected_result(option_id))
+                    .await
+                    .map_err(|e| e.to_rpc_error())?;
+
+                let _ = self
+                    .store
+                    .update_session_run_state(&rec.session_id, "running");
+                self.broadcast_session_summary(&rec.session_id).await;
+                self.broadcast_all(
+                    "x-remote/permission.resolved",
+                    json!({
+                        "approvalId": rec.approval_id,
+                        "sessionId": rec.session_id,
+                        "optionId": option_id,
+                        "resolvedBy": resolved_by,
+                        "status": "resolved"
+                    }),
+                )
+                .await;
+
+                Ok(json!({
+                    "applied": true,
+                    "approvalId": rec.approval_id,
+                    "optionId": option_id,
+                    "resolvedBy": resolved_by
+                }))
+            }
+            ApprovalResolutionOutcome::AlreadyResolved => Ok(json!({
+                "applied": false,
+                "reason": "alreadyResolved"
+            })),
+            ApprovalResolutionOutcome::NotFound => Ok(json!({
+                "applied": false,
+                "reason": "notFound"
+            })),
+        }
+    }
+
+    fn rpc_workspace_git_diff(&self, params: Value) -> Result<Value, RpcError> {
+        let cwd = require_str(&params, "cwd")?;
+        let resp = ws_fs::git_diff(cwd).map_err(|e| RpcError::new(-32602, e.to_string()))?;
+        Ok(json!(resp))
+    }
+
+    fn rpc_workspace_read_file(&self, params: Value) -> Result<Value, RpcError> {
+        let cwd = require_str(&params, "cwd")?;
+        let path = require_str(&params, "path")?;
+        let start_line = params
+            .get("startLine")
+            .and_then(|v| v.as_u64())
+            .map(|n| n as usize);
+        let end_line = params
+            .get("endLine")
+            .and_then(|v| v.as_u64())
+            .map(|n| n as usize);
+        let resp = ws_fs::read_file(cwd, path, start_line, end_line)
+            .map_err(|e| RpcError::new(-32602, e.to_string()))?;
+        Ok(json!(resp))
+    }
+
+    fn rpc_worktree_list(&self, params: Value) -> Result<Value, RpcError> {
+        let ws_filter = params.get("workspaceId").and_then(|v| v.as_str());
+        let repo_filter = params.get("sourceRepoPath").and_then(|v| v.as_str());
+        let worktrees = worktree::list_worktrees(&self.store, ws_filter, repo_filter);
+        Ok(json!({ "worktrees": worktrees }))
+    }
+
+    fn rpc_worktree_cleanup(&self, params: Value) -> Result<Value, RpcError> {
+        let session_id = require_str(&params, "sessionId")?;
+        let delete_branch = params
+            .get("deleteBranch")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        let force = params
+            .get("force")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+
+        match worktree::cleanup_worktree(&self.store, session_id, delete_branch, force) {
+            Ok(()) => Ok(json!({ "cleaned": true, "sessionId": session_id })),
+            Err(worktree::WorktreeError::DirtyWorktree { dirty_files }) => Err(RpcError::with_data(
+                -32010,
+                "worktree has uncommitted changes",
+                json!({ "dirtyFiles": dirty_files }),
+            )),
+            Err(worktree::WorktreeError::NotFound(msg)) => Err(RpcError::new(-32002, msg)),
+            Err(e) => Err(RpcError::new(-32603, e.to_string())),
+        }
+    }
+
+    fn rpc_admin_toggle(&self, params: Value) -> Result<Value, RpcError> {
+        let kind = require_str(&params, "kind")?;
+        let name = require_str(&params, "name")?;
+        let enabled = params
+            .get("enabled")
+            .and_then(|v| v.as_bool())
+            .ok_or_else(|| RpcError::new(-32602, "missing boolean field: enabled"))?;
+
+        let res = agy_cli::toggle_item(&self.registry.agy_command(), kind, name, enabled)
+            .map_err(|e| RpcError::new(-32603, e))?;
+        Ok(json!(res))
+    }
+
+    async fn rpc_session_new(&self, params: Value) -> Result<Value, RpcError> {
+        let meta = params.get("_meta").cloned().unwrap_or(Value::Null);
+        let harness_id = meta
+            .get("harnessId")
+            .and_then(|v| v.as_str())
+            .unwrap_or("agy")
+            .to_string();
+        let session_kind = meta
+            .get("sessionKind")
+            .and_then(|v| v.as_str())
+            .unwrap_or("workspace")
+            .to_string();
+        let workspace_id = meta
+            .get("workspaceId")
+            .and_then(|v| v.as_str())
+            .map(String::from);
+        let req_exec_mode = meta
+            .get("executionMode")
+            .and_then(|v| v.as_str())
+            .unwrap_or("local")
+            .to_string();
+        let req_source_repo = meta
+            .get("sourceRepoPath")
+            .and_then(|v| v.as_str())
+            .map(String::from);
+        let req_base_ref = meta
+            .get("baseRef")
+            .and_then(|v| v.as_str())
+            .map(String::from);
+        let mcp_servers = params
+            .get("mcpServers")
+            .cloned()
+            .unwrap_or_else(|| json!([]));
+
+        let (
+            cwd,
+            additional_directories,
+            execution_mode,
+            source_repo_path,
+            worktree_branch,
+            worktree_base_ref,
+        ) = if session_kind == "chat" {
+            let _ = std::fs::create_dir_all(&self.config.scratch_dir);
+            (
+                self.config.scratch_dir.display().to_string(),
+                Vec::new(),
+                "local".to_string(),
+                None,
+                None,
+                None,
+            )
+        } else if req_exec_mode == "worktree" {
+            let repo_path = req_source_repo
+                .or_else(|| params.get("cwd").and_then(|v| v.as_str()).map(String::from))
+                .ok_or_else(|| {
+                    RpcError::new(-32602, "worktree mode requires sourceRepoPath or cwd")
+                })?;
+            let created = worktree::create_worktree(
+                &self.config.worktrees_dir,
+                &repo_path,
+                req_base_ref.as_deref(),
+            )
+            .map_err(|e| RpcError::new(-32602, e.to_string()))?;
+
+            (
+                created.worktree_path.display().to_string(),
+                Vec::new(),
+                "worktree".to_string(),
+                Some(created.source_repo_path),
+                Some(created.branch),
+                Some(created.base_ref),
+            )
+        } else {
+            let cwd_str = params
+                .get("cwd")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| RpcError::new(-32602, "missing field: cwd"))?
+                .to_string();
+            let add_dirs: Vec<String> = params
+                .get("additionalDirectories")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default();
+            (cwd_str, add_dirs, "local".to_string(), None, None, None)
+        };
+
+        let mut downstream_params = json!({
+            "cwd": cwd,
+            "mcpServers": mcp_servers,
+        });
+        if !additional_directories.is_empty() {
+            downstream_params["additionalDirectories"] = json!(additional_directories);
+        }
+
+        let result = self
+            .supervisor
+            .call(&harness_id, "session/new", downstream_params)
+            .await
+            .map_err(|e| e.to_rpc_error())?;
+
+        let session_id = result
+            .get("sessionId")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| RpcError::new(-32603, "downstream session/new missing sessionId"))?
+            .to_string();
+
+        self.supervisor
+            .mark_session_attached(&harness_id, &session_id)
+            .await;
+
+        let default_title = if session_kind == "chat" {
+            "New Chat"
+        } else {
+            "New Conversation"
+        };
+        let _summary = self
+            .store
+            .upsert_session(&NewSessionRecord {
+                session_id: session_id.clone(),
+                harness_id,
+                session_kind,
+                workspace_id,
+                execution_mode,
+                cwd,
+                additional_directories,
+                source_repo_path,
+                worktree_branch,
+                worktree_base_ref,
+                title: default_title.to_string(),
+                config_options: result.get("configOptions").cloned(),
+                modes: result.get("modes").cloned(),
+                run_state: "idle".to_string(),
+            })
+            .map_err(|e| RpcError::new(-32603, e.to_string()))?;
+
+        self.flush_event_barrier().await;
+        let summary = self
+            .store
+            .get_session(&session_id)
+            .map_err(|e| RpcError::new(-32603, e.to_string()))?
+            .ok_or_else(|| RpcError::new(-32603, "session disappeared after upsert"))?;
+
+        self.broadcast_all(
+            "x-remote/session.summaryChanged",
+            json!({ "session": summary }),
+        )
+        .await;
+
+        let mut enriched_result = result;
+        if let Some(obj) = enriched_result.as_object_mut() {
+            obj.insert("sessionSummary".to_string(), json!(summary));
+        }
+        Ok(enriched_result)
+    }
+
+    async fn rpc_acp_session_list(&self, params: Value) -> Result<Value, RpcError> {
+        let harness_id = params
+            .get("_meta")
+            .and_then(|m| m.get("harnessId"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("agy")
+            .to_string();
+        let res = self
+            .supervisor
+            .call(&harness_id, "session/list", params)
+            .await
+            .map_err(|e| e.to_rpc_error())?;
+
+        if let Some(arr) = res.get("sessions").and_then(|v| v.as_array()) {
+            for item in arr {
+                let Some(sid) = item.get("sessionId").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                let cwd = item.get("cwd").and_then(|v| v.as_str()).unwrap_or("");
+                let title = item.get("title").and_then(|v| v.as_str());
+                let updated = item.get("updatedAt").and_then(|v| v.as_str());
+                if let Ok(true) = self
+                    .store
+                    .insert_discovered_session_if_absent(sid, &harness_id, cwd, title, updated)
+                {
+                    self.broadcast_session_summary(sid).await;
+                }
+            }
+        }
+        Ok(res)
+    }
+
+    async fn rpc_session_load(&self, client_id: &str, params: Value) -> Result<Value, RpcError> {
+        let session_id = require_str(&params, "sessionId")?.to_string();
+        let existing = self
+            .store
+            .get_session(&session_id)
+            .map_err(|e| RpcError::new(-32603, e.to_string()))?;
+        let harness_id = existing
+            .as_ref()
+            .map(|s| s.harness_id.clone())
+            .unwrap_or_else(|| "agy".to_string());
+        let cwd = params
+            .get("cwd")
+            .and_then(|v| v.as_str())
+            .map(String::from)
+            .or_else(|| existing.as_ref().map(|s| s.cwd.clone()))
+            .unwrap_or_else(|| self.config.scratch_dir.display().to_string());
+
+        let record_into_sqlite = existing
+            .as_ref()
+            .map(|s| s.latest_seq == 0)
+            .unwrap_or(true);
+
+        if existing.is_none() {
+            let _ = self.store.upsert_session(&NewSessionRecord {
+                session_id: session_id.clone(),
+                harness_id: harness_id.clone(),
+                session_kind: "workspace".to_string(),
+                workspace_id: None,
+                execution_mode: "local".to_string(),
+                cwd: cwd.clone(),
+                additional_directories: vec![],
+                source_repo_path: None,
+                worktree_branch: None,
+                worktree_base_ref: None,
+                title: "Imported Conversation".to_string(),
+                config_options: None,
+                modes: None,
+                run_state: "idle".to_string(),
+            });
+        }
+
+        {
+            let mut guard = self.loading_sessions.lock().await;
+            guard.insert(
+                session_id.clone(),
+                LoadingSessionState {
+                    client_id: client_id.to_string(),
+                    record_into_sqlite,
+                },
+            );
+        }
+
+        let downstream_params = json!({
+            "sessionId": session_id,
+            "cwd": cwd,
+            "mcpServers": params.get("mcpServers").cloned().unwrap_or_else(|| json!([]))
+        });
+
+        let call_res = self
+            .supervisor
+            .call(&harness_id, "session/load", downstream_params)
+            .await;
+
+        self.flush_event_barrier().await;
+        {
+            let mut guard = self.loading_sessions.lock().await;
+            guard.remove(&session_id);
+        }
+
+        let res = call_res.map_err(|e| e.to_rpc_error())?;
+        self.supervisor
+            .mark_session_attached(&harness_id, &session_id)
+            .await;
+        let _ = self.store.update_session_config(
+            &session_id,
+            res.get("configOptions"),
+            res.get("modes"),
+        );
+        self.broadcast_session_summary(&session_id).await;
+        Ok(res)
+    }
+
+    async fn rpc_session_resume(&self, params: Value) -> Result<Value, RpcError> {
+        let session_id = require_str(&params, "sessionId")?.to_string();
+        let existing = self
+            .store
+            .get_session(&session_id)
+            .map_err(|e| RpcError::new(-32603, e.to_string()))?;
+        let harness_id = existing
+            .as_ref()
+            .map(|s| s.harness_id.clone())
+            .unwrap_or_else(|| "agy".to_string());
+        let cwd = params
+            .get("cwd")
+            .and_then(|v| v.as_str())
+            .map(String::from)
+            .or_else(|| existing.as_ref().map(|s| s.cwd.clone()))
+            .unwrap_or_else(|| self.config.scratch_dir.display().to_string());
+
+        let res = self
+            .supervisor
+            .call(
+                &harness_id,
+                "session/resume",
+                json!({
+                    "sessionId": session_id,
+                    "cwd": cwd,
+                    "mcpServers": params.get("mcpServers").cloned().unwrap_or_else(|| json!([]))
+                }),
+            )
+            .await
+            .map_err(|e| e.to_rpc_error())?;
+
+        self.supervisor
+            .mark_session_attached(&harness_id, &session_id)
+            .await;
+        let _ = self.store.update_session_config(
+            &session_id,
+            res.get("configOptions"),
+            res.get("modes"),
+        );
+        Ok(res)
+    }
+
+    async fn rpc_session_close(&self, params: Value) -> Result<Value, RpcError> {
+        let session_id = require_str(&params, "sessionId")?.to_string();
+        let existing = self
+            .store
+            .get_session(&session_id)
+            .map_err(|e| RpcError::new(-32603, e.to_string()))?;
+        let harness_id = existing
+            .as_ref()
+            .map(|s| s.harness_id.clone())
+            .unwrap_or_else(|| "agy".to_string());
+
+        let res = self
+            .supervisor
+            .call(&harness_id, "session/close", json!({ "sessionId": session_id }))
+            .await
+            .map_err(|e| e.to_rpc_error())?;
+
+        self.supervisor
+            .unmark_session_attached(&harness_id, &session_id)
+            .await;
+        let _ = self.store.mark_session_closed(&session_id);
+        self.broadcast_session_summary(&session_id).await;
+        Ok(res)
+    }
+
+    async fn rpc_session_fork(&self, params: Value) -> Result<Value, RpcError> {
+        let session_id = require_str(&params, "sessionId")?.to_string();
+        let existing = self
+            .store
+            .get_session(&session_id)
+            .map_err(|e| RpcError::new(-32603, e.to_string()))?;
+        let harness_id = existing
+            .as_ref()
+            .map(|s| s.harness_id.clone())
+            .unwrap_or_else(|| "agy".to_string());
+        if let Some(s) = &existing {
+            let _ = self
+                .supervisor
+                .ensure_session_attached(&harness_id, &session_id, &s.cwd)
+                .await
+                .map_err(|e| e.to_rpc_error())?;
+        }
+        let res = self
+            .supervisor
+            .call(&harness_id, "session/fork", params)
+            .await
+            .map_err(|e| e.to_rpc_error())?;
+        if let Some(new_sid) = res.get("sessionId").and_then(|v| v.as_str()) {
+            self.supervisor
+                .mark_session_attached(&harness_id, new_sid)
+                .await;
+            if let Some(src) = existing {
+                let _ = self.store.upsert_session(&NewSessionRecord {
+                    session_id: new_sid.to_string(),
+                    harness_id,
+                    session_kind: src.session_kind,
+                    workspace_id: src.workspace_id,
+                    execution_mode: "local".to_string(),
+                    cwd: src.cwd,
+                    additional_directories: src.additional_directories,
+                    source_repo_path: None,
+                    worktree_branch: None,
+                    worktree_base_ref: None,
+                    title: format!("{} (Fork)", src.title),
+                    config_options: res.get("configOptions").cloned().or(src.config_options),
+                    modes: res.get("modes").cloned().or(src.modes),
+                    run_state: "idle".to_string(),
+                });
+                self.broadcast_session_summary(new_sid).await;
+            }
+        }
+        Ok(res)
+    }
+
+    async fn rpc_session_prompt(&self, params: Value) -> Result<Value, RpcError> {
+        let session_id = require_str(&params, "sessionId")?.to_string();
+        let summary = self
+            .store
+            .get_session(&session_id)
+            .map_err(|e| RpcError::new(-32603, e.to_string()))?
+            .ok_or_else(|| RpcError::new(-32002, format!("session not found: {session_id}")))?;
+
+        if let Some(resume_res) = self
+            .supervisor
+            .ensure_session_attached(&summary.harness_id, &session_id, &summary.cwd)
+            .await
+            .map_err(|e| e.to_rpc_error())?
+        {
+            let _ = self.store.update_session_config(
+                &session_id,
+                resume_res.get("configOptions"),
+                resume_res.get("modes"),
+            );
+        }
+
+        // Persist user prompt event so reconnects see the prompt in sequence
+        if let Some(prompt_blocks) = params.get("prompt") {
+            let user_update = json!({
+                "sessionId": session_id,
+                "update": {
+                    "sessionUpdate": "user_message_chunk",
+                    "content": prompt_blocks.get(0).cloned().unwrap_or(json!({"type": "text", "text": ""}))
+                }
+            });
+            if let Ok((seq, ts)) = self.store.append_event(
+                &session_id,
+                "session/update",
+                &user_update,
+                self.config.max_events_per_session,
+            ) {
+                let mut enriched = user_update;
+                if let Some(obj) = enriched.as_object_mut() {
+                    obj.insert("_meta".into(), json!({ "remoteAgySeq": seq, "ts": ts }));
+                }
+                self.broadcast_session_subscribers(&session_id, "session/update", enriched)
+                    .await;
+            }
+        }
+
+        let _ = self
+            .store
+            .update_session_run_state(&session_id, "running");
+        self.broadcast_session_summary(&session_id).await;
+
+        let call_res = self
+            .supervisor
+            .call(&summary.harness_id, "session/prompt", params)
+            .await;
+
+        self.flush_event_barrier().await;
+        let _ = self
+            .store
+            .update_session_run_state(&session_id, "idle");
+        self.broadcast_session_summary(&session_id).await;
+
+        call_res.map_err(|e| e.to_rpc_error())
+    }
+
+    async fn rpc_session_cancel(&self, params: Value) -> Result<Value, RpcError> {
+        let session_id = require_str(&params, "sessionId")?.to_string();
+        let summary = self
+            .store
+            .get_session(&session_id)
+            .map_err(|e| RpcError::new(-32603, e.to_string()))?
+            .ok_or_else(|| RpcError::new(-32002, format!("session not found: {session_id}")))?;
+
+        let canceled = self.arbiter.cancel_for_session(&session_id).unwrap_or_default();
+        for ap in canceled {
+            if let Ok(rpc_id) = serde_json::from_value::<RpcId>(ap.upstream_rpc_id.clone()) {
+                let _ = self
+                    .supervisor
+                    .send_response(&summary.harness_id, rpc_id, permission_cancelled_result())
+                    .await;
+            }
+            self.broadcast_all(
+                "x-remote/permission.resolved",
+                json!({
+                    "approvalId": ap.approval_id,
+                    "sessionId": ap.session_id,
+                    "optionId": Value::Null,
+                    "resolvedBy": "session_canceled",
+                    "status": "canceled"
+                }),
+            )
+            .await;
+        }
+
+        let res = self
+            .supervisor
+            .call(&summary.harness_id, "session/cancel", params)
+            .await
+            .map_err(|e| e.to_rpc_error())?;
+
+        let _ = self.store.update_session_run_state(&session_id, "idle");
+        self.broadcast_session_summary(&session_id).await;
+        Ok(res)
+    }
+
+    async fn rpc_session_set_mode(&self, params: Value) -> Result<Value, RpcError> {
+        let session_id = require_str(&params, "sessionId")?.to_string();
+        let summary = self
+            .store
+            .get_session(&session_id)
+            .map_err(|e| RpcError::new(-32603, e.to_string()))?
+            .ok_or_else(|| RpcError::new(-32002, format!("session not found: {session_id}")))?;
+
+        let _ = self
+            .supervisor
+            .ensure_session_attached(&summary.harness_id, &session_id, &summary.cwd)
+            .await
+            .map_err(|e| e.to_rpc_error())?;
+
+        let res = self
+            .supervisor
+            .call(&summary.harness_id, "session/set_mode", params.clone())
+            .await
+            .map_err(|e| e.to_rpc_error())?;
+
+        if let Some(mode_id) = params.get("modeId").and_then(|v| v.as_str()) {
+            if let Some(mut modes) = summary.modes.clone() {
+                if let Some(obj) = modes.as_object_mut() {
+                    obj.insert("currentModeId".to_string(), Value::from(mode_id));
+                }
+                let _ = self
+                    .store
+                    .update_session_config(&session_id, None, Some(&modes));
+                self.broadcast_session_summary(&session_id).await;
+            }
+        }
+        Ok(res)
+    }
+
+    async fn rpc_session_set_config_option(&self, params: Value) -> Result<Value, RpcError> {
+        let session_id = require_str(&params, "sessionId")?.to_string();
+        let summary = self
+            .store
+            .get_session(&session_id)
+            .map_err(|e| RpcError::new(-32603, e.to_string()))?
+            .ok_or_else(|| RpcError::new(-32002, format!("session not found: {session_id}")))?;
+
+        let _ = self
+            .supervisor
+            .ensure_session_attached(&summary.harness_id, &session_id, &summary.cwd)
+            .await
+            .map_err(|e| e.to_rpc_error())?;
+
+        let res = self
+            .supervisor
+            .call(&summary.harness_id, "session/set_config_option", params)
+            .await
+            .map_err(|e| e.to_rpc_error())?;
+
+        if let Some(cfg_opts) = res.get("configOptions") {
+            let _ = self
+                .store
+                .update_session_config(&session_id, Some(cfg_opts), None);
+            self.broadcast_session_summary(&session_id).await;
+        }
+        Ok(res)
+    }
+}
+
+fn require_str<'a>(val: &'a Value, field: &str) -> Result<&'a str, RpcError> {
+    val.get(field)
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| RpcError::new(-32602, format!("missing string field: {field}")))
+}

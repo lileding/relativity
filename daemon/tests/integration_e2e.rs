@@ -1,0 +1,829 @@
+use futures_util::{SinkExt, StreamExt};
+use remote_agy_daemon::config::{CommonArgs, DaemonConfig};
+use remote_agy_daemon::harness::{HarnessRegistry, HarnessSpec};
+use remote_agy_daemon::mux::Hub;
+use remote_agy_daemon::store::SqliteStore;
+use remote_agy_daemon::transport::ws::build_router;
+use serde_json::{json, Value};
+use std::fs;
+use std::net::SocketAddr;
+use std::path::Path;
+use std::process::Command;
+use std::sync::Arc;
+use std::time::Duration;
+use tempfile::tempdir;
+use tokio::net::TcpListener;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
+use tokio_tungstenite::tungstenite::Message;
+
+const MOCK_ACP_PY: &str = r#"
+import json, sys
+
+sessions = {}
+counter = 0
+req_counter = 0
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+while True:
+    line = sys.stdin.readline()
+    if not line:
+        break
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    if "id" not in msg or "method" not in msg:
+        continue
+    mid = msg["id"]
+    method = msg["method"]
+    params = msg.get("params") or {}
+
+    if method == "initialize":
+        send({
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "protocolVersion": 1,
+                "agentInfo": {"name": "MockACP", "version": "1.0.0"},
+                "agentCapabilities": {"loadSession": True}
+            }
+        })
+    elif method == "session/new":
+        counter += 1
+        sid = f"mock_sess_{counter}"
+        sessions[sid] = {
+            "cwd": params.get("cwd"),
+            "additionalDirectories": params.get("additionalDirectories", []),
+            "resumed": False,
+        }
+        send({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": sid,
+                "update": {"sessionUpdate": "available_commands_update", "availableCommands": []}
+            }
+        })
+        send({
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "sessionId": sid,
+                "configOptions": [{"id": "model", "currentValue": "mock-model"}],
+                "modes": {"currentModeId": "default"}
+            }
+        })
+    elif method == "session/resume":
+        sid = params["sessionId"]
+        sessions.setdefault(sid, {"cwd": params.get("cwd"), "additionalDirectories": []})
+        sessions[sid]["resumed"] = True
+        send({
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "sessionId": sid,
+                "configOptions": [{"id": "model", "currentValue": "mock-model"}],
+                "modes": {"currentModeId": "default"}
+            }
+        })
+    elif method == "session/load":
+        sid = params["sessionId"]
+        send({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": sid,
+                "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "REPLAYED"}}
+            }
+        })
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": sid}})
+    elif method == "session/prompt":
+        sid = params["sessionId"]
+        prompt = params.get("prompt") or []
+        text = prompt[0].get("text", "") if prompt else ""
+        if "PERM" in text:
+            req_counter += 1
+            perm_id = f"mock-front:{req_counter}"
+            send({
+                "jsonrpc": "2.0",
+                "id": perm_id,
+                "method": "session/request_permission",
+                "params": {
+                    "sessionId": sid,
+                    "toolCall": {
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": "tc_1",
+                        "name": "run_command",
+                        "status": "pending",
+                        "title": "echo mock"
+                    },
+                    "options": [
+                        {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+                        {"optionId": "deny", "name": "Deny", "kind": "reject_once"}
+                    ]
+                }
+            })
+            # Wait for daemon permission response
+            chosen = "none"
+            outcome_type = "none"
+            while True:
+                rline = sys.stdin.readline()
+                if not rline:
+                    break
+                rline = rline.strip()
+                if not rline:
+                    continue
+                rmsg = json.loads(rline)
+                if rmsg.get("id") == perm_id:
+                    oc = (rmsg.get("result") or {}).get("outcome") or {}
+                    outcome_type = oc.get("outcome", "missing")
+                    chosen = oc.get("optionId", "missing")
+                    break
+            send({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": sid,
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": {"type": "text", "text": f"PERM_DONE:{outcome_type}:{chosen}"}
+                    }
+                }
+            })
+            send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+        else:
+            info = sessions.get(sid, {})
+            summary = f"OK|cwd={info.get('cwd')}|add={len(info.get('additionalDirectories', []))}|resumed={info.get('resumed')}"
+            send({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": sid,
+                    "update": {"sessionUpdate": "session_info_update", "title": "Mock Title"}
+                }
+            })
+            for chunk in [summary, "CHUNK2", "CHUNK3"]:
+                send({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": sid,
+                        "update": {
+                            "sessionUpdate": "agent_message_chunk",
+                            "content": {"type": "text", "text": chunk}
+                        }
+                    }
+                })
+            send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+    elif method == "session/close":
+        send({"jsonrpc": "2.0", "id": mid, "result": {}})
+    else:
+        send({"jsonrpc": "2.0", "id": mid, "result": {}})
+"#;
+
+type WsStream =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+struct TestClient {
+    ws: WsStream,
+    next_id: i64,
+    buffered_notifs: Vec<Value>,
+}
+
+impl TestClient {
+    async fn connect_header(addr: SocketAddr, token: &str) -> Self {
+        let url = format!("ws://{addr}/ws/v2");
+        let mut req = url.into_client_request().unwrap();
+        req.headers_mut().insert(
+            "Authorization",
+            HeaderValue::from_str(&format!("Bearer {token}")).unwrap(),
+        );
+        let (ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+        Self {
+            ws,
+            next_id: 1,
+            buffered_notifs: Vec::new(),
+        }
+    }
+
+    async fn connect_first_frame_auth(addr: SocketAddr, token: &str) -> Self {
+        let url = format!("ws://{addr}/ws/v2");
+        let (ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+        let mut cli = Self {
+            ws,
+            next_id: 1,
+            buffered_notifs: Vec::new(),
+        };
+        let res = cli
+            .call("x-remote/auth", json!({ "token": token }))
+            .await;
+        assert_eq!(res["authenticated"], json!(true));
+        cli
+    }
+
+    async fn send_rpc(&mut self, method: &str, params: Value) -> i64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        let msg = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params
+        });
+        self.ws
+            .send(Message::Text(msg.to_string().into()))
+            .await
+            .unwrap();
+        id
+    }
+
+    async fn wait_response(&mut self, id: i64) -> Value {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        loop {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            let frame = tokio::time::timeout(remaining, self.ws.next())
+                .await
+                .expect("timed out waiting for RPC response")
+                .expect("ws closed unexpectedly")
+                .expect("ws error");
+            if let Message::Text(txt) = frame {
+                let v: Value = serde_json::from_str(&txt).unwrap();
+                if v.get("id").and_then(|x| x.as_i64()) == Some(id) {
+                    if let Some(err) = v.get("error") {
+                        panic!("RPC id={id} returned error: {err}");
+                    }
+                    return v["result"].clone();
+                }
+                self.buffered_notifs.push(v);
+            }
+        }
+    }
+
+    async fn wait_raw_response(&mut self, id: i64) -> Value {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        loop {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            let frame = tokio::time::timeout(remaining, self.ws.next())
+                .await
+                .expect("timed out waiting for raw RPC response")
+                .expect("ws closed")
+                .expect("ws error");
+            if let Message::Text(txt) = frame {
+                let v: Value = serde_json::from_str(&txt).unwrap();
+                if v.get("id").and_then(|x| x.as_i64()) == Some(id) {
+                    return v;
+                }
+                self.buffered_notifs.push(v);
+            }
+        }
+    }
+
+    async fn call(&mut self, method: &str, params: Value) -> Value {
+        let id = self.send_rpc(method, params).await;
+        self.wait_response(id).await
+    }
+
+    async fn next_notif_matching<F>(&mut self, timeout_secs: u64, pred: F) -> Value
+    where
+        F: Fn(&Value) -> bool,
+    {
+        if let Some(pos) = self.buffered_notifs.iter().position(&pred) {
+            return self.buffered_notifs.remove(pos);
+        }
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs);
+        loop {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            let frame = tokio::time::timeout(remaining, self.ws.next())
+                .await
+                .expect("timed out waiting for matching notification")
+                .expect("ws closed")
+                .expect("ws error");
+            if let Message::Text(txt) = frame {
+                let v: Value = serde_json::from_str(&txt).unwrap();
+                if pred(&v) {
+                    return v;
+                }
+                self.buffered_notifs.push(v);
+            }
+        }
+    }
+
+    async fn drain_for(&mut self, ms: u64) -> Vec<Value> {
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(ms);
+        loop {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            match tokio::time::timeout(remaining, self.ws.next()).await {
+                Ok(Some(Ok(Message::Text(txt)))) => {
+                    if let Ok(v) = serde_json::from_str::<Value>(&txt) {
+                        self.buffered_notifs.push(v);
+                    }
+                }
+                _ => break,
+            }
+        }
+        std::mem::take(&mut self.buffered_notifs)
+    }
+}
+
+async fn start_mock_server(
+    dir: &Path,
+    max_events: usize,
+) -> (SocketAddr, DaemonConfig, Arc<Hub>, tokio::task::JoinHandle<()>) {
+    let mock_path = dir.join("mock_acp.py");
+    fs::write(&mock_path, MOCK_ACP_PY).unwrap();
+
+    let mut config = DaemonConfig::from_args(CommonArgs {
+        host: Some("127.0.0.1".into()),
+        port: Some(0),
+        config_dir: Some(dir.join("cfg")),
+        data_dir: Some(dir.join("data")),
+        token: Some("test-token-123".into()),
+        rotate_token: false,
+    })
+    .unwrap();
+    config.max_events_per_session = max_events;
+    config.workspace_roots = vec![dir.to_path_buf()];
+
+    let registry = HarnessRegistry::with_custom(vec![HarnessSpec {
+        id: "agy".to_string(),
+        name: "Mock AGY".to_string(),
+        command: "python3".to_string(),
+        args: vec![mock_path.display().to_string()],
+        available: true,
+        version: Some("mock".to_string()),
+    }]);
+
+    let store = SqliteStore::open(&config.db_path).unwrap();
+    let hub = Hub::start(config.clone(), registry, store);
+    let app = build_router(hub.clone());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (addr, config, hub, handle)
+}
+
+#[tokio::test]
+async fn e2e_two_tier_subscriptions_after_seq_and_resync_required() {
+    let dir = tempdir().unwrap();
+    let (addr, _cfg, _hub, server) = start_mock_server(dir.path(), 4).await;
+
+    let mut cli_a = TestClient::connect_header(addr, "test-token-123").await;
+    let mut cli_b = TestClient::connect_first_frame_auth(addr, "test-token-123").await;
+
+    let new_res = cli_a
+        .call(
+            "session/new",
+            json!({
+                "cwd": dir.path().display().to_string(),
+                "mcpServers": []
+            }),
+        )
+        .await;
+    let sid = new_res["sessionId"].as_str().unwrap().to_string();
+
+    // Before subscribing, cli_a prompts once -> events persisted in SQLite (user_message + title + 3 chunks)
+    let prompt_res = cli_a
+        .call(
+            "session/prompt",
+            json!({
+                "sessionId": sid,
+                "prompt": [{"type": "text", "text": "hello"}]
+            }),
+        )
+        .await;
+    assert_eq!(prompt_res["stopReason"], json!("end_turn"));
+
+    // cli_b did NOT subscribe -> must only have summaryChanged, zero session/update
+    let b_notifs = cli_b.drain_for(150).await;
+    assert!(b_notifs
+        .iter()
+        .any(|n| n["method"] == "x-remote/session.summaryChanged"));
+    assert!(!b_notifs.iter().any(|n| n["method"] == "session/update"));
+
+    // cli_a subscribes with afterSeq=0 -> because max_events=4 and >4 events happened,
+    // wait: afterSeq=0 NEVER triggers ResyncRequired (only afterSeq > 0 triggers window miss).
+    let sub1 = cli_a
+        .call(
+            "x-remote/session.subscribe",
+            json!({ "sessionId": sid, "afterSeq": 0 }),
+        )
+        .await;
+    assert_eq!(sub1["resyncRequired"], json!(false));
+    let latest_seq = sub1["latestSeq"].as_u64().unwrap();
+    assert!(latest_seq >= 5);
+
+    let replayed = cli_a.drain_for(150).await;
+    let updates: Vec<&Value> = replayed
+        .iter()
+        .filter(|n| n["method"] == "session/update")
+        .collect();
+    assert_eq!(updates.len(), 4); // trimmed to max_events = 4
+    let seqs: Vec<u64> = updates
+        .iter()
+        .map(|u| u["params"]["_meta"]["remoteAgySeq"].as_u64().unwrap())
+        .collect();
+    assert_eq!(seqs, vec![latest_seq - 3, latest_seq - 2, latest_seq - 1, latest_seq]);
+
+    // Disconnect cli_a, run another prompt on cli_b, then reconnect cli_a with stale afterSeq=1 -> resyncRequired=true
+    drop(cli_a);
+    let _ = cli_b
+        .call(
+            "session/prompt",
+            json!({
+                "sessionId": sid,
+                "prompt": [{"type": "text", "text": "second"}]
+            }),
+        )
+        .await;
+
+    let mut cli_a2 = TestClient::connect_header(addr, "test-token-123").await;
+    let sub_stale = cli_a2
+        .call(
+            "x-remote/session.subscribe",
+            json!({ "sessionId": sid, "afterSeq": 1 }),
+        )
+        .await;
+    assert_eq!(sub_stale["resyncRequired"], json!(true));
+
+    // Reconnect with recent afterSeq = latest_seq (right before second prompt's first event? No, second prompt emitted 5 events, max_events=4)
+    // Now call with afterSeq = new_latest - 2 -> incremental replay of last 2 events!
+    let new_latest = sub_stale["latestSeq"].as_u64().unwrap();
+    let sub_inc = cli_a2
+        .call(
+            "x-remote/session.subscribe",
+            json!({ "sessionId": sid, "afterSeq": new_latest - 2 }),
+        )
+        .await;
+    assert_eq!(sub_inc["resyncRequired"], json!(false));
+    let inc_notifs = cli_a2.drain_for(150).await;
+    let inc_seqs: Vec<u64> = inc_notifs
+        .iter()
+        .filter(|n| n["method"] == "session/update")
+        .map(|u| u["params"]["_meta"]["remoteAgySeq"].as_u64().unwrap())
+        .collect();
+    assert_eq!(inc_seqs, vec![new_latest - 1, new_latest]);
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn e2e_concurrent_permission_arbiter_cas() {
+    let dir = tempdir().unwrap();
+    let (addr, _cfg, _hub, server) = start_mock_server(dir.path(), 500).await;
+
+    let mut cli_a = TestClient::connect_header(addr, "test-token-123").await;
+    let mut cli_b = TestClient::connect_header(addr, "test-token-123").await;
+
+    let new_res = cli_a
+        .call(
+            "session/new",
+            json!({
+                "cwd": dir.path().display().to_string(),
+                "mcpServers": []
+            }),
+        )
+        .await;
+    let sid = new_res["sessionId"].as_str().unwrap().to_string();
+    cli_a
+        .call(
+            "x-remote/session.subscribe",
+            json!({ "sessionId": sid, "afterSeq": 0 }),
+        )
+        .await;
+    let _ = cli_a.drain_for(100).await;
+
+    // Start prompt requiring permission (do not await response yet!)
+    let prompt_req_id = cli_a
+        .send_rpc(
+            "session/prompt",
+            json!({
+                "sessionId": sid,
+                "prompt": [{"type": "text", "text": "PERM test"}]
+            }),
+        )
+        .await;
+
+    // Both clients must receive x-remote/permission.requested
+    let req_a = cli_a
+        .next_notif_matching(5, |v| v["method"] == "x-remote/permission.requested")
+        .await;
+    let req_b = cli_b
+        .next_notif_matching(5, |v| v["method"] == "x-remote/permission.requested")
+        .await;
+    let ap_id = req_a["params"]["approvalId"].as_str().unwrap().to_string();
+    assert_eq!(req_b["params"]["approvalId"], json!(ap_id));
+
+    // Race cli_a (allow) and cli_b (deny) concurrently
+    let resp_a_fut = cli_a.call(
+        "x-remote/permission.respond",
+        json!({ "approvalId": ap_id, "sessionId": sid, "optionId": "allow", "resolvedBy": "macOS" }),
+    );
+    let resp_b_fut = cli_b.call(
+        "x-remote/permission.respond",
+        json!({ "approvalId": ap_id, "sessionId": sid, "optionId": "deny", "resolvedBy": "iOS" }),
+    );
+    let (resp_a, resp_b) = tokio::join!(resp_a_fut, resp_b_fut);
+
+    let a_won = resp_a["applied"] == json!(true);
+    let b_won = resp_b["applied"] == json!(true);
+    assert_ne!(a_won, b_won, "exactly one client must win CAS");
+    if a_won {
+        assert_eq!(resp_b["reason"], json!("alreadyResolved"));
+    } else {
+        assert_eq!(resp_a["reason"], json!("alreadyResolved"));
+    }
+
+    // Both clients receive permission.resolved
+    let _ = cli_a
+        .next_notif_matching(5, |v| v["method"] == "x-remote/permission.resolved")
+        .await;
+    let _ = cli_b
+        .next_notif_matching(5, |v| v["method"] == "x-remote/permission.resolved")
+        .await;
+
+    // Prompt completes and mock ACP echoes the nested outcome & winning optionId
+    let prompt_done = cli_a.wait_response(prompt_req_id).await;
+    assert_eq!(prompt_done["stopReason"], json!("end_turn"));
+
+    let msg_notif = cli_a
+        .next_notif_matching(5, |v| {
+            v["method"] == "session/update"
+                && v["params"]["update"]["sessionUpdate"] == "agent_message_chunk"
+        })
+        .await;
+    let expected_opt = if a_won { "allow" } else { "deny" };
+    assert_eq!(
+        msg_notif["params"]["update"]["content"]["text"],
+        json!(format!("PERM_DONE:selected:{expected_opt}"))
+    );
+
+    server.abort();
+}
+
+fn init_temp_git_repo(repo: &Path) {
+    fs::create_dir_all(repo).unwrap();
+    assert!(Command::new("git").arg("-C").arg(repo).arg("init").status().unwrap().success());
+    assert!(Command::new("git").arg("-C").arg(repo).args(["config", "user.email", "t@e.com"]).status().unwrap().success());
+    assert!(Command::new("git").arg("-C").arg(repo).args(["config", "user.name", "T"]).status().unwrap().success());
+    fs::write(repo.join("README.md"), "# repo\n").unwrap();
+    assert!(Command::new("git").arg("-C").arg(repo).args(["add", "."]).status().unwrap().success());
+    assert!(Command::new("git").arg("-C").arg(repo).args(["commit", "-m", "init"]).status().unwrap().success());
+}
+
+#[tokio::test]
+async fn e2e_chat_local_worktree_and_daemon_restart_resume() {
+    let dir = tempdir().unwrap();
+    let repo = dir.path().join("repo_a");
+    let extra = dir.path().join("shared_lib");
+    init_temp_git_repo(&repo);
+    fs::create_dir_all(&extra).unwrap();
+
+    let (addr, cfg, hub, server) = start_mock_server(dir.path(), 500).await;
+    let mut cli = TestClient::connect_header(addr, "test-token-123").await;
+
+    // 1. Chat session -> uses scratch_dir
+    let chat_res = cli
+        .call(
+            "session/new",
+            json!({
+                "mcpServers": [],
+                "_meta": { "harnessId": "agy", "sessionKind": "chat" }
+            }),
+        )
+        .await;
+    assert_eq!(
+        chat_res["sessionSummary"]["cwd"],
+        json!(cfg.scratch_dir.display().to_string())
+    );
+    assert_eq!(chat_res["sessionSummary"]["sessionKind"], json!("chat"));
+
+    // 2. Workspace + local mode -> passes additionalDirectories
+    let local_res = cli
+        .call(
+            "session/new",
+            json!({
+                "cwd": repo.display().to_string(),
+                "additionalDirectories": [extra.display().to_string()],
+                "mcpServers": [],
+                "_meta": {
+                    "harnessId": "agy",
+                    "sessionKind": "workspace",
+                    "workspaceId": "ws-1",
+                    "executionMode": "local"
+                }
+            }),
+        )
+        .await;
+    let local_sid = local_res["sessionId"].as_str().unwrap().to_string();
+    cli.call(
+        "x-remote/session.subscribe",
+        json!({ "sessionId": local_sid, "afterSeq": 0 }),
+    )
+    .await;
+    let _ = cli.drain_for(100).await;
+    cli.call(
+        "session/prompt",
+        json!({
+            "sessionId": local_sid,
+            "prompt": [{"type": "text", "text": "ping"}]
+        }),
+    )
+    .await;
+    let local_chunk = cli
+        .next_notif_matching(5, |v| {
+            v["method"] == "session/update"
+                && v["params"]["update"]["sessionUpdate"] == "agent_message_chunk"
+        })
+        .await;
+    let local_text = local_chunk["params"]["update"]["content"]["text"]
+        .as_str()
+        .unwrap();
+    assert!(local_text.contains("add=1"), "got: {local_text}");
+    assert!(local_text.contains("resumed=False"), "got: {local_text}");
+
+    // 3. Workspace + worktree mode -> creates isolated git worktree & protects dirty cleanup
+    let wt_res = cli
+        .call(
+            "session/new",
+            json!({
+                "mcpServers": [],
+                "_meta": {
+                    "harnessId": "agy",
+                    "sessionKind": "workspace",
+                    "workspaceId": "ws-1",
+                    "executionMode": "worktree",
+                    "sourceRepoPath": repo.display().to_string()
+                }
+            }),
+        )
+        .await;
+    let wt_sid = wt_res["sessionId"].as_str().unwrap().to_string();
+    let wt_cwd = wt_res["sessionSummary"]["cwd"].as_str().unwrap().to_string();
+    assert_eq!(wt_res["sessionSummary"]["executionMode"], json!("worktree"));
+    assert!(Path::new(&wt_cwd).is_dir());
+
+    // Make dirty file -> cleanup without force must fail with -32010
+    fs::write(Path::new(&wt_cwd).join("uncommitted.txt"), "wip").unwrap();
+    let clean_err_id = cli
+        .send_rpc(
+            "x-remote/worktree.cleanup",
+            json!({ "sessionId": wt_sid, "force": false }),
+        )
+        .await;
+    let clean_err = cli.wait_raw_response(clean_err_id).await;
+    assert_eq!(clean_err["error"]["code"], json!(-32010));
+
+    // Force cleanup succeeds
+    let clean_ok = cli
+        .call(
+            "x-remote/worktree.cleanup",
+            json!({ "sessionId": wt_sid, "force": true }),
+        )
+        .await;
+    assert_eq!(clean_ok["cleaned"], json!(true));
+    assert!(!Path::new(&wt_cwd).exists());
+
+    // 4. Simulate Daemon restart: drop server & hub, start a brand new Hub against same SQLite DB
+    drop(cli);
+    server.abort();
+    drop(hub);
+
+    let (addr2, _cfg2, _hub2, server2) = start_mock_server(dir.path(), 500).await;
+    let mut cli2 = TestClient::connect_header(addr2, "test-token-123").await;
+    cli2.call(
+        "x-remote/session.subscribe",
+        json!({ "sessionId": local_sid, "afterSeq": 0 }),
+    )
+    .await;
+    let _ = cli2.drain_for(100).await;
+
+    let res_after_restart = cli2
+        .call(
+            "session/prompt",
+            json!({
+                "sessionId": local_sid,
+                "prompt": [{"type": "text", "text": "after restart"}]
+            }),
+        )
+        .await;
+    assert_eq!(res_after_restart["stopReason"], json!("end_turn"));
+
+    let resumed_chunk = cli2
+        .next_notif_matching(5, |v| {
+            v["method"] == "session/update"
+                && v["params"]["update"]["sessionUpdate"] == "agent_message_chunk"
+        })
+        .await;
+    let resumed_text = resumed_chunk["params"]["update"]["content"]["text"]
+        .as_str()
+        .unwrap();
+    assert!(
+        resumed_text.contains("resumed=True"),
+        "expected supervisor to auto-call session/resume after restart, got: {resumed_text}"
+    );
+
+    server2.abort();
+}
+
+#[tokio::test]
+#[ignore = "requires local agy >= 1.5.25 binary and signed-in credentials"]
+async fn live_agy_acp_e2e() {
+    let dir = tempdir().unwrap();
+    let config = DaemonConfig::from_args(CommonArgs {
+        host: Some("127.0.0.1".into()),
+        port: Some(0),
+        config_dir: Some(dir.path().join("cfg")),
+        data_dir: Some(dir.path().join("data")),
+        token: Some("live-token".into()),
+        rotate_token: false,
+    })
+    .unwrap();
+
+    let registry = HarnessRegistry::discover_default();
+    assert!(
+        registry.get("agy").map(|h| h.available).unwrap_or(false),
+        "agy CLI must be available on PATH"
+    );
+
+    let store = SqliteStore::open(&config.db_path).unwrap();
+    let hub = Hub::start(config, registry, store);
+    let app = build_router(hub);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let mut cli = TestClient::connect_header(addr, "live-token").await;
+    let host_info = cli.call("x-remote/host.info", json!({})).await;
+    assert_eq!(host_info["harnesses"][0]["id"], json!("agy"));
+
+    let new_res = cli
+        .call(
+            "session/new",
+            json!({
+                "mcpServers": [],
+                "_meta": { "harnessId": "agy", "sessionKind": "chat" }
+            }),
+        )
+        .await;
+    let sid = new_res["sessionId"].as_str().unwrap().to_string();
+
+    let sub = cli
+        .call(
+            "x-remote/session.subscribe",
+            json!({ "sessionId": sid, "afterSeq": 0 }),
+        )
+        .await;
+    assert_eq!(sub["subscribed"], json!(true));
+    let _ = cli.drain_for(200).await;
+
+    let prompt_id = cli
+        .send_rpc(
+            "session/prompt",
+            json!({
+                "sessionId": sid,
+                "prompt": [{"type": "text", "text": "Reply with exactly: LIVE_DAEMON_OK"}]
+            }),
+        )
+        .await;
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(45);
+    let mut got_seq_update = false;
+    let mut got_done = false;
+    while tokio::time::Instant::now() < deadline {
+        let frame = tokio::time::timeout(Duration::from_secs(30), cli.ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        if let Message::Text(txt) = frame {
+            let v: Value = serde_json::from_str(&txt).unwrap();
+            if v["method"] == "session/update" {
+                if v["params"]["_meta"]["remoteAgySeq"].as_u64().is_some() {
+                    got_seq_update = true;
+                }
+            } else if v.get("id").and_then(|x| x.as_i64()) == Some(prompt_id) {
+                assert_eq!(v["result"]["stopReason"], json!("end_turn"));
+                got_done = true;
+                break;
+            }
+        }
+    }
+    assert!(got_seq_update, "expected session/update with _meta.remoteAgySeq");
+    assert!(got_done, "expected prompt completion");
+
+    let close_res = cli.call("session/close", json!({ "sessionId": sid })).await;
+    assert!(close_res.is_object());
+
+    server.abort();
+}

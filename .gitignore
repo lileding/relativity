@@ -1,0 +1,22 @@
+# Rust
+daemon/target/
+target/
+**/*.rs.bk
+
+# Swift / Xcode
+.build/
+**/.build/
+.swiftpm/xcode/
+**/.swiftpm/xcode/
+DerivedData/
+**/xcuserdata/
+**/*.xcworkspace/xcuserdata/
+*.ipa
+*.dSYM.zip
+*.dSYM
+
+# OS & temporary files
+.DS_Store
+*.swp
+*.tmp
+.env
