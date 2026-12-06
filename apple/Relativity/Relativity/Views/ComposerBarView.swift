@@ -832,7 +832,7 @@ private final class ComposerMacTextView: NSTextView {
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         if string.isEmpty && !hasMarkedText() && !placeholderText.isEmpty {
-            let activeFont = font ?? .systemFont(ofSize: NSFont.systemFontSize)
+            let activeFont = font ?? .systemFont(ofSize: 14)
             let attrs: [NSAttributedString.Key: Any] = [
                 .font: activeFont,
                 .foregroundColor: NSColor.secondaryLabelColor
@@ -891,7 +891,7 @@ private struct AutoGrowingMacTextView: NSViewRepresentable {
         textView.isRichText = false
         textView.importsGraphics = false
         textView.allowsUndo = true
-        textView.font = .systemFont(ofSize: NSFont.systemFontSize)
+        textView.font = .systemFont(ofSize: 14)
         textView.textColor = .labelColor
         textView.insertionPointColor = .labelColor
         textView.placeholderText = placeholder

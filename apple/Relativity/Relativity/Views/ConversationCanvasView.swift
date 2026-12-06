@@ -183,11 +183,21 @@ private struct TimelineItemRow: View {
         case .user:
             HStack {
                 Spacer(minLength: 36)
+                #if os(macOS)
+                Text(item.text)
+                    .font(.system(size: 14))
+                    .lineSpacing(3)
+                    .textSelection(.enabled)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(Color.accentColor.opacity(0.16), in: RoundedRectangle(cornerRadius: 12))
+                #else
                 Text(item.text)
                     .textSelection(.enabled)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
                     .background(Color.accentColor.opacity(0.16), in: RoundedRectangle(cornerRadius: 12))
+                #endif
             }
 
         case .assistant:
@@ -196,15 +206,30 @@ private struct TimelineItemRow: View {
 
         case .thought:
             DisclosureGroup(isExpanded: $isExpanded) {
+                #if os(macOS)
+                Text(item.text)
+                    .font(.system(size: 13))
+                    .lineSpacing(2)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .padding(.top, 4)
+                #else
                 Text(item.text)
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
                     .padding(.top, 4)
+                #endif
             } label: {
+                #if os(macOS)
+                Label("Thinking", systemImage: "brain")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.secondary)
+                #else
                 Label("Thinking", systemImage: "brain")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
+                #endif
             }
             .tint(.secondary)
             .padding(10)
@@ -215,34 +240,73 @@ private struct TimelineItemRow: View {
                 DisclosureGroup(isExpanded: $isExpanded) {
                     VStack(alignment: .leading, spacing: 8) {
                         if let rawInput = tc.rawInput {
+                            #if os(macOS)
+                            Text("Input")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.secondary)
+                            Text(rawInput.prettyPrinted)
+                                .font(.system(size: 13, design: .monospaced))
+                                .lineSpacing(2)
+                                .textSelection(.enabled)
+                            #else
                             Text("Input")
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(.secondary)
                             Text(rawInput.prettyPrinted)
                                 .font(.system(.caption2, design: .monospaced))
                                 .textSelection(.enabled)
+                            #endif
                         }
                         if let rawOutput = tc.rawOutput {
+                            #if os(macOS)
+                            Text("Output")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.secondary)
+                            Text(rawOutput.prettyPrinted)
+                                .font(.system(size: 13, design: .monospaced))
+                                .lineSpacing(2)
+                                .textSelection(.enabled)
+                            #else
                             Text("Output")
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(.secondary)
                             Text(rawOutput.prettyPrinted)
                                 .font(.system(.caption2, design: .monospaced))
                                 .textSelection(.enabled)
+                            #endif
                         }
                         if let diffText = tc.diffText {
+                            #if os(macOS)
+                            Text("Diff")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.secondary)
+                            Text(diffText)
+                                .font(.system(size: 13, design: .monospaced))
+                                .lineSpacing(2)
+                                .textSelection(.enabled)
+                            #else
                             Text("Diff")
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(.secondary)
                             Text(diffText)
                                 .font(.system(.caption2, design: .monospaced))
                                 .textSelection(.enabled)
+                            #endif
                         }
                     }
                     .padding(.top, 6)
                 } label: {
                     HStack(spacing: 8) {
                         toolStatusIcon(tc.status)
+                        #if os(macOS)
+                        Text(tc.title ?? tc.name)
+                            .font(.system(size: 13, weight: .medium, design: .monospaced))
+                            .lineLimit(1)
+                        Spacer()
+                        Text(tc.status)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        #else
                         Text(tc.title ?? tc.name)
                             .font(.caption.monospaced().weight(.medium))
                             .lineLimit(1)
@@ -250,6 +314,7 @@ private struct TimelineItemRow: View {
                         Text(tc.status)
                             .font(.caption2)
                             .foregroundStyle(.secondary)
+                        #endif
                     }
                 }
                 .tint(.secondary)
