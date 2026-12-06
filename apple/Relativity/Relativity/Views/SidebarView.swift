@@ -1,10 +1,17 @@
 import RelativityCore
 import SwiftUI
 
+enum SidebarScope: Sendable {
+    case all
+    case workspacesOnly
+    case chatsOnly
+}
+
 struct SidebarView: View {
     let manager: MultiHostManager
     @Binding var selection: ScopedSessionID?
     var fixedHostId: String? = nil
+    var scope: SidebarScope = .all
     var onNewChat: () -> Void
     var onNewWorkspaceSession: (WorkspaceRecord) -> Void
     var onAddWorkspace: () -> Void
@@ -44,107 +51,139 @@ struct SidebarView: View {
                 hostFilterSection
             }
 
-            if !grouping.attentionSessions.isEmpty {
+            let attentionList: [ScopedSession] = {
+                switch scope {
+                case .all:
+                    return grouping.attentionSessions
+                case .workspacesOnly:
+                    return grouping.attentionSessions.filter { $0.summary.sessionKind == .workspace }
+                case .chatsOnly:
+                    return grouping.attentionSessions.filter { $0.summary.sessionKind == .chat }
+                }
+            }()
+
+            if !attentionList.isEmpty {
                 Section("Attention") {
-                    ForEach(grouping.attentionSessions) { item in
+                    ForEach(attentionList) { item in
                         SessionRowView(manager: manager, item: item, showHostBadge: fixedHostId == nil)
                             .tag(item.id)
                     }
                 }
             }
 
-            Section {
-                ForEach(grouping.chatSessions) { item in
-                    SessionRowView(manager: manager, item: item, showHostBadge: fixedHostId == nil)
-                        .tag(item.id)
-                }
-                if grouping.chatSessions.isEmpty {
-                    Text("No active chats")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            } header: {
-                HStack {
-                    Text("Chats")
-                    Spacer()
-                    Button {
-                        onNewChat()
-                    } label: {
-                        Image(systemName: "plus")
-                            .font(.caption.weight(.semibold))
+            if scope == .all || scope == .chatsOnly {
+                Section {
+                    ForEach(grouping.chatSessions) { item in
+                        SessionRowView(manager: manager, item: item, showHostBadge: fixedHostId == nil)
+                            .tag(item.id)
                     }
-                    .buttonStyle(.plain)
-                    .help("New Global Chat")
-                }
-            }
-
-            Section {
-                ForEach(grouping.groupedWorkspaces) { group in
-                    WorkspaceSectionRow(
-                        manager: manager,
-                        group: group,
-                        showHostBadge: fixedHostId == nil,
-                        onNewSession: { onNewWorkspaceSession(group.workspace) },
-                        onOpenHostWindow: onOpenHostWindow
-                    )
-                }
-                if grouping.groupedWorkspaces.isEmpty {
-                    Button {
-                        onAddWorkspace()
-                    } label: {
-                        Label("Add Workspace", systemImage: "folder.badge.plus")
-                            .font(.subheadline)
-                    }
-                }
-            } header: {
-                HStack {
-                    Text("Workspaces")
-                    Spacer()
-                    Button {
-                        onAddWorkspace()
-                    } label: {
-                        Image(systemName: "folder.badge.plus")
-                            .font(.caption.weight(.semibold))
-                    }
-                    .buttonStyle(.plain)
-                    .help("Add Workspace")
-                }
-            }
-
-            if !grouping.discoveredProjects.isEmpty {
-                Section("Discovered Projects") {
-                    ForEach(grouping.discoveredProjects) { project in
-                        DisclosureGroup {
-                            ForEach(project.sessions) { item in
-                                SessionRowView(manager: manager, item: item, showHostBadge: fixedHostId == nil)
-                                    .tag(item.id)
+                    if grouping.chatSessions.isEmpty {
+                        if scope == .chatsOnly {
+                            Button {
+                                onNewChat()
+                            } label: {
+                                Label("New Chat", systemImage: "square.and.pencil")
+                                    .font(.subheadline)
                             }
+                        } else {
+                            Text("No active chats")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                } header: {
+                    HStack {
+                        Text("Chats")
+                        Spacer()
+                        Button {
+                            onNewChat()
                         } label: {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(project.displayName)
-                                        .font(.subheadline.weight(.medium))
-                                    Text(project.path)
-                                        .font(.caption2.monospaced())
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
+                            Image(systemName: "plus")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .buttonStyle(.plain)
+                        .help("New Global Chat")
+                    }
+                }
+            }
+
+            if scope == .all || scope == .workspacesOnly {
+                Section {
+                    ForEach(grouping.groupedWorkspaces) { group in
+                        WorkspaceSectionRow(
+                            manager: manager,
+                            group: group,
+                            showHostBadge: fixedHostId == nil,
+                            onNewSession: { onNewWorkspaceSession(group.workspace) },
+                            onOpenHostWindow: onOpenHostWindow
+                        )
+                    }
+                    if grouping.groupedWorkspaces.isEmpty {
+                        Button {
+                            onAddWorkspace()
+                        } label: {
+                            Label("Add Workspace", systemImage: "folder.badge.plus")
+                                .font(.subheadline)
+                        }
+                    }
+                } header: {
+                    HStack {
+                        Text("Workspaces")
+                        Spacer()
+                        Button {
+                            onAddWorkspace()
+                        } label: {
+                            Image(systemName: "folder.badge.plus")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .buttonStyle(.plain)
+                        .help("Add Workspace")
+                    }
+                }
+
+                if !grouping.discoveredProjects.isEmpty {
+                    Section("Discovered Projects") {
+                        ForEach(grouping.discoveredProjects) { project in
+                            DisclosureGroup {
+                                ForEach(project.sessions) { item in
+                                    SessionRowView(manager: manager, item: item, showHostBadge: fixedHostId == nil)
+                                        .tag(item.id)
                                 }
-                                Spacer()
-                                Button("Pin") {
-                                    _ = try? manager.pinDiscoveredProject(project)
+                            } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(project.displayName)
+                                            .font(.subheadline.weight(.medium))
+                                        Text(project.path)
+                                            .font(.caption2.monospaced())
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer()
+                                    Button("Pin") {
+                                        _ = try? manager.pinDiscoveredProject(project)
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.mini)
                                 }
-                                .buttonStyle(.bordered)
-                                .controlSize(.mini)
                             }
                         }
                     }
                 }
             }
         }
-        .searchable(text: $searchText, prompt: "Filter conversations")
+        .searchable(text: $searchText, prompt: searchPrompt)
         #if os(macOS)
         .listStyle(.sidebar)
         #endif
+    }
+
+    private var searchPrompt: String {
+        switch scope {
+        case .all: return "Filter conversations"
+        case .workspacesOnly: return "Filter workspaces"
+        case .chatsOnly: return "Filter chats"
+        }
     }
 
     private var hostFilterSection: some View {

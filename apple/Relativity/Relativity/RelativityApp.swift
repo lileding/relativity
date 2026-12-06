@@ -291,12 +291,14 @@ struct AdaptiveMobileRootView: View {
     let manager: MultiHostManager
 
     @State private var selectedTab: MobileTab = .workspace
-    @State private var selectedSession: ScopedSessionID?
+    @State private var selectedWorkspaceSession: ScopedSessionID?
+    @State private var selectedChatSession: ScopedSessionID?
     @State private var showDiffSheet = false
     @State private var activeModal: ActiveModal?
 
     enum MobileTab {
         case workspace
+        case chat
         case hosts
     }
 
@@ -309,12 +311,41 @@ struct AdaptiveMobileRootView: View {
                     NavigationStack {
                         SidebarView(
                             manager: manager,
-                            selection: $selectedSession,
+                            selection: $selectedWorkspaceSession,
+                            scope: .workspacesOnly,
                             onNewChat: { activeModal = .newChat },
                             onNewWorkspaceSession: { ws in activeModal = .newWorkspaceSession(ws) },
                             onAddWorkspace: { activeModal = .addWorkspace }
                         )
                         .navigationTitle("Workspace")
+                        .toolbar {
+                            ToolbarItem(placement: .primaryAction) {
+                                Button {
+                                    activeModal = .addWorkspace
+                                } label: {
+                                    Image(systemName: "folder.badge.plus")
+                                }
+                            }
+                        }
+                        .navigationDestination(item: $selectedWorkspaceSession) { sid in
+                            conversationDestination(for: sid)
+                        }
+                    }
+                    .tabItem {
+                        Label("Workspace", systemImage: "square.stack.3d.up.fill")
+                    }
+                    .tag(MobileTab.workspace)
+
+                    NavigationStack {
+                        SidebarView(
+                            manager: manager,
+                            selection: $selectedChatSession,
+                            scope: .chatsOnly,
+                            onNewChat: { activeModal = .newChat },
+                            onNewWorkspaceSession: { ws in activeModal = .newWorkspaceSession(ws) },
+                            onAddWorkspace: { activeModal = .addWorkspace }
+                        )
+                        .navigationTitle("Chat")
                         .toolbar {
                             ToolbarItem(placement: .primaryAction) {
                                 Button {
@@ -324,35 +355,14 @@ struct AdaptiveMobileRootView: View {
                                 }
                             }
                         }
-                        .navigationDestination(item: $selectedSession) { sid in
-                            ConversationCanvasView(
-                                manager: manager,
-                                scopedId: sid,
-                                onToggleDiff: { showDiffSheet = true }
-                            )
-                            .toolbar(.hidden, for: .tabBar)
-                            .sheet(isPresented: $showDiffSheet) {
-                                if let summary = manager.sessionSummary(for: sid) {
-                                    NavigationStack {
-                                        DiffInspectorView(
-                                            manager: manager,
-                                            scopedSessionId: sid,
-                                            cwd: summary.cwd
-                                        )
-                                        .toolbar {
-                                            ToolbarItem(placement: .cancellationAction) {
-                                                Button("Done") { showDiffSheet = false }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+                        .navigationDestination(item: $selectedChatSession) { sid in
+                            conversationDestination(for: sid)
                         }
                     }
                     .tabItem {
-                        Label("Workspace", systemImage: "square.stack.3d.up.fill")
+                        Label("Chat", systemImage: "bubble.left.and.bubble.right.fill")
                     }
-                    .tag(MobileTab.workspace)
+                    .tag(MobileTab.chat)
 
                     NavigationStack {
                         HostsListView(manager: manager)
@@ -375,11 +385,13 @@ struct AdaptiveMobileRootView: View {
                     switch modal {
                     case .newChat:
                         NewSessionSheet(manager: manager, initialKind: .chat) { created in
-                            selectedSession = created
+                            selectedTab = .chat
+                            selectedChatSession = created
                         }
                     case .newWorkspaceSession(let ws):
                         NewSessionSheet(manager: manager, preselectedWorkspace: ws) { created in
-                            selectedSession = created
+                            selectedTab = .workspace
+                            selectedWorkspaceSession = created
                         }
                     case .addWorkspace:
                         AddWorkspaceSheet(manager: manager)
@@ -387,6 +399,32 @@ struct AdaptiveMobileRootView: View {
                         ApprovalDetailSheet(manager: manager, approval: approval)
                     case .hostsManager, .quickSwitcher:
                         EmptyView()
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func conversationDestination(for sid: ScopedSessionID) -> some View {
+        ConversationCanvasView(
+            manager: manager,
+            scopedId: sid,
+            onToggleDiff: { showDiffSheet = true }
+        )
+        .toolbar(.hidden, for: .tabBar)
+        .sheet(isPresented: $showDiffSheet) {
+            if let summary = manager.sessionSummary(for: sid) {
+                NavigationStack {
+                    DiffInspectorView(
+                        manager: manager,
+                        scopedSessionId: sid,
+                        cwd: summary.cwd
+                    )
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Done") { showDiffSheet = false }
+                        }
                     }
                 }
             }
