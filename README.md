@@ -1,63 +1,108 @@
 # Relativity
 
-**Relativity** 是一套面向 AI Coding Agent 的端到端 **ACP（Agent Client Protocol）** 跨设备控制系统：在每台开发机/SSH 服务器上运行对等的 Rust 守护进程 **`relativityd`**，通过 **Tailscale** 与原生 **macOS / iPadOS / iOS** 客户端直连，实现稳定、零单点故障的多机多会话协同、权限审批与 Worktree 隔离开发。
+**Peer-to-peer ACP control plane and native Apple clients for AI coding agents.**
 
-> 完整架构与协议设计见 [docs/DESIGN.md](docs/DESIGN.md)。
+Relativity replaces fragile browser PWAs and desktop-coupled hooks with a clean three-tier architecture: a lightweight Rust daemon (**`relativityd`**) running on each workstation or SSH server, **Tailscale** for zero-config encrypted connectivity, and a shared native SwiftUI client (**macOS / iPadOS / iOS**) speaking end-to-end **Agent Client Protocol (ACP v1)**.
+
+> For the full protocol specification, SQLite schema, and Phase 0–4 roadmap, see [docs/DESIGN.md](docs/DESIGN.md).
 
 ---
 
-## 核心架构
+## Architecture
 
-```text
-[Apple Multiplatform App: macOS / iPadOS / iOS (Relativity)]
-  · SwiftUI + RelativityCore
-  · iCloud Keychain 同步主机凭据，iCloud KVS 同步 Workspace 拓扑
-        ▲                                      ▲
-        │ ACP over WSS + relativitySeq         │ ACP over WSS + relativitySeq
-        │ + x-relativity/*                     │ + x-relativity/*
-        ▼                                      ▼
-[relativityd (Mac 本机)]               [relativityd (Linux SSH 主机)]
-  · Rust / Tokio / Axum / SQLite WAL     · 同一份无差别二进制 (systemd 常驻)
-        ▲                                      ▲
-        │ ACP v1 (stdio JSON-RPC)              │ ACP v1 (stdio JSON-RPC)
-        ▼                                      ▼
-[agy acp --process-per-session]        [agy acp --process-per-session]
+```mermaid
+flowchart TB
+    classDef apple fill:#1e293b,stroke:#38bdf8,stroke-width:1.5px,color:#f8fafc
+    classDef icloud fill:#0f172a,stroke:#818cf8,stroke-width:1.2px,stroke-dasharray:4 3,color:#e2e8f0
+    classDef mesh fill:#172554,stroke:#60a5fa,stroke-width:1.5px,color:#eff6ff
+    classDef daemon fill:#14532d,stroke:#4ade80,stroke-width:1.5px,color:#f0fdf4
+    classDef agent fill:#3b0764,stroke:#c084fc,stroke-width:1.5px,color:#faf5ff
+
+    subgraph Clients["Apple Multiplatform Clients (SwiftUI + RelativityCore)"]
+        direction LR
+        MAC["macOS App\nPer-Host Windows + MenuBar"]:::apple
+        IPAD["iPadOS App\nNavigationSplitView"]:::apple
+        IOS["iOS App\nAttention + Chats + Workspaces"]:::apple
+    end
+
+    subgraph Sync["Apple Ecosystem Sync"]
+        direction LR
+        KC["iCloud Keychain\nHost Profiles & Bearer Tokens"]:::icloud
+        KVS["iCloud KVS\nWorkspace Topology & Default Chat Host"]:::icloud
+    end
+
+    MAC -.-> KC
+    IPAD -.-> KC
+    IOS -.-> KC
+    MAC -.-> KVS
+    IPAD -.-> KVS
+    IOS -.-> KVS
+
+    MESH{{"Tailscale Mesh\nACP v1 over WSS · relativitySeq · x-relativity/*"}}:::mesh
+
+    Clients <--> MESH
+
+    subgraph HostA["Host A — macOS Workstation"]
+        direction TB
+        DA["relativityd (Rust)\nSQLite WAL · WS Mux · CAS Arbiter\nWorktree Manager · /admin Console"]:::daemon
+        AGYA["agy acp --process-per-session\n(ACP v1 over stdio)"]:::agent
+        DA <-->|"JSON-RPC 2.0 (stdio)"| AGYA
+    end
+
+    subgraph HostB["Host B — Linux SSH / GPU Server"]
+        direction TB
+        DB["relativityd (Rust)\nSame Single Binary (systemd --user)"]:::daemon
+        AGYB["agy acp --process-per-session\n(extensible to codex / claude ACP)"]:::agent
+        DB <-->|"JSON-RPC 2.0 (stdio)"| AGYB
+    end
+
+    MESH <--> DA
+    MESH <--> DB
 ```
 
-- **对等无中心**：每台主机跑同一份 `relativityd`，MacBook 合盖不影响 iPhone/iPad 直连远端 Linux 主机。
-- **Workspace + 纯对话（Chats）**：每个 Workspace 锚定唯一 Host（支持有序多目录，`local` 全目录访问 / `worktree` 单 Git 仓库隔离）；脱离项目目录的自由对话全局汇聚为 `Chats`。
-- **会话级 Harness + 轮次级动态配置**：MVP 内置 `agy`（预留 `codex` / `claude` 自动探测），会话中途直接通过 ACP 动态切换模型、思考深度与权限模式。
-- **多端并发审批原子仲裁**：`Mac` / `iPad` / `iPhone` 同时在线时同步弹出工具审批，先响应者生效并即时关闭其余设备弹窗。
+---
+
+## Key Features
+
+- **Peer-to-Peer, Zero Single Point of Failure**: Every machine runs the same `relativityd` binary. Closing your MacBook lid never interrupts your iPhone or iPad from driving sessions on remote Linux SSH hosts.
+- **Workspaces + Global Chats**:
+  - Each **Workspace** belongs to a single host and supports ordered multi-directory layouts.
+  - Create conversations in **`local` mode** (access all workspace directories via ACP `cwd` + `additionalDirectories`) or **`worktree` mode** (isolated `git worktree` bound to a single Git repository, with dirty-check protection on cleanup).
+  - Workspace-free **Chats** run in each host's scratch directory and aggregate into a unified global view.
+- **Session-Level Harness + Turn-Level Dynamic Config**: Choose the harness when starting a conversation (`agy` built in; extensible to `codex-acp` / `claude-agent-acp`) and dynamically switch `model`, `thought_level`, and `mode` mid-conversation driven by ACP `configOptions`.
+- **Two-Tier Subscriptions & Lossless Replay**: Lightweight connection-wide summaries and permission alerts stay active across all hosts, while full token streams subscribe on demand with per-session `relativitySeq` cursor replay backed by SQLite WAL.
+- **First-Responder-Wins Permission Arbitration**: Tool approvals broadcast simultaneously to macOS, iPadOS, and iOS; the first client response atomically resolves the request via SQLite CAS and dismisses prompts everywhere else.
+- **Layered MCP / Skills Governance**: Hosts use native `~/.gemini/` and `~/.agents/skills/` configurations directly. Native clients offer quick toggles via `x-relativity/admin.*`, while `relativityd` embeds a single-file web console at `GET /admin` for deeper administration.
 
 ---
 
-## 快速开始（`relativityd`）
+## Quickstart (`relativityd`)
 
-### 1. 编译与运行
+### 1. Build and Run
 
 ```bash
 cd daemon
 cargo run --release
 ```
 
-启动后终端将打印：
-- 自动探测到的 Tailscale MagicDNS / IPv4 地址（推荐配合 `tailscale serve --bg http://127.0.0.1:9420` 开启 `wss://`）
-- 持久化 `host_id` 与 Bearer Token（保存在 `~/.config/relativity/`，权限 `0600`）
-- `relativity://pair?v=2&...` 配对链接与终端二维码
+On startup, `relativityd` prints:
+- Detected Tailscale MagicDNS / IPv4 address (recommended: `tailscale serve --bg http://127.0.0.1:9420` for automatic `wss://` TLS)
+- Persistent `host_id` and `0600` Bearer token under `~/.config/relativity/`
+- `relativity://pair?v=2&...` URI and terminal QR code
 
-### 2. 注册后台常驻服务
+### 2. Install as a Background User Service
 
 ```bash
-# macOS (LaunchAgent) 或 Linux (systemd --user)
+# macOS (LaunchAgent) or Linux (systemd --user)
 cargo run --release -- service install
 
-# 如需卸载
+# Uninstall
 cargo run --release -- service uninstall
 ```
 
-Linux SSH 服务器建议额外执行一次 `loginctl enable-linger $USER`，确保退出 SSH 后服务保持常驻。
+On Linux SSH servers, run `loginctl enable-linger $USER` so `relativityd` stays alive after disconnecting SSH.
 
-### 3. 运行测试
+### 3. Run Tests
 
 ```bash
 cd daemon
@@ -66,8 +111,20 @@ cargo test
 
 ---
 
-## 仓库结构
+## Repository Layout
 
-- `daemon/` — Rust 对等 ACP 守护进程 `relativityd`（Phase 1 已完成）
-- `docs/DESIGN.md` — 详细架构、协议规范与分阶段路线图
-- `ios/` — v1 遗留 iOS 工程（将在 Phase 2/3 演进为 `apple/` 三端统一工程）
+- `daemon/` — Peer-to-peer Rust ACP daemon (`relativityd`)
+- `docs/DESIGN.md` — Full architecture, protocol specification, and implementation roadmap
+- `ios/` — Legacy v1 iOS app (to be migrated to `apple/RelativityCore` and `apple/Relativity` in Phases 2–3)
+
+## Roadmap
+
+- [x] **Phase 0**: `agy acp` (`v1.5.25`) live protocol verification baseline
+- [x] **Phase 1**: Rust `relativityd` daemon (ACP supervisor, SQLite WAL, WS mux, CAS arbiter, Git worktrees, admin inventory/console, E2E & live `agy` tests)
+- [ ] **Phase 2**: `apple/RelativityCore` Swift Package (multi-host `HostConnection`, `MultiHostManager`, iCloud Keychain & KVS sync)
+- [ ] **Phase 3**: `apple/Relativity` Multiplatform SwiftUI App (macOS, iPadOS, iOS)
+- [ ] **Phase 4**: Production hardening (static Linux builds, full `/admin` editor, Diff inspector, `codex` / `claude` harnesses)
+
+## License
+
+[MIT](LICENSE)
