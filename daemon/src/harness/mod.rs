@@ -1,3 +1,3 @@
 pub mod registry;
 
-pub use registry::{HarnessRegistry, HarnessSpec};
+pub use registry::{HarnessConfig, HarnessProbeResult, HarnessRegistry, HarnessSpec};

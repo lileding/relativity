@@ -433,6 +433,14 @@ impl Hub {
             "x-relativity/worktree.cleanup" => self.rpc_worktree_cleanup(params),
             "x-relativity/admin.inventory" => Ok(json!(agy_cli::get_inventory(&self.registry.agy_command()))),
             "x-relativity/admin.toggle" => self.rpc_admin_toggle(params),
+            "x-relativity/admin.harnesses.list" => Ok(self.admin_harnesses_payload()),
+            "x-relativity/admin.harnesses.upsert" => self.rpc_admin_harnesses_upsert(params).await,
+            "x-relativity/admin.harnesses.delete" => self.rpc_admin_harnesses_delete(params).await,
+            "x-relativity/admin.harnesses.probe" => self.rpc_admin_harnesses_probe(params),
+            "x-relativity/admin.harnesses.reload" => {
+                let harnesses = self.registry.reload();
+                Ok(json!({ "harnesses": harnesses }))
+            }
 
             // Standard ACP v1 methods routed through Daemon
             "initialize" => Ok(json!({
@@ -688,6 +696,64 @@ impl Hub {
             Err(worktree::WorktreeError::NotFound(msg)) => Err(RpcError::new(-32002, msg)),
             Err(e) => Err(RpcError::new(-32603, e.to_string())),
         }
+    }
+
+    pub fn admin_harnesses_payload(&self) -> Value {
+        json!({
+            "harnesses": self.registry.list(),
+            "presets": HarnessRegistry::presets(),
+            "configPath": self.registry.config_path(),
+        })
+    }
+
+    async fn rpc_admin_harnesses_upsert(&self, params: Value) -> Result<Value, RpcError> {
+        let cfg: crate::harness::HarnessConfig = serde_json::from_value(params)
+            .map_err(|e| RpcError::new(-32602, format!("invalid harness config: {e}")))?;
+        let spec = self
+            .registry
+            .upsert_harness(cfg)
+            .map_err(|e| RpcError::new(-32602, e))?;
+        self.supervisor.drop_harness(&spec.id).await;
+        Ok(json!({
+            "harness": spec,
+            "harnesses": self.registry.list(),
+        }))
+    }
+
+    async fn rpc_admin_harnesses_delete(&self, params: Value) -> Result<Value, RpcError> {
+        let id = require_str(&params, "id")?.to_string();
+        let deleted = self
+            .registry
+            .delete_harness(&id)
+            .map_err(|e| RpcError::new(-32602, e))?;
+        self.supervisor.drop_harness(&id).await;
+        Ok(json!({
+            "deleted": deleted,
+            "harnesses": self.registry.list(),
+        }))
+    }
+
+    fn rpc_admin_harnesses_probe(&self, params: Value) -> Result<Value, RpcError> {
+        if let Some(id) = params.get("id").and_then(|v| v.as_str()) {
+            let spec = self
+                .registry
+                .get(id)
+                .ok_or_else(|| RpcError::new(-32602, format!("unknown harness id: {id}")))?;
+            let probe = self
+                .registry
+                .probe_adhoc(&spec.command, &spec.version_args, &spec.env);
+            return Ok(json!(probe));
+        }
+        let command = require_str(&params, "command")?;
+        let version_args: Vec<String> = params
+            .get("versionArgs")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        let env: std::collections::HashMap<String, String> = params
+            .get("env")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        Ok(json!(self.registry.probe_adhoc(command, &version_args, &env)))
     }
 
     fn rpc_admin_toggle(&self, params: Value) -> Result<Value, RpcError> {

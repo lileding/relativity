@@ -3,133 +3,1524 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Relativity Host Admin</title>
+  <title>Relativity Host Admin Console</title>
   <style>
-    :root { color-scheme: dark light; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif; }
-    body { max-width: 920px; margin: 24px auto; padding: 0 16px; line-height: 1.5; }
-    header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #8884; padding-bottom: 12px; margin-bottom: 20px; }
-    .card { border: 1px solid #8884; border-radius: 10px; padding: 14px 16px; margin-bottom: 16px; }
-    .row { display: flex; justify-content: space-between; align-items: center; padding: 8px 0; border-bottom: 1px solid #8882; gap: 12px; }
-    .row:last-child { border-bottom: none; }
-    button { padding: 6px 12px; border-radius: 6px; border: 1px solid #8886; cursor: pointer; background: transparent; }
-    input { padding: 6px 10px; border-radius: 6px; border: 1px solid #8886; min-width: 260px; }
-    code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.9em; }
-    .muted { opacity: 0.7; font-size: 0.9em; }
+    :root {
+      color-scheme: light dark;
+      --bg: #f5f5f7;
+      --surface: rgba(255, 255, 255, 0.86);
+      --surface-solid: #ffffff;
+      --surface-subtle: rgba(15, 23, 42, 0.045);
+      --text: #111827;
+      --muted: #6b7280;
+      --border: rgba(15, 23, 42, 0.12);
+      --accent: #c7690a;
+      --accent-ink: #ffffff;
+      --accent-soft: rgba(199, 105, 10, 0.12);
+      --ok: #15803d;
+      --ok-soft: rgba(21, 128, 61, 0.12);
+      --err: #b91c1c;
+      --err-soft: rgba(185, 28, 28, 0.11);
+      --shadow: 0 12px 30px rgba(15, 23, 42, 0.08);
+      --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0f1014;
+        --surface: rgba(28, 30, 38, 0.84);
+        --surface-solid: #1b1d24;
+        --surface-subtle: rgba(255, 255, 255, 0.055);
+        --text: #f3f4f6;
+        --muted: #9ca3af;
+        --border: rgba(255, 255, 255, 0.12);
+        --accent: #f5ad47;
+        --accent-ink: #17120a;
+        --accent-soft: rgba(245, 173, 71, 0.16);
+        --ok: #4ade80;
+        --ok-soft: rgba(74, 222, 128, 0.14);
+        --err: #f87171;
+        --err-soft: rgba(248, 113, 113, 0.15);
+        --shadow: 0 14px 34px rgba(0, 0, 0, 0.42);
+      }
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      background:
+        radial-gradient(900px 420px at 50% -120px, var(--accent-soft), transparent 70%),
+        var(--bg);
+      color: var(--text);
+      font-family: var(--font-sans);
+      font-size: 15px;
+      line-height: 1.5;
+      min-height: 100vh;
+    }
+
+    .shell {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 20px 24px 48px;
+    }
+
+    @media (max-width: 700px) {
+      .shell { padding: 14px 16px 36px; }
+    }
+
+    .top-header {
+      position: sticky;
+      top: 12px;
+      z-index: 20;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 16px;
+      padding: 16px 20px;
+      margin-bottom: 24px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      box-shadow: var(--shadow);
+    }
+
+    @supports (backdrop-filter: blur(16px)) {
+      .top-header, dialog {
+        backdrop-filter: blur(16px);
+        -webkit-backdrop-filter: blur(16px);
+      }
+    }
+
+    .identity h1 {
+      margin: 0;
+      font-size: 24px;
+      font-weight: 650;
+      letter-spacing: -0.02em;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .meta-row {
+      margin-top: 6px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px 12px;
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    .mono {
+      font-family: var(--font-mono);
+      font-size: 13px;
+    }
+
+    .config-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      max-width: 100%;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      cursor: pointer;
+    }
+
+    .config-badge:hover {
+      color: var(--text);
+      border-color: var(--accent);
+    }
+
+    .header-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .auth-form {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    input[type="text"],
+    input[type="password"],
+    textarea {
+      font: inherit;
+      color: var(--text);
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 8px 11px;
+      outline: none;
+      width: 100%;
+    }
+
+    input:focus, textarea:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-soft);
+    }
+
+    .token-field {
+      width: 220px !important;
+      font-family: var(--font-mono);
+      font-size: 13px !important;
+    }
+
+    button {
+      font: inherit;
+      font-size: 13px;
+      font-weight: 550;
+      color: var(--text);
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 7px 13px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      transition: background 120ms ease, border-color 120ms ease, opacity 120ms ease;
+    }
+
+    button:hover:not(:disabled) {
+      border-color: var(--accent);
+    }
+
+    button:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    button.primary {
+      background: var(--accent);
+      color: var(--accent-ink);
+      border-color: transparent;
+      font-weight: 600;
+    }
+
+    button.primary:hover:not(:disabled) {
+      filter: brightness(1.06);
+    }
+
+    button.danger {
+      color: var(--err);
+    }
+
+    button.danger:hover:not(:disabled) {
+      background: var(--err-soft);
+      border-color: var(--err);
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      border: 1px solid transparent;
+      white-space: nowrap;
+    }
+
+    .status-ready { background: var(--ok-soft); color: var(--ok); }
+    .status-unavailable { background: var(--err-soft); color: var(--err); }
+    .status-disabled { background: var(--surface-subtle); color: var(--muted); border-color: var(--border); }
+
+    .section-head {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 12px;
+      margin-bottom: 12px;
+    }
+
+    .section-head h2 {
+      margin: 0;
+      font-size: 20px;
+      font-weight: 650;
+      letter-spacing: -0.015em;
+    }
+
+    .summary-text {
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    .preset-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 16px;
+    }
+
+    .preset-btn {
+      border-radius: 999px;
+      padding: 6px 12px;
+      font-size: 13px;
+    }
+
+    .harness-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+      margin-bottom: 24px;
+    }
+
+    @media (max-width: 760px) {
+      .harness-grid { grid-template-columns: 1fr; }
+    }
+
+    .card {
+      background: var(--surface-solid);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      min-width: 0;
+    }
+
+    .card-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 10px;
+    }
+
+    .card-title-group {
+      min-width: 0;
+    }
+
+    .card-title {
+      font-size: 16px;
+      font-weight: 650;
+      margin: 0;
+      word-break: break-word;
+    }
+
+    .card-sub {
+      margin-top: 4px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .chip {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 7px;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--text);
+      max-width: 100%;
+      overflow-wrap: anywhere;
+    }
+
+    .cmd-block {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      font-family: var(--font-mono);
+      font-size: 13px;
+      overflow-wrap: anywhere;
+      user-select: all;
+    }
+
+    .resolved-line {
+      font-size: 12px;
+      color: var(--muted);
+      user-select: all;
+    }
+
+    .args-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+    }
+
+    .probe-error {
+      padding: 9px 11px;
+      border-radius: 10px;
+      background: var(--err-soft);
+      color: var(--err);
+      font-size: 12px;
+      font-family: var(--font-mono);
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+
+    .card-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: auto;
+      padding-top: 4px;
+    }
+
+    .card-feedback {
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    details.panel {
+      background: var(--surface-solid);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      margin-bottom: 12px;
+      overflow: hidden;
+    }
+
+    details.panel summary {
+      list-style: none;
+      cursor: pointer;
+      padding: 14px 18px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-weight: 600;
+      user-select: none;
+    }
+
+    details.panel summary::-webkit-details-marker { display: none; }
+
+    details.panel[open] summary {
+      border-bottom: 1px solid var(--border);
+    }
+
+    .panel-body {
+      padding: 8px 18px 14px;
+    }
+
+    .list-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 0;
+      border-bottom: 1px solid var(--border);
+      flex-wrap: wrap;
+    }
+
+    .list-row:last-child { border-bottom: none; }
+
+    .notice {
+      padding: 12px 14px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--surface-solid);
+      margin-bottom: 16px;
+      font-size: 13px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .notice.error {
+      border-color: var(--err);
+      background: var(--err-soft);
+      color: var(--err);
+    }
+
+    dialog {
+      width: min(600px, calc(100vw - 24px));
+      max-height: calc(100vh - 32px);
+      padding: 0;
+      border-radius: 18px;
+      border: 1px solid var(--border);
+      background: var(--surface-solid);
+      color: var(--text);
+      box-shadow: var(--shadow);
+      overflow: hidden;
+    }
+
+    dialog::backdrop {
+      background: rgba(0, 0, 0, 0.45);
+    }
+
+    @media (max-width: 620px) {
+      dialog {
+        width: calc(100vw - 16px);
+        max-height: calc(100vh - 16px);
+      }
+    }
+
+    .dialog-shell {
+      display: flex;
+      flex-direction: column;
+      max-height: calc(100vh - 32px);
+    }
+
+    .dialog-head {
+      padding: 16px 20px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .dialog-head h3 {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 650;
+    }
+
+    .dialog-body {
+      padding: 18px 20px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .field-grid {
+      display: grid;
+      grid-template-columns: 1fr 1.3fr;
+      gap: 12px;
+    }
+
+    @media (max-width: 540px) {
+      .field-grid { grid-template-columns: 1fr; }
+    }
+
+    .field label {
+      display: block;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--muted);
+      margin-bottom: 5px;
+    }
+
+    .field textarea {
+      font-family: var(--font-mono);
+      font-size: 13px;
+      min-height: 76px;
+      resize: vertical;
+    }
+
+    .field-hint {
+      margin-top: 4px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .checkbox-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 14px;
+      font-weight: 500;
+    }
+
+    .checkbox-row input {
+      width: 16px;
+      height: 16px;
+      accent-color: var(--accent);
+    }
+
+    .probe-box {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 12px;
+      border-radius: 12px;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+    }
+
+    .probe-status {
+      font-size: 12px;
+      color: var(--muted);
+      flex: 1;
+      min-width: 180px;
+      overflow-wrap: anywhere;
+    }
+
+    .dialog-foot {
+      padding: 14px 20px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .dialog-foot-actions {
+      display: flex;
+      gap: 8px;
+      margin-left: auto;
+    }
+
+    .dirty-list {
+      margin: 8px 0 0;
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: var(--surface-subtle);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      max-height: 180px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+    }
   </style>
 </head>
 <body>
-  <header>
-    <div>
-      <h2 style="margin:0;">Relativity Host Admin Console</h2>
-      <div class="muted" id="host-meta">Enter Bearer token or pass ?token=...</div>
+  <div class="shell">
+    <header class="top-header">
+      <div class="identity">
+        <h1>
+          <span id="host-name">Relativity Host</span>
+          <span class="status-pill status-disabled" id="conn-pill">Disconnected</span>
+        </h1>
+        <div class="meta-row">
+          <span id="host-version" class="mono"></span>
+          <span id="host-id" class="mono"></span>
+          <button type="button" class="config-badge" id="config-path-btn" hidden title="Click to copy config path"></button>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <form class="auth-form" id="auth-form">
+          <input id="token-input" class="token-field" type="password" placeholder="Bearer token" aria-label="Bearer token" />
+          <button type="submit" class="primary" id="connect-btn">Connect</button>
+        </form>
+        <button type="button" id="change-token-btn" hidden>Change token</button>
+        <button type="button" id="reprobe-all-btn" hidden>Re-probe All</button>
+      </div>
+    </header>
+
+    <div id="global-notice" class="notice" hidden>
+      <span id="global-notice-text"></span>
+      <button type="button" id="global-notice-btn" hidden></button>
     </div>
-    <div>
-      <input id="token-input" type="password" placeholder="Bearer token" />
-      <button onclick="saveAndLoad()">Connect</button>
+
+    <section aria-labelledby="harnesses-heading">
+      <div class="section-head">
+        <div>
+          <h2 id="harnesses-heading">ACP Harnesses</h2>
+          <div class="summary-text" id="harness-summary">Connect with your host bearer token to inspect and configure ACP harnesses.</div>
+        </div>
+      </div>
+
+      <div class="preset-bar" id="preset-bar" hidden></div>
+      <div class="harness-grid" id="harness-grid"></div>
+    </section>
+
+    <details class="panel" id="panel-mcp">
+      <summary>
+        <span>MCP Servers</span>
+        <span class="summary-text mono" id="mcp-count">0</span>
+      </summary>
+      <div class="panel-body" id="mcp-body"></div>
+    </details>
+
+    <details class="panel" id="panel-plugins">
+      <summary>
+        <span>Plugins</span>
+        <span class="summary-text mono" id="plugin-count">0</span>
+      </summary>
+      <div class="panel-body" id="plugin-body"></div>
+    </details>
+
+    <details class="panel" id="panel-skills">
+      <summary>
+        <span>Skills</span>
+        <span class="summary-text mono" id="skill-count">0</span>
+      </summary>
+      <div class="panel-body" id="skill-body"></div>
+    </details>
+
+    <details class="panel" id="panel-worktrees">
+      <summary>
+        <span>Managed Git Worktrees</span>
+        <span class="summary-text mono" id="worktree-count">0</span>
+      </summary>
+      <div class="panel-body" id="worktree-body"></div>
+    </details>
+  </div>
+
+  <template id="harness-card-tpl">
+    <article class="card">
+      <div class="card-top">
+        <div class="card-title-group">
+          <h3 class="card-title"></h3>
+          <div class="card-sub">
+            <span class="chip harness-id"></span>
+            <span class="chip harness-version" hidden></span>
+            <span class="harness-source"></span>
+          </div>
+        </div>
+        <span class="status-pill harness-status"></span>
+      </div>
+
+      <div class="cmd-block">
+        <div class="harness-cmd"></div>
+        <div class="resolved-line harness-resolved" hidden></div>
+      </div>
+
+      <div class="args-row harness-args" hidden></div>
+      <div class="probe-error harness-error" hidden></div>
+      <div class="card-feedback" hidden></div>
+
+      <div class="card-actions">
+        <button type="button" class="toggle-btn"></button>
+        <button type="button" class="edit-btn">Edit</button>
+        <button type="button" class="test-btn">Test</button>
+        <button type="button" class="danger delete-btn">Delete</button>
+      </div>
+    </article>
+  </template>
+
+  <dialog id="harness-dialog" aria-labelledby="dialog-title">
+    <form class="dialog-shell" id="harness-form" method="dialog">
+      <div class="dialog-head">
+        <h3 id="dialog-title">Configure Harness</h3>
+        <button type="button" id="dialog-close-btn">Close</button>
+      </div>
+
+      <div class="dialog-body">
+        <div class="field-grid">
+          <div class="field">
+            <label for="f-id">Harness ID</label>
+            <input id="f-id" type="text" placeholder="agy" required />
+            <div class="field-hint">Lowercase letters, digits, hyphens, or underscores.</div>
+          </div>
+          <div class="field">
+            <label for="f-name">Display Name</label>
+            <input id="f-name" type="text" placeholder="Antigravity CLI" />
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="f-command">Binary Command or Path</label>
+          <input id="f-command" type="text" class="mono" placeholder="~/local/bin/agy" required />
+          <div class="field-hint">Supports tilde (~), absolute paths, or binary names on PATH.</div>
+        </div>
+
+        <div class="field-grid">
+          <div class="field">
+            <label for="f-args">ACP Launch Arguments (one per line)</label>
+            <textarea id="f-args" placeholder="acp&#10;--process-per-session"></textarea>
+          </div>
+          <div class="field">
+            <label for="f-vargs">Version Probe Args (one per line)</label>
+            <textarea id="f-vargs" placeholder="--version"></textarea>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="f-env">Environment Variables (KEY=VALUE, one per line)</label>
+          <textarea id="f-env" placeholder="NODE_ENV=production&#10;HTTP_PROXY=http://127.0.0.1:7890"></textarea>
+          <div class="field-hint">Split on the first '='. Env values stay server-side in harnesses.toml.</div>
+        </div>
+
+        <label class="checkbox-row">
+          <input type="checkbox" id="f-enabled" checked />
+          <span>Enable this harness for sessions</span>
+        </label>
+
+        <div class="probe-box">
+          <button type="button" id="dialog-test-btn">Test Binary</button>
+          <div class="probe-status" id="dialog-probe-status" aria-live="polite">
+            Click Test Binary to verify the path and version probe before saving.
+          </div>
+        </div>
+
+        <div class="probe-error" id="dialog-error" hidden></div>
+      </div>
+
+      <div class="dialog-foot">
+        <div class="dialog-foot-actions">
+          <button type="button" id="dialog-cancel-btn">Cancel</button>
+          <button type="submit" class="primary" id="dialog-save-btn">Save &amp; Reload</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="force-wt-dialog" aria-labelledby="force-wt-title">
+    <div class="dialog-shell">
+      <div class="dialog-head">
+        <h3 id="force-wt-title">Uncommitted Changes Detected</h3>
+      </div>
+      <div class="dialog-body">
+        <div>Removing this worktree will discard uncommitted modifications in:</div>
+        <pre class="dirty-list" id="dirty-files-pre"></pre>
+      </div>
+      <div class="dialog-foot">
+        <div class="dialog-foot-actions">
+          <button type="button" id="force-wt-cancel">Keep Worktree</button>
+          <button type="button" class="danger" id="force-wt-confirm">Force Remove Anyway</button>
+        </div>
+      </div>
     </div>
-  </header>
+  </dialog>
 
-  <section class="card">
-    <h3 style="margin-top:0;">MCP Servers</h3>
-    <div id="mcp-list" class="muted">Not loaded</div>
-  </section>
+  <script type="module">
+    const STORAGE_KEY = "relativity_token";
 
-  <section class="card">
-    <h3 style="margin-top:0;">Plugins</h3>
-    <div id="plugin-list" class="muted">Not loaded</div>
-  </section>
+    const state = {
+      token: "",
+      connected: false,
+      info: null,
+      harnesses: [],
+      presets: [],
+      configPath: null,
+      editingExisting: false,
+      probeSeq: 0,
+      probeStale: false,
+      lastOpener: null,
+    };
 
-  <section class="card">
-    <h3 style="margin-top:0;">Skills</h3>
-    <div id="skill-list" class="muted">Not loaded</div>
-  </section>
+    const $ = (id) => document.getElementById(id);
 
-  <section class="card">
-    <h3 style="margin-top:0;">Managed Git Worktrees</h3>
-    <div id="wt-list" class="muted">Not loaded</div>
-  </section>
-
-  <script>
-    const params = new URLSearchParams(location.search);
-    if (params.get("token")) {
-      sessionStorage.setItem("relativity_token", params.get("token"));
-      history.replaceState({}, "", "/admin");
+    function initAuth() {
+      const url = new URL(location.href);
+      const urlToken = url.searchParams.get("token");
+      if (urlToken) {
+        sessionStorage.setItem(STORAGE_KEY, urlToken.trim());
+        url.searchParams.delete("token");
+        history.replaceState({}, "", url.pathname + url.search + url.hash);
+      }
+      state.token = sessionStorage.getItem(STORAGE_KEY) || "";
+      $("token-input").value = state.token;
     }
-    const tokenInput = document.getElementById("token-input");
-    tokenInput.value = sessionStorage.getItem("relativity_token") || "";
 
-    function saveAndLoad() {
-      sessionStorage.setItem("relativity_token", tokenInput.value.trim());
-      loadAll();
+    function setAuthUI(connected, labelText) {
+      state.connected = connected;
+      const pill = $("conn-pill");
+      pill.className = "status-pill " + (connected ? "status-ready" : "status-disabled");
+      pill.textContent = labelText || (connected ? "Connected" : "Disconnected");
+
+      $("auth-form").hidden = connected;
+      $("change-token-btn").hidden = !connected;
+      $("reprobe-all-btn").hidden = !connected;
+      $("preset-bar").hidden = !connected;
+    }
+
+    function showNotice(text, isError = false, actionLabel = null, onAction = null) {
+      const box = $("global-notice");
+      const btn = $("global-notice-btn");
+      $("global-notice-text").textContent = text;
+      box.className = "notice" + (isError ? " error" : "");
+      box.hidden = false;
+      if (actionLabel && onAction) {
+        btn.textContent = actionLabel;
+        btn.hidden = false;
+        btn.onclick = onAction;
+      } else {
+        btn.hidden = true;
+        btn.onclick = null;
+      }
+    }
+
+    function clearNotice() {
+      $("global-notice").hidden = true;
     }
 
     async function api(path, opts = {}) {
-      const token = sessionStorage.getItem("relativity_token") || "";
-      const res = await fetch(path, {
-        ...opts,
-        headers: {
-          "Authorization": "Bearer " + token,
-          "Content-Type": "application/json",
-          ...(opts.headers || {})
+      let res;
+      try {
+        res = await fetch(path, {
+          ...opts,
+          headers: {
+            "Authorization": "Bearer " + state.token,
+            "Content-Type": "application/json",
+            ...(opts.headers || {}),
+          },
+        });
+      } catch (netErr) {
+        const err = new Error("Network error: " + netErr.message);
+        err.kind = "network";
+        throw err;
+      }
+      const raw = await res.text();
+      let data = null;
+      try { data = raw ? JSON.parse(raw) : null; } catch {}
+      if (!res.ok) {
+        const msg = (data && data.error) ? data.error : (raw || ("HTTP " + res.status));
+        const err = new Error(msg);
+        err.status = res.status;
+        err.data = data;
+        throw err;
+      }
+      return data;
+    }
+
+    async function connect(tokenValue) {
+      state.token = tokenValue.trim();
+      if (!state.token) {
+        setAuthUI(false, "Token required");
+        return;
+      }
+      sessionStorage.setItem(STORAGE_KEY, state.token);
+      clearNotice();
+      await loadConsole();
+    }
+
+    async function loadConsole() {
+      const [infoRes, harnessesRes, invRes, wtRes] = await Promise.allSettled([
+        api("/api/v2/info"),
+        api("/api/v2/admin/harnesses"),
+        api("/api/v2/admin/inventory"),
+        api("/api/v2/admin/worktrees"),
+      ]);
+
+      const authFailed = [infoRes, harnessesRes].some(
+        (r) => r.status === "rejected" && r.reason && r.reason.status === 401
+      );
+      if (authFailed) {
+        setAuthUI(false, "Unauthorized");
+        showNotice("Bearer token rejected (HTTP 401). Enter the token printed by relativityd.", true);
+        return;
+      }
+
+      if (infoRes.status === "fulfilled") {
+        state.info = infoRes.value;
+        setAuthUI(true, "Connected");
+        $("host-name").textContent = infoRes.value.hostName || "Relativity Host";
+        $("host-version").textContent = `v${infoRes.value.daemonVersion} · ${infoRes.value.os}/${infoRes.value.arch}`;
+        $("host-id").textContent = infoRes.value.hostId;
+      } else {
+        setAuthUI(false, "Connection error");
+        showNotice(infoRes.reason.message, true, "Retry", loadConsole);
+        return;
+      }
+
+      if (harnessesRes.status === "fulfilled") {
+        state.harnesses = harnessesRes.value.harnesses || [];
+        state.presets = harnessesRes.value.presets || [];
+        state.configPath = harnessesRes.value.configPath || null;
+        renderHeaderConfigPath();
+        renderPresets();
+        renderHarnesses();
+      } else {
+        renderErrorBody($("harness-grid"), harnessesRes.reason.message, loadConsole);
+      }
+
+      if (invRes.status === "fulfilled") {
+        renderInventory(invRes.value);
+      } else {
+        renderErrorBody($("mcp-body"), invRes.reason.message, loadConsole);
+        renderErrorBody($("plugin-body"), invRes.reason.message, loadConsole);
+        renderErrorBody($("skill-body"), invRes.reason.message, loadConsole);
+      }
+
+      if (wtRes.status === "fulfilled") {
+        renderWorktrees(wtRes.value.worktrees || []);
+      } else {
+        renderErrorBody($("worktree-body"), wtRes.reason.message, loadConsole);
+      }
+    }
+
+    function renderHeaderConfigPath() {
+      const btn = $("config-path-btn");
+      if (!state.configPath) {
+        btn.hidden = true;
+        return;
+      }
+      btn.hidden = false;
+      btn.textContent = state.configPath;
+      btn.onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(state.configPath);
+          const orig = btn.textContent;
+          btn.textContent = "Copied path";
+          setTimeout(() => { btn.textContent = orig; }, 1200);
+        } catch {}
+      };
+    }
+
+    function renderErrorBody(container, message, retryFn) {
+      container.replaceChildren();
+      const row = document.createElement("div");
+      row.className = "list-row";
+      const msg = document.createElement("span");
+      msg.className = "summary-text";
+      msg.textContent = "Failed to load: " + message;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.textContent = "Retry";
+      btn.onclick = retryFn;
+      row.append(msg, btn);
+      container.appendChild(row);
+    }
+
+    function renderPresets() {
+      const bar = $("preset-bar");
+      bar.replaceChildren();
+      for (const preset of state.presets) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "preset-btn";
+        const existing = state.harnesses.find((h) => h.id === preset.id);
+        btn.textContent = existing ? `+ Edit ${preset.name}` : `+ ${preset.name}`;
+        btn.addEventListener("click", (ev) => {
+          if (existing) {
+            openHarnessDialog(existing, true, ev.currentTarget);
+          } else {
+            openHarnessDialog(preset, false, ev.currentTarget);
+          }
+        });
+        bar.appendChild(btn);
+      }
+
+      const customBtn = document.createElement("button");
+      customBtn.type = "button";
+      customBtn.className = "preset-btn primary";
+      customBtn.textContent = "+ Custom ACP";
+      customBtn.addEventListener("click", (ev) => {
+        openHarnessDialog({
+          id: "",
+          name: "",
+          command: "",
+          args: [],
+          versionArgs: ["--version"],
+          env: {},
+          enabled: true,
+        }, false, ev.currentTarget);
+      });
+      bar.appendChild(customBtn);
+    }
+
+    function computeStatus(h) {
+      if (h.enabled === false) return { label: "Disabled", cls: "status-disabled" };
+      if (h.available) return { label: "Ready", cls: "status-ready" };
+      return { label: "Unavailable", cls: "status-unavailable" };
+    }
+
+    function renderHarnesses() {
+      const grid = $("harness-grid");
+      grid.replaceChildren();
+
+      const readyCount = state.harnesses.filter((h) => h.enabled !== false && h.available).length;
+      const unavailCount = state.harnesses.filter((h) => h.enabled !== false && !h.available).length;
+      const disabledCount = state.harnesses.filter((h) => h.enabled === false).length;
+      const parts = [`${readyCount} ready`];
+      if (unavailCount) parts.push(`${unavailCount} unavailable`);
+      if (disabledCount) parts.push(`${disabledCount} disabled`);
+      $("harness-summary").textContent = state.harnesses.length
+        ? parts.join(" · ")
+        : "No harnesses registered yet. Add one above.";
+
+      const tpl = $("harness-card-tpl");
+      for (const h of state.harnesses) {
+        const frag = tpl.content.cloneNode(true);
+        const card = frag.querySelector(".card");
+        frag.querySelector(".card-title").textContent = h.name || h.id;
+        frag.querySelector(".harness-id").textContent = h.id;
+
+        const verEl = frag.querySelector(".harness-version");
+        if (h.version) {
+          verEl.hidden = false;
+          verEl.textContent = h.version;
         }
-      });
-      if (!res.ok) throw new Error(await res.text());
-      return res.json();
+        frag.querySelector(".harness-source").textContent = h.source || "";
+
+        const status = computeStatus(h);
+        const statusEl = frag.querySelector(".harness-status");
+        statusEl.textContent = status.label;
+        statusEl.className = "status-pill " + status.cls;
+
+        frag.querySelector(".harness-cmd").textContent = h.command || "";
+        const resolvedEl = frag.querySelector(".harness-resolved");
+        if (h.resolvedCommand && h.resolvedCommand !== h.command) {
+          resolvedEl.hidden = false;
+          resolvedEl.textContent = "-> " + h.resolvedCommand;
+        }
+
+        const argsRow = frag.querySelector(".harness-args");
+        if (h.args && h.args.length) {
+          argsRow.hidden = false;
+          for (const arg of h.args) {
+            const chip = document.createElement("span");
+            chip.className = "chip";
+            chip.textContent = arg;
+            argsRow.appendChild(chip);
+          }
+        }
+
+        const errEl = frag.querySelector(".harness-error");
+        if (h.enabled !== false && !h.available && h.probeError) {
+          errEl.hidden = false;
+          errEl.textContent = h.probeError;
+        }
+
+        const feedbackEl = frag.querySelector(".card-feedback");
+        const toggleBtn = frag.querySelector(".toggle-btn");
+        const editBtn = frag.querySelector(".edit-btn");
+        const testBtn = frag.querySelector(".test-btn");
+        const deleteBtn = frag.querySelector(".delete-btn");
+
+        const isEnabled = h.enabled !== false;
+        toggleBtn.textContent = isEnabled ? "Disable" : "Enable";
+        toggleBtn.addEventListener("click", async () => {
+          toggleBtn.disabled = true;
+          feedbackEl.hidden = false;
+          feedbackEl.textContent = isEnabled ? "Disabling..." : "Enabling...";
+          try {
+            await api("/api/v2/admin/harnesses", {
+              method: "POST",
+              body: JSON.stringify({
+                id: h.id,
+                name: h.name,
+                command: h.command,
+                args: h.args || [],
+                versionArgs: h.versionArgs && h.versionArgs.length ? h.versionArgs : ["--version"],
+                env: h.env || {},
+                enabled: !isEnabled,
+              }),
+            });
+            await loadConsole();
+          } catch (err) {
+            feedbackEl.textContent = err.message;
+            toggleBtn.disabled = false;
+          }
+        });
+
+        editBtn.addEventListener("click", (ev) => {
+          openHarnessDialog(h, true, ev.currentTarget);
+        });
+
+        testBtn.addEventListener("click", async () => {
+          testBtn.disabled = true;
+          feedbackEl.hidden = false;
+          feedbackEl.textContent = "Probing binary...";
+          try {
+            const res = await api("/api/v2/admin/harnesses/probe", {
+              method: "POST",
+              body: JSON.stringify({
+                command: h.command,
+                versionArgs: h.versionArgs && h.versionArgs.length ? h.versionArgs : ["--version"],
+                env: h.env || {},
+              }),
+            });
+            feedbackEl.textContent = res.available
+              ? `Ready: ${res.resolvedCommand || h.command}${res.version ? " (" + res.version + ")" : ""}`
+              : `Unavailable: ${res.probeError || "probe failed"}`;
+          } catch (err) {
+            feedbackEl.textContent = err.message;
+          } finally {
+            testBtn.disabled = false;
+          }
+        });
+
+        if (h.source !== "config") {
+          deleteBtn.hidden = true;
+        } else {
+          deleteBtn.addEventListener("click", async () => {
+            const msg = h.id === "agy"
+              ? `Delete saved config override for "${h.name}" (${h.id})? Auto-discovery may restore the default preset.`
+              : `Delete harness "${h.name}" (${h.id})?`;
+            if (!confirm(msg)) return;
+            deleteBtn.disabled = true;
+            try {
+              await api("/api/v2/admin/harnesses/delete", {
+                method: "POST",
+                body: JSON.stringify({ id: h.id }),
+              });
+              await loadConsole();
+            } catch (err) {
+              feedbackEl.hidden = false;
+              feedbackEl.textContent = err.message;
+              deleteBtn.disabled = false;
+            }
+          });
+        }
+
+        grid.appendChild(card);
+      }
     }
 
-    async function toggle(kind, name, enabled) {
-      await api("/api/v2/admin/toggle", {
-        method: "POST",
-        body: JSON.stringify({ kind, name, enabled })
-      });
-      await loadAll();
+    function openHarnessDialog(spec, editingExisting, opener) {
+      state.editingExisting = Boolean(editingExisting);
+      state.lastOpener = opener || null;
+      state.probeSeq += 1;
+      state.probeStale = false;
+
+      $("dialog-title").textContent = editingExisting ? `Edit Harness: ${spec.id}` : "Add ACP Harness";
+      $("f-id").value = spec.id || "";
+      $("f-id").disabled = editingExisting;
+      $("f-name").value = spec.name || "";
+      $("f-command").value = spec.command || "";
+      $("f-args").value = (spec.args || []).join("\n");
+      $("f-vargs").value = (spec.versionArgs && spec.versionArgs.length ? spec.versionArgs : ["--version"]).join("\n");
+      $("f-env").value = Object.entries(spec.env || {})
+        .map(([k, v]) => `${k}=${v}`)
+        .join("\n");
+      $("f-enabled").checked = spec.enabled !== false;
+      $("dialog-probe-status").textContent = "Click Test Binary to verify the path and version probe before saving.";
+      $("dialog-error").hidden = true;
+      $("harness-dialog").showModal();
     }
 
-    async function cleanupWt(sessionId, force = false) {
+    function parseLines(text) {
+      return text
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => line.length > 0);
+    }
+
+    function parseEnvLines(text) {
+      const env = {};
+      const lines = text.split(/\r?\n/);
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i].trim();
+        if (!line) continue;
+        const eqIdx = line.indexOf("=");
+        if (eqIdx <= 0) {
+          throw new Error(`Environment line ${i + 1} must be formatted as KEY=VALUE.`);
+        }
+        const key = line.slice(0, eqIdx).trim();
+        const val = line.slice(eqIdx + 1);
+        if (Object.prototype.hasOwnProperty.call(env, key)) {
+          throw new Error(`Duplicate environment key "${key}" on line ${i + 1}.`);
+        }
+        env[key] = val;
+      }
+      return env;
+    }
+
+    function markProbeStale() {
+      state.probeStale = true;
+      const st = $("dialog-probe-status");
+      if (st.textContent && !st.textContent.startsWith("Click Test")) {
+        st.textContent = "Inputs changed — click Test Binary to re-verify.";
+      }
+    }
+
+    for (const id of ["f-command", "f-vargs", "f-env"]) {
+      $(id).addEventListener("input", markProbeStale);
+    }
+
+    $("dialog-test-btn").addEventListener("click", async () => {
+      const errEl = $("dialog-error");
+      const statusEl = $("dialog-probe-status");
+      errEl.hidden = true;
+      let env;
+      try {
+        env = parseEnvLines($("f-env").value);
+      } catch (e) {
+        errEl.hidden = false;
+        errEl.textContent = e.message;
+        return;
+      }
+
+      const command = $("f-command").value.trim();
+      if (!command) {
+        statusEl.textContent = "Enter a binary command or path first.";
+        return;
+      }
+
+      const seq = ++state.probeSeq;
+      state.probeStale = false;
+      $("dialog-test-btn").disabled = true;
+      statusEl.textContent = "Probing binary...";
+
+      try {
+        const res = await api("/api/v2/admin/harnesses/probe", {
+          method: "POST",
+          body: JSON.stringify({
+            command,
+            versionArgs: parseLines($("f-vargs").value),
+            env,
+          }),
+        });
+        if (seq !== state.probeSeq || state.probeStale) return;
+        statusEl.textContent = res.available
+          ? `Ready: ${res.resolvedCommand || command}${res.version ? " · " + res.version : ""}`
+          : `Unavailable: ${res.probeError || "probe failed"}`;
+      } catch (err) {
+        if (seq !== state.probeSeq) return;
+        statusEl.textContent = "Probe failed: " + err.message;
+      } finally {
+        $("dialog-test-btn").disabled = false;
+      }
+    });
+
+    function closeHarnessDialog() {
+      $("harness-dialog").close();
+      if (state.lastOpener && typeof state.lastOpener.focus === "function") {
+        state.lastOpener.focus();
+      }
+    }
+
+    $("dialog-close-btn").addEventListener("click", closeHarnessDialog);
+    $("dialog-cancel-btn").addEventListener("click", closeHarnessDialog);
+
+    $("harness-form").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const errEl = $("dialog-error");
+      errEl.hidden = true;
+
+      let env;
+      try {
+        env = parseEnvLines($("f-env").value);
+      } catch (e) {
+        errEl.hidden = false;
+        errEl.textContent = e.message;
+        return;
+      }
+
+      const payload = {
+        id: $("f-id").value.trim().toLowerCase(),
+        name: $("f-name").value.trim(),
+        command: $("f-command").value.trim(),
+        args: parseLines($("f-args").value),
+        versionArgs: parseLines($("f-vargs").value),
+        env,
+        enabled: $("f-enabled").checked,
+      };
+
+      const saveBtn = $("dialog-save-btn");
+      saveBtn.disabled = true;
+      try {
+        await api("/api/v2/admin/harnesses", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
+      } catch (err) {
+        errEl.hidden = false;
+        errEl.textContent = err.message;
+        saveBtn.disabled = false;
+        return;
+      }
+
+      try {
+        await api("/api/v2/admin/harnesses/reload", { method: "POST" });
+        closeHarnessDialog();
+        await loadConsole();
+      } catch (err) {
+        closeHarnessDialog();
+        showNotice("Saved. Re-probe failed: " + err.message, true, "Retry Reload", async () => {
+          await api("/api/v2/admin/harnesses/reload", { method: "POST" });
+          clearNotice();
+          await loadConsole();
+        });
+      } finally {
+        saveBtn.disabled = false;
+      }
+    });
+
+    function renderInventory(inv) {
+      const mcps = inv.mcpServers || [];
+      $("mcp-count").textContent = String(mcps.length);
+      const mcpBody = $("mcp-body");
+      mcpBody.replaceChildren();
+      if (!mcps.length) {
+        mcpBody.appendChild(emptyNote("No MCP servers configured."));
+      } else {
+        for (const m of mcps) {
+          const row = document.createElement("div");
+          row.className = "list-row";
+          const left = document.createElement("div");
+          const title = document.createElement("strong");
+          title.textContent = m.name;
+          const sub = document.createElement("div");
+          sub.className = "summary-text mono";
+          sub.textContent = [m.transport, m.target].filter(Boolean).join(" · ");
+          left.append(title, sub);
+
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.textContent = m.enabled ? "Disable" : "Enable";
+          btn.addEventListener("click", () => toggleAdminItem("mcp", m.name, !m.enabled, btn));
+          row.append(left, btn);
+          mcpBody.appendChild(row);
+        }
+      }
+
+      const plugins = inv.plugins || [];
+      $("plugin-count").textContent = String(plugins.length);
+      const pluginBody = $("plugin-body");
+      pluginBody.replaceChildren();
+      if (!plugins.length) {
+        pluginBody.appendChild(emptyNote("No plugins found."));
+      } else {
+        for (const p of plugins) {
+          const row = document.createElement("div");
+          row.className = "list-row";
+          const left = document.createElement("div");
+          const title = document.createElement("strong");
+          title.textContent = p.name;
+          const sub = document.createElement("span");
+          sub.className = "summary-text mono";
+          sub.style.marginLeft = "8px";
+          sub.textContent = p.version ? "v" + p.version : "";
+          left.append(title, sub);
+
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.textContent = p.enabled ? "Disable" : "Enable";
+          btn.addEventListener("click", () => toggleAdminItem("plugin", p.name, !p.enabled, btn));
+          row.append(left, btn);
+          pluginBody.appendChild(row);
+        }
+      }
+
+      const skills = inv.skills || [];
+      $("skill-count").textContent = String(skills.length);
+      const skillBody = $("skill-body");
+      skillBody.replaceChildren();
+      if (!skills.length) {
+        skillBody.appendChild(emptyNote("No standalone skills found."));
+      } else {
+        for (const s of skills) {
+          const row = document.createElement("div");
+          row.className = "list-row";
+          const left = document.createElement("div");
+          const title = document.createElement("strong");
+          title.textContent = s.name;
+          const meta = document.createElement("span");
+          meta.className = "summary-text";
+          meta.style.marginLeft = "8px";
+          meta.textContent = `[${s.source}] ${s.description || ""}`;
+          const pathCode = document.createElement("div");
+          pathCode.className = "mono summary-text";
+          pathCode.textContent = s.path;
+          left.append(title, meta, pathCode);
+          row.appendChild(left);
+          skillBody.appendChild(row);
+        }
+      }
+    }
+
+    function renderWorktrees(worktrees) {
+      $("worktree-count").textContent = String(worktrees.length);
+      const body = $("worktree-body");
+      body.replaceChildren();
+      if (!worktrees.length) {
+        body.appendChild(emptyNote("No active managed worktrees."));
+        return;
+      }
+      for (const wt of worktrees) {
+        const row = document.createElement("div");
+        row.className = "list-row";
+        const left = document.createElement("div");
+        const title = document.createElement("strong");
+        title.className = "mono";
+        title.textContent = wt.branch || wt.sessionId;
+        const sub = document.createElement("div");
+        sub.className = "summary-text mono";
+        sub.textContent = `${wt.worktreePath} · ${wt.isDirty ? "dirty" : "clean"}`;
+        left.append(title, sub);
+
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.textContent = "Cleanup";
+        btn.addEventListener("click", () => cleanupWorktree(wt.sessionId, false, btn));
+        row.append(left, btn);
+        body.appendChild(row);
+      }
+    }
+
+    function emptyNote(text) {
+      const p = document.createElement("div");
+      p.className = "summary-text";
+      p.style.padding = "8px 0";
+      p.textContent = text;
+      return p;
+    }
+
+    async function toggleAdminItem(kind, name, enabled, btn) {
+      btn.disabled = true;
+      try {
+        await api("/api/v2/admin/toggle", {
+          method: "POST",
+          body: JSON.stringify({ kind, name, enabled }),
+        });
+        await loadConsole();
+      } catch (err) {
+        showNotice(`Failed to update ${kind} "${name}": ${err.message}`, true);
+        btn.disabled = false;
+      }
+    }
+
+    async function cleanupWorktree(sessionId, force, btn) {
+      btn.disabled = true;
       try {
         await api("/api/v2/admin/worktrees/cleanup", {
           method: "POST",
-          body: JSON.stringify({ sessionId, deleteBranch: true, force })
+          body: JSON.stringify({ sessionId, deleteBranch: true, force }),
         });
-        await loadAll();
-      } catch (e) {
-        if (!force && confirm("Worktree has uncommitted changes. Force remove?\n" + e.message)) {
-          await cleanupWt(sessionId, true);
-        }
-      }
-    }
-
-    async function loadAll() {
-      try {
-        const [info, inv, wts] = await Promise.all([
-          api("/api/v2/info"),
-          api("/api/v2/admin/inventory"),
-          api("/api/v2/admin/worktrees")
-        ]);
-        document.getElementById("host-meta").textContent =
-          `${info.hostName} (${info.hostId}) · v${info.daemonVersion}`;
-
-        document.getElementById("mcp-list").innerHTML = inv.mcpServers.length
-          ? inv.mcpServers.map(m => `<div class="row"><div><b>${m.name}</b> <span class="muted">${m.transport} ${m.target || ""}</span></div><button onclick="toggle('mcp','${m.name}',${!m.enabled})">${m.enabled ? "Disable" : "Enable"}</button></div>`).join("")
-          : '<span class="muted">No MCP servers configured.</span>';
-
-        document.getElementById("plugin-list").innerHTML = inv.plugins.length
-          ? inv.plugins.map(p => `<div class="row"><div><b>${p.name}</b> <span class="muted">v${p.version || "?"}</span></div><button onclick="toggle('plugin','${p.name}',${!p.enabled})">${p.enabled ? "Disable" : "Enable"}</button></div>`).join("")
-          : '<span class="muted">No plugins found.</span>';
-
-        document.getElementById("skill-list").innerHTML = inv.skills.length
-          ? inv.skills.map(s => `<div class="row"><div><b>${s.name}</b> <span class="muted">[${s.source}] ${s.description || ""}</span></div><code>${s.path}</code></div>`).join("")
-          : '<span class="muted">No standalone skills found.</span>';
-
-        document.getElementById("wt-list").innerHTML = wts.worktrees.length
-          ? wts.worktrees.map(w => `<div class="row"><div><b>${w.branch || w.sessionId}</b> <span class="muted">${w.worktreePath} ${w.isDirty ? "(dirty)" : "(clean)"}</span></div><button onclick="cleanupWt('${w.sessionId}', false)">Cleanup</button></div>`).join("")
-          : '<span class="muted">No active worktrees.</span>';
+        await loadConsole();
       } catch (err) {
-        document.getElementById("host-meta").textContent = "Auth required or error: " + err.message;
+        btn.disabled = false;
+        if (!force && err.status === 409 && err.data && Array.isArray(err.data.dirtyFiles)) {
+          $("dirty-files-pre").textContent = err.data.dirtyFiles.join("\n") || "(uncommitted changes)";
+          const dlg = $("force-wt-dialog");
+          $("force-wt-cancel").onclick = () => dlg.close();
+          $("force-wt-confirm").onclick = async () => {
+            dlg.close();
+            await cleanupWorktree(sessionId, true, btn);
+          };
+          dlg.showModal();
+          return;
+        }
+        showNotice("Worktree cleanup failed: " + err.message, true);
       }
     }
 
-    if (tokenInput.value) loadAll();
+    $("auth-form").addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      connect($("token-input").value);
+    });
+
+    $("change-token-btn").addEventListener("click", () => {
+      setAuthUI(false, "Change token");
+      $("token-input").focus();
+      $("token-input").select();
+    });
+
+    $("reprobe-all-btn").addEventListener("click", async () => {
+      const btn = $("reprobe-all-btn");
+      btn.disabled = true;
+      btn.textContent = "Probing...";
+      try {
+        await api("/api/v2/admin/harnesses/reload", { method: "POST" });
+        await loadConsole();
+      } catch (err) {
+        showNotice("Re-probe failed: " + err.message, true);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Re-probe All";
+      }
+    });
+
+    initAuth();
+    if (state.token) {
+      connect(state.token);
+    }
   </script>
 </body>
 </html>

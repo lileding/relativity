@@ -34,7 +34,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let store = SqliteStore::open(&config.db_path)?;
-    let registry = HarnessRegistry::discover_default();
+    let registry = HarnessRegistry::load_or_discover(&config.config_dir);
     let hub = Hub::start(config.clone(), registry, store);
     let app = build_router(hub);
 

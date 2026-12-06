@@ -351,14 +351,14 @@ async fn start_mock_server(
     config.max_events_per_session = max_events;
     config.workspace_roots = vec![dir.to_path_buf()];
 
-    let registry = HarnessRegistry::with_custom(vec![HarnessSpec {
-        id: "agy".to_string(),
-        name: "Mock AGY".to_string(),
-        command: "python3".to_string(),
-        args: vec![mock_path.display().to_string()],
-        available: true,
-        version: Some("mock".to_string()),
-    }]);
+    let registry = HarnessRegistry::with_custom(vec![HarnessSpec::simple(
+        "agy",
+        "Mock AGY",
+        "python3",
+        vec![mock_path.display().to_string()],
+        true,
+        Some("mock".to_string()),
+    )]);
 
     let store = SqliteStore::open(&config.db_path).unwrap();
     let hub = Hub::start(config.clone(), registry, store);
@@ -824,6 +824,113 @@ async fn live_agy_acp_e2e() {
 
     let close_res = cli.call("session/close", json!({ "sessionId": sid })).await;
     assert!(close_res.is_object());
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn admin_harness_crud_probe_and_http_console_e2e() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let dir = tempdir().unwrap();
+    let script = dir.path().join("custom-acp");
+    std::fs::write(&script, "#!/bin/sh\necho 'custom-acp 2.1.0'\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let cfg_dir = dir.path().join("cfg");
+    let data_dir = dir.path().join("data");
+    let config = DaemonConfig::from_args(CommonArgs {
+        host: Some("127.0.0.1".into()),
+        port: Some(0),
+        config_dir: Some(cfg_dir.clone()),
+        data_dir: Some(data_dir),
+        token: Some("admin-test-tok".into()),
+        rotate_token: false,
+    })
+    .unwrap();
+
+    let registry = HarnessRegistry::load_or_discover(&cfg_dir);
+    let store = SqliteStore::open(&config.db_path).unwrap();
+    let hub = Hub::start(config, registry, store);
+    let app = build_router(hub);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    // Verify HTTP /admin serves the upgraded Harness of Harnesses HTML
+    let mut http_stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    http_stream
+        .write_all(b"GET /admin HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut http_buf = Vec::new();
+    http_stream.read_to_end(&mut http_buf).await.unwrap();
+    let http_str = String::from_utf8_lossy(&http_buf);
+    assert!(http_str.starts_with("HTTP/1.1 200 OK"));
+    assert!(http_str.contains("ACP Harnesses"));
+    assert!(http_str.contains("~/local/bin/agy"));
+
+    // Verify HTTP GET /api/v2/admin/harnesses with bearer token
+    let mut api_stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    api_stream
+        .write_all(
+            b"GET /api/v2/admin/harnesses HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer admin-test-tok\r\nConnection: close\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let mut api_buf = Vec::new();
+    api_stream.read_to_end(&mut api_buf).await.unwrap();
+    let api_str = String::from_utf8_lossy(&api_buf);
+    assert!(api_str.starts_with("HTTP/1.1 200 OK"));
+    assert!(api_str.contains("\"presets\""));
+
+    // Verify JSON-RPC probe -> upsert -> list -> reload -> delete
+    let mut cli = TestClient::connect_header(addr, "admin-test-tok").await;
+    let probe_res = cli
+        .call(
+            "x-relativity/admin.harnesses.probe",
+            json!({ "command": script.display().to_string(), "versionArgs": ["--version"] }),
+        )
+        .await;
+    assert_eq!(probe_res["available"], json!(true));
+    assert_eq!(probe_res["version"], json!("custom-acp 2.1.0"));
+
+    let upsert_res = cli
+        .call(
+            "x-relativity/admin.harnesses.upsert",
+            json!({
+                "id": "custom-acp",
+                "name": "Custom ACP",
+                "command": script.display().to_string(),
+                "args": ["acp"],
+                "env": { "FOO": "bar" },
+                "enabled": true,
+                "versionArgs": ["--version"]
+            }),
+        )
+        .await;
+    assert_eq!(upsert_res["harness"]["id"], json!("custom-acp"));
+    assert_eq!(upsert_res["harness"]["available"], json!(true));
+    assert_eq!(upsert_res["harness"]["source"], json!("config"));
+    assert!(cfg_dir.join("harnesses.toml").exists());
+
+    let list_res = cli.call("x-relativity/admin.harnesses.list", json!({})).await;
+    let listed = list_res["harnesses"].as_array().unwrap();
+    assert!(listed.iter().any(|h| h["id"] == "custom-acp" && h["available"] == true));
+
+    let reload_res = cli.call("x-relativity/admin.harnesses.reload", json!({})).await;
+    assert!(reload_res["harnesses"].as_array().is_some());
+
+    let del_res = cli
+        .call("x-relativity/admin.harnesses.delete", json!({ "id": "custom-acp" }))
+        .await;
+    assert_eq!(del_res["deleted"], json!(true));
 
     server.abort();
 }

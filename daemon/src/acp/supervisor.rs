@@ -191,9 +191,23 @@ impl AcpSupervisor {
         let spec = self
             .registry
             .get(harness_id)
-            .cloned()
-            .filter(|s| s.available)
             .ok_or_else(|| SupervisorError::HarnessUnavailable(harness_id.to_string()))?;
+        if !spec.enabled {
+            return Err(SupervisorError::HarnessUnavailable(format!(
+                "harness '{}' is disabled",
+                harness_id
+            )));
+        }
+        if !spec.available {
+            return Err(SupervisorError::HarnessUnavailable(format!(
+                "harness '{}' is unavailable{}",
+                harness_id,
+                spec.probe_error
+                    .as_deref()
+                    .map(|e| format!(": {e}"))
+                    .unwrap_or_default()
+            )));
+        }
 
         let proc_arc = self.spawn_process(&spec).await?;
         {
@@ -204,11 +218,18 @@ impl AcpSupervisor {
     }
 
     async fn spawn_process(&self, spec: &HarnessSpec) -> Result<Arc<HarnessProcess>, SupervisorError> {
-        info!(harness = %spec.id, cmd = %spec.command, args = ?spec.args, "spawning downstream ACP process");
+        let executable = spec
+            .resolved_command
+            .clone()
+            .unwrap_or_else(|| crate::harness::registry::expand_tilde(&spec.command));
+        info!(harness = %spec.id, cmd = %executable, args = ?spec.args, "spawning downstream ACP process");
 
-        let mut cmd = Command::new(&spec.command);
-        cmd.args(&spec.args)
-            .stdin(Stdio::piped())
+        let mut cmd = Command::new(&executable);
+        cmd.args(&spec.args);
+        for (k, v) in &spec.env {
+            cmd.env(k, crate::harness::registry::expand_tilde(v));
+        }
+        cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
@@ -368,6 +389,23 @@ impl AcpSupervisor {
     ) -> Result<Value, SupervisorError> {
         let proc_handle = self.get_or_spawn(harness_id).await?;
         proc_handle.inner.call(method, params).await
+    }
+
+    pub async fn drop_harness(&self, harness_id: &str) {
+        let removed = {
+            let mut guard = self.processes.lock().await;
+            guard.remove(harness_id)
+        };
+        if let Some(proc_arc) = removed {
+            proc_arc.alive.store(false, Ordering::SeqCst);
+            let mut pending = proc_arc.pending.lock().await;
+            for (_, tx) in pending.drain() {
+                let _ = tx.send(Err(RpcError::new(
+                    -32002,
+                    "harness configuration updated; process recycled",
+                )));
+            }
+        }
     }
 
     pub async fn mark_session_attached(&self, harness_id: &str, session_id: &str) {

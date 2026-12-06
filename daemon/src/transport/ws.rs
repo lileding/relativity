@@ -25,6 +25,13 @@ pub fn build_router(hub: Arc<Hub>) -> Router {
         .route("/api/v2/info", get(api_info))
         .route("/ws/v2", get(ws_upgrade))
         .route("/admin", get(admin_console))
+        .route(
+            "/api/v2/admin/harnesses",
+            get(admin_harnesses_list).post(admin_harnesses_upsert),
+        )
+        .route("/api/v2/admin/harnesses/delete", post(admin_harnesses_delete))
+        .route("/api/v2/admin/harnesses/probe", post(admin_harnesses_probe))
+        .route("/api/v2/admin/harnesses/reload", post(admin_harnesses_reload))
         .route("/api/v2/admin/inventory", get(admin_inventory))
         .route("/api/v2/admin/toggle", post(admin_toggle))
         .route("/api/v2/admin/worktrees", get(admin_worktrees))
@@ -49,6 +56,112 @@ async fn api_info(State(hub): State<Arc<Hub>>, headers: HeaderMap) -> Response {
         return unauthorized_response();
     }
     Json(hub.snapshot().await).into_response()
+}
+
+async fn admin_harnesses_list(State(hub): State<Arc<Hub>>, headers: HeaderMap) -> Response {
+    if !is_authorized(&headers, &hub.config.api_token) {
+        return unauthorized_response();
+    }
+    Json(hub.admin_harnesses_payload()).into_response()
+}
+
+async fn admin_harnesses_upsert(
+    State(hub): State<Arc<Hub>>,
+    headers: HeaderMap,
+    Json(body): Json<crate::harness::HarnessConfig>,
+) -> Response {
+    if !is_authorized(&headers, &hub.config.api_token) {
+        return unauthorized_response();
+    }
+    match hub.registry.upsert_harness(body) {
+        Ok(spec) => {
+            hub.supervisor.drop_harness(&spec.id).await;
+            Json(json!({
+                "harness": spec,
+                "harnesses": hub.registry.list(),
+            }))
+            .into_response()
+        }
+        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err }))).into_response(),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DeleteHarnessPayload {
+    id: String,
+}
+
+async fn admin_harnesses_delete(
+    State(hub): State<Arc<Hub>>,
+    headers: HeaderMap,
+    Json(body): Json<DeleteHarnessPayload>,
+) -> Response {
+    if !is_authorized(&headers, &hub.config.api_token) {
+        return unauthorized_response();
+    }
+    match hub.registry.delete_harness(&body.id) {
+        Ok(deleted) => {
+            hub.supervisor.drop_harness(&body.id).await;
+            Json(json!({
+                "deleted": deleted,
+                "harnesses": hub.registry.list(),
+            }))
+            .into_response()
+        }
+        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err }))).into_response(),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProbeHarnessPayload {
+    id: Option<String>,
+    command: Option<String>,
+    #[serde(default)]
+    version_args: Vec<String>,
+    #[serde(default)]
+    env: std::collections::HashMap<String, String>,
+}
+
+async fn admin_harnesses_probe(
+    State(hub): State<Arc<Hub>>,
+    headers: HeaderMap,
+    Json(body): Json<ProbeHarnessPayload>,
+) -> Response {
+    if !is_authorized(&headers, &hub.config.api_token) {
+        return unauthorized_response();
+    }
+    if let Some(id) = body.id {
+        let Some(spec) = hub.registry.get(&id) else {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": format!("unknown harness id: {id}") })),
+            )
+                .into_response();
+        };
+        let res = hub
+            .registry
+            .probe_adhoc(&spec.command, &spec.version_args, &spec.env);
+        return Json(res).into_response();
+    }
+    let Some(cmd) = body.command.filter(|c| !c.trim().is_empty()) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "command is required" })),
+        )
+            .into_response();
+    };
+    let res = hub.registry.probe_adhoc(&cmd, &body.version_args, &body.env);
+    Json(res).into_response()
+}
+
+async fn admin_harnesses_reload(State(hub): State<Arc<Hub>>, headers: HeaderMap) -> Response {
+    if !is_authorized(&headers, &hub.config.api_token) {
+        return unauthorized_response();
+    }
+    let harnesses = hub.registry.reload();
+    Json(json!({ "harnesses": harnesses })).into_response()
 }
 
 async fn admin_inventory(State(hub): State<Arc<Hub>>, headers: HeaderMap) -> Response {
