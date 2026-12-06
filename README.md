@@ -1,5 +1,9 @@
 # Relativity
 
+<p align="center">
+  <img src="docs/assets/icon.png" width="128" height="128" alt="Relativity Gargantua Icon" />
+</p>
+
 **Peer-to-peer ACP control plane and native Apple clients for AI coding agents.**
 
 Relativity replaces fragile browser PWAs and desktop-coupled hooks with a clean three-tier architecture: a lightweight Rust daemon (**`relativityd`**) running on each workstation or SSH server, **Tailscale** for zero-config encrypted connectivity, and a shared native SwiftUI client (**macOS / iPadOS / iOS**) speaking end-to-end **Agent Client Protocol (ACP v1)**.
@@ -114,16 +118,17 @@ cargo test
 ## Repository Layout
 
 - `daemon/` — Peer-to-peer Rust ACP daemon (`relativityd`)
+- `apple/RelativityCore/` — Shared Swift Package (`macOS 14+` / `iOS 17+` / `iPadOS 17+`)
+- `apple/Relativity/` — Multiplatform SwiftUI Xcode app (`macOS`, `iPadOS`, `iOS`)
 - `docs/DESIGN.md` — Full architecture, protocol specification, and implementation roadmap
-- `ios/` — Legacy v1 iOS app (to be migrated to `apple/RelativityCore` and `apple/Relativity` in Phases 2–3)
 
 ## Roadmap
 
 - [x] **Phase 0**: `agy acp` (`v1.5.25`) live protocol verification baseline
 - [x] **Phase 1**: Rust `relativityd` daemon (ACP supervisor, SQLite WAL, WS mux, CAS arbiter, Git worktrees, admin inventory/console, E2E & live `agy` tests)
-- [ ] **Phase 2**: `apple/RelativityCore` Swift Package (multi-host `HostConnection`, `MultiHostManager`, iCloud Keychain & KVS sync)
-- [ ] **Phase 3**: `apple/Relativity` Multiplatform SwiftUI App (macOS, iPadOS, iOS)
-- [ ] **Phase 4**: Production hardening (static Linux builds, full `/admin` editor, Diff inspector, `codex` / `claude` harnesses)
+- [x] **Phase 2**: `apple/RelativityCore` Swift Package (multi-host `HostConnection`, `MultiHostManager`, iCloud Keychain & KVS sync)
+- [x] **Phase 3**: `apple/Relativity` Multiplatform SwiftUI App (macOS, iPadOS, iOS)
+- [ ] **Phase 4**: Production hardening (static Linux builds, full `/admin` editor, `codex` / `claude` harnesses)
 
 ## License
 

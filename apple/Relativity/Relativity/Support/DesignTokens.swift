@@ -1,0 +1,106 @@
+import RelativityCore
+import SwiftUI
+
+#if os(macOS)
+import AppKit
+#elseif os(iOS)
+import UIKit
+#endif
+
+extension HostAccentColor {
+    var swiftUIColor: Color {
+        switch self {
+        case .blue: return .blue
+        case .indigo: return .indigo
+        case .teal: return .teal
+        case .green: return .green
+        case .orange: return .orange
+        case .pink: return .pink
+        case .purple: return .purple
+        }
+    }
+}
+
+extension HostConnectionState {
+    var statusColor: Color {
+        switch self {
+        case .connected: return .green
+        case .connecting, .reconnecting: return .orange
+        case .unauthorized, .error: return .red
+        case .disconnected: return .gray
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .connected: return "Online"
+        case .connecting: return "Connecting"
+        case .reconnecting(let attempt): return "Reconnecting (\(attempt))"
+        case .unauthorized: return "Unauthorized"
+        case .error(let msg): return "Error: \(msg)"
+        case .disconnected: return "Offline"
+        }
+    }
+}
+
+extension SessionRunState {
+    var badgeColor: Color {
+        switch self {
+        case .idle: return .secondary
+        case .running: return .blue
+        case .waitingApproval: return .orange
+        case .crashed: return .red
+        }
+    }
+
+    var badgeLabel: String {
+        switch self {
+        case .idle: return "Idle"
+        case .running: return "Running"
+        case .waitingApproval: return "Approval Needed"
+        case .crashed: return "Crashed"
+        }
+    }
+}
+
+enum PlatformClipboard {
+    static func copy(_ text: String) {
+        #if os(macOS)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        #elseif os(iOS)
+        UIPasteboard.general.string = text
+        #endif
+    }
+
+    static func readString() -> String? {
+        #if os(macOS)
+        return NSPasteboard.general.string(forType: .string)
+        #elseif os(iOS)
+        return UIPasteboard.general.string
+        #else
+        return nil
+        #endif
+    }
+}
+
+struct HostBadge: View {
+    let name: String
+    let color: HostAccentColor
+    var isOnline: Bool = true
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Circle()
+                .fill(isOnline ? color.swiftUIColor : .gray)
+                .frame(width: 6, height: 6)
+            Text(name)
+                .font(.caption2.weight(.medium))
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .background(color.swiftUIColor.opacity(0.14), in: Capsule())
+        .foregroundStyle(isOnline ? color.swiftUIColor : .secondary)
+    }
+}

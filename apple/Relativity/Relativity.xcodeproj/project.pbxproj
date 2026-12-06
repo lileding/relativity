@@ -1,0 +1,341 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		100000000000000000000001 /* RelativityApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000001 /* RelativityApp.swift */; };
+		100000000000000000000002 /* DesignTokens.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000002 /* DesignTokens.swift */; };
+		100000000000000000000003 /* AddWorkspaceSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000003 /* AddWorkspaceSheet.swift */; };
+		100000000000000000000004 /* ApprovalOverlayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000004 /* ApprovalOverlayView.swift */; };
+		100000000000000000000005 /* ComposerBarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000005 /* ComposerBarView.swift */; };
+		100000000000000000000006 /* ConversationCanvasView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000006 /* ConversationCanvasView.swift */; };
+		100000000000000000000007 /* DiffInspectorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000007 /* DiffInspectorView.swift */; };
+		100000000000000000000008 /* HostsAndPairingViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000008 /* HostsAndPairingViews.swift */; };
+		100000000000000000000009 /* MarkdownContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000009 /* MarkdownContentView.swift */; };
+		10000000000000000000000A /* NewSessionSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20000000000000000000000A /* NewSessionSheet.swift */; };
+		10000000000000000000000B /* QRScannerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20000000000000000000000B /* QRScannerView.swift */; };
+		10000000000000000000000C /* QuickSwitcherSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20000000000000000000000C /* QuickSwitcherSheet.swift */; };
+		10000000000000000000000D /* SidebarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20000000000000000000000D /* SidebarView.swift */; };
+		100000000000000000000010 /* RelativityCore in Frameworks */ = {isa = PBXBuildFile; productRef = 600000000000000000000001 /* RelativityCore */; };
+		100000000000000000000020 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000020 /* Assets.xcassets */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		200000000000000000000001 /* RelativityApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RelativityApp.swift; sourceTree = "<group>"; };
+		200000000000000000000002 /* DesignTokens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Support/DesignTokens.swift; sourceTree = "<group>"; };
+		200000000000000000000003 /* AddWorkspaceSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views/AddWorkspaceSheet.swift; sourceTree = "<group>"; };
+		200000000000000000000004 /* ApprovalOverlayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views/ApprovalOverlayView.swift; sourceTree = "<group>"; };
+		200000000000000000000005 /* ComposerBarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views/ComposerBarView.swift; sourceTree = "<group>"; };
+		200000000000000000000006 /* ConversationCanvasView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views/ConversationCanvasView.swift; sourceTree = "<group>"; };
+		200000000000000000000007 /* DiffInspectorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views/DiffInspectorView.swift; sourceTree = "<group>"; };
+		200000000000000000000008 /* HostsAndPairingViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views/HostsAndPairingViews.swift; sourceTree = "<group>"; };
+		200000000000000000000009 /* MarkdownContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views/MarkdownContentView.swift; sourceTree = "<group>"; };
+		20000000000000000000000A /* NewSessionSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views/NewSessionSheet.swift; sourceTree = "<group>"; };
+		20000000000000000000000B /* QRScannerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views/QRScannerView.swift; sourceTree = "<group>"; };
+		20000000000000000000000C /* QuickSwitcherSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views/QuickSwitcherSheet.swift; sourceTree = "<group>"; };
+		20000000000000000000000D /* SidebarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views/SidebarView.swift; sourceTree = "<group>"; };
+		200000000000000000000020 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		200000000000000000000021 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		200000000000000000000022 /* Relativity.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Relativity.entitlements; sourceTree = "<group>"; };
+		2000000000000000000000FF /* Relativity.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Relativity.app; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		300000000000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				100000000000000000000010 /* RelativityCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		400000000000000000000001 = {
+			isa = PBXGroup;
+			children = (
+				400000000000000000000002 /* Relativity */,
+				400000000000000000000003 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		400000000000000000000002 /* Relativity */ = {
+			isa = PBXGroup;
+			children = (
+				200000000000000000000020 /* Assets.xcassets */,
+				200000000000000000000021 /* Info.plist */,
+				200000000000000000000022 /* Relativity.entitlements */,
+				200000000000000000000001 /* RelativityApp.swift */,
+				200000000000000000000002 /* DesignTokens.swift */,
+				200000000000000000000003 /* AddWorkspaceSheet.swift */,
+				200000000000000000000004 /* ApprovalOverlayView.swift */,
+				200000000000000000000005 /* ComposerBarView.swift */,
+				200000000000000000000006 /* ConversationCanvasView.swift */,
+				200000000000000000000007 /* DiffInspectorView.swift */,
+				200000000000000000000008 /* HostsAndPairingViews.swift */,
+				200000000000000000000009 /* MarkdownContentView.swift */,
+				20000000000000000000000A /* NewSessionSheet.swift */,
+				20000000000000000000000B /* QRScannerView.swift */,
+				20000000000000000000000C /* QuickSwitcherSheet.swift */,
+				20000000000000000000000D /* SidebarView.swift */,
+			);
+			path = Relativity;
+			sourceTree = "<group>";
+		};
+		400000000000000000000003 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				2000000000000000000000FF /* Relativity.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		500000000000000000000001 /* Relativity */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 700000000000000000000002 /* Build configuration list for PBXNativeTarget "Relativity" */;
+			buildPhases = (
+				510000000000000000000001 /* Sources */,
+				300000000000000000000001 /* Frameworks */,
+				520000000000000000000001 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = Relativity;
+			packageProductDependencies = (
+				600000000000000000000001 /* RelativityCore */,
+			);
+			productName = Relativity;
+			productReference = 2000000000000000000000FF /* Relativity.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		800000000000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					500000000000000000000001 = {
+						CreatedOnToolsVersion = 16.0;
+					};
+				};
+			};
+			buildConfigurationList = 700000000000000000000001 /* Build configuration list for PBXProject "Relativity" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = 400000000000000000000001;
+			packageReferences = (
+				610000000000000000000001 /* XCLocalSwiftPackageReference "../RelativityCore" */,
+			);
+			productRefGroup = 400000000000000000000003 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				500000000000000000000001 /* Relativity */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		520000000000000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				100000000000000000000020 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		510000000000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				100000000000000000000001 /* RelativityApp.swift in Sources */,
+				100000000000000000000002 /* DesignTokens.swift in Sources */,
+				100000000000000000000003 /* AddWorkspaceSheet.swift in Sources */,
+				100000000000000000000004 /* ApprovalOverlayView.swift in Sources */,
+				100000000000000000000005 /* ComposerBarView.swift in Sources */,
+				100000000000000000000006 /* ConversationCanvasView.swift in Sources */,
+				100000000000000000000007 /* DiffInspectorView.swift in Sources */,
+				100000000000000000000008 /* HostsAndPairingViews.swift in Sources */,
+				100000000000000000000009 /* MarkdownContentView.swift in Sources */,
+				10000000000000000000000A /* NewSessionSheet.swift in Sources */,
+				10000000000000000000000B /* QRScannerView.swift in Sources */,
+				10000000000000000000000C /* QuickSwitcherSheet.swift in Sources */,
+				10000000000000000000000D /* SidebarView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		900000000000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = auto;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		900000000000000000000002 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				SDKROOT = auto;
+				SWIFT_COMPILATION_MODE = wholemodule;
+			};
+			name = Release;
+		};
+		900000000000000000000003 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = Relativity/Relativity.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Relativity/Info.plist;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.2.0;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.relativity.app;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		900000000000000000000004 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = Relativity/Relativity.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Relativity/Info.plist;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.2.0;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.relativity.app;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		700000000000000000000001 /* Build configuration list for PBXProject "Relativity" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				900000000000000000000001 /* Debug */,
+				900000000000000000000002 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		700000000000000000000002 /* Build configuration list for PBXNativeTarget "Relativity" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				900000000000000000000003 /* Debug */,
+				900000000000000000000004 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		610000000000000000000001 /* XCLocalSwiftPackageReference "../RelativityCore" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ../RelativityCore;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		600000000000000000000001 /* RelativityCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 610000000000000000000001 /* XCLocalSwiftPackageReference "../RelativityCore" */;
+			productName = RelativityCore;
+		};
+/* End XCSwiftPackageProductDependency section */
+
+	};
+	rootObject = 800000000000000000000001 /* Project object */;
+}

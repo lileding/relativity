@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>dev.relativity.app.pair</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>relativity</string>
+			</array>
+		</dict>
+	</array>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+	<key>NSCameraUsageDescription</key>
+	<string>Relativity uses the camera to scan pairing QR codes printed by relativityd.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Relativity connects to relativityd peers over Tailscale and your local network.</string>
+</dict>
+</plist>

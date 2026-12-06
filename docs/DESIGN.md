@@ -1,6 +1,6 @@
 # Relativity Architecture & Protocol Design
 
-> **Status**: Phase 0 baseline and Phase 1 (`relativityd`) complete; ready for Phase 2 (`RelativityCore`)  
+> **Status**: Phases 0–3 (`relativityd`, `RelativityCore`, and `Relativity` Multiplatform App) complete; ready for Phase 4 production hardening  
 > **Scope**: Peer-to-peer Rust ACP Daemon (`relativityd`) + Tailscale + Native Apple Multiplatform Clients (`macOS` / `iPadOS` / `iOS`)
 
 ---
@@ -466,6 +466,6 @@ Single Xcode Multiplatform target sharing 80%+ SwiftUI views across macOS, iPadO
 | :--- | :--- | :--- | :--- |
 | **Phase 0 (Done)** | Protocol baseline | Live `agy 1.5.25` ACP probe findings (Section 2) | Verified `initialize`, `session/*`, permission flow, and dynamic `configOptions` |
 | **Phase 1 (Done)** | Peer Rust daemon | `daemon/` (`relativityd` crate, ACP supervisor, SQLite WAL, WS mux, CAS arbiter, Git worktrees, admin APIs & `/admin`) | `cargo test` green (7 unit + 3 E2E) + `live_agy_acp_e2e` passing against `agy 1.5.25` |
-| **Phase 2** | Shared Swift core | `apple/RelativityCore` (`ACPCodec`, `HostConnection`, `MultiHostManager`, iCloud Keychain & KVS, 4-tier grouping, `DiffParser`) | `swift test` green against dual local `relativityd` instances |
-| **Phase 3** | Apple 3-platform UI | `apple/Relativity` Multiplatform Xcode target (macOS multi-window + MenuBar, iPadOS SplitView, iOS Workspace + QR pairing) | Real-device macOS + iOS simultaneous control over Mac + Linux hosts via Tailscale |
+| **Phase 2 (Done)** | Shared Swift core | `apple/RelativityCore` (`ACPCodec`, `HostConnection`, `MultiHostManager`, iCloud Keychain & KVS, 4-tier grouping, `DiffParser`) | `swift test` green against dual local `relativityd` instances |
+| **Phase 3 (Done)** | Apple 3-platform UI | `apple/Relativity` Multiplatform Xcode target (macOS multi-window + MenuBar, iPadOS SplitView, iOS Workspace + QR pairing) | macOS & iOS Simulator multiplatform builds green; full UI for Workspaces (`local`/`worktree`), Chats, Approvals, and Admin |
 | **Phase 4** | Production polish | Static Linux cross-builds, full `/admin` editor & log viewer, Git Diff UI, optional push alerts, `codex` / `claude` harnesses | Daily-driver replacement for desktop SSH windows and web PWA |

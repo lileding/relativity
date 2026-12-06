@@ -96,6 +96,13 @@ public struct BrowseDirectoryEntry: Codable, Sendable, Equatable, Identifiable {
     public let path: String
     public let isGitRepo: Bool
     public let currentBranch: String?
+
+    public init(name: String, path: String, isGitRepo: Bool, currentBranch: String? = nil) {
+        self.name = name
+        self.path = path
+        self.isGitRepo = isGitRepo
+        self.currentBranch = currentBranch
+    }
 }
 
 public struct BrowseDirectoryResponse: Codable, Sendable, Equatable {
