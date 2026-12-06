@@ -85,6 +85,7 @@ private enum ActiveModal: Identifiable {
     case newChat
     case newWorkspaceSession(WorkspaceRecord)
     case addWorkspace(preferredHostId: String?)
+    case editWorkspace(WorkspaceRecord)
     case pairHost
     case hostsManager
     case quickSwitcher
@@ -95,6 +96,7 @@ private enum ActiveModal: Identifiable {
         case .newChat: return "newChat"
         case .newWorkspaceSession(let ws): return "newWs:\(ws.id)"
         case .addWorkspace(let hostId): return "addWs:\(hostId ?? "any")"
+        case .editWorkspace(let ws): return "editWs:\(ws.id)"
         case .pairHost: return "pairHost"
         case .hostsManager: return "hosts"
         case .quickSwitcher: return "quick"
@@ -115,6 +117,8 @@ struct OverviewWorkspaceView: View {
     @State private var selectedHostFilterId: String? = nil
     @State private var showDiffInspector = false
     @State private var activeModal: ActiveModal?
+    @State private var renamingSession: ScopedSession?
+    @State private var deletingSession: ScopedSession?
 
     private var windowTitle: String {
         if let fixedHostId, let host = manager.host(for: fixedHostId) {
@@ -133,6 +137,9 @@ struct OverviewWorkspaceView: View {
                 onNewChat: { activeModal = .newChat },
                 onNewWorkspaceSession: { ws in activeModal = .newWorkspaceSession(ws) },
                 onAddWorkspace: { preferred in activeModal = .addWorkspace(preferredHostId: preferred) },
+                onEditWorkspace: { ws in activeModal = .editWorkspace(ws) },
+                onRenameSession: { sess in renamingSession = sess },
+                onDeleteSession: { sess in deletingSession = sess },
                 onOpenHostWindow: openHostWindowAction
             )
             .navigationSplitViewColumnWidth(
@@ -158,7 +165,17 @@ struct OverviewWorkspaceView: View {
                 ConversationCanvasView(
                     manager: manager,
                     scopedId: selectedSession,
-                    onToggleDiff: { showDiffInspector.toggle() }
+                    onToggleDiff: { showDiffInspector.toggle() },
+                    onRenameSession: {
+                        if let sess = manager.allScopedSessions.first(where: { $0.id == selectedSession }) {
+                            renamingSession = sess
+                        }
+                    },
+                    onDeleteSession: {
+                        if let sess = manager.allScopedSessions.first(where: { $0.id == selectedSession }) {
+                            deletingSession = sess
+                        }
+                    }
                 )
             } else if manager.hosts.isEmpty {
                 ContentUnavailableView {
@@ -223,6 +240,8 @@ struct OverviewWorkspaceView: View {
                 }
             case .addWorkspace(let preferredHostId):
                 AddWorkspaceSheet(manager: manager, preferredHostId: preferredHostId)
+            case .editWorkspace(let ws):
+                AddWorkspaceSheet(manager: manager, editingWorkspace: ws)
             case .pairHost:
                 PairHostSheet(manager: manager)
             case .hostsManager:
@@ -247,6 +266,22 @@ struct OverviewWorkspaceView: View {
                 ApprovalDetailSheet(manager: manager, approval: approval)
             }
         }
+        .onChange(of: manager.allScopedSessions.map(\.id)) { _, validIds in
+            if let current = selectedSession, !validIds.contains(current) {
+                selectedSession = nil
+                showDiffInspector = false
+            }
+        }
+        .modifier(ConversationActionsPresenter(
+            manager: manager,
+            renamingSession: $renamingSession,
+            deletingSession: $deletingSession
+        ) { deletedId in
+            if selectedSession == deletedId {
+                selectedSession = nil
+                showDiffInspector = false
+            }
+        })
     }
 
     private var openHostWindowAction: ((String) -> Void)? {
@@ -491,6 +526,8 @@ struct AdaptiveMobileRootView: View {
     @State private var selectedChatSession: ScopedSessionID?
     @State private var showDiffSheet = false
     @State private var activeModal: ActiveModal?
+    @State private var renamingSession: ScopedSession?
+    @State private var deletingSession: ScopedSession?
 
     enum MobileTab {
         case workspace
@@ -511,7 +548,10 @@ struct AdaptiveMobileRootView: View {
                             scope: .workspacesOnly,
                             onNewChat: { activeModal = .newChat },
                             onNewWorkspaceSession: { ws in activeModal = .newWorkspaceSession(ws) },
-                            onAddWorkspace: { preferred in activeModal = .addWorkspace(preferredHostId: preferred) }
+                            onAddWorkspace: { preferred in activeModal = .addWorkspace(preferredHostId: preferred) },
+                            onEditWorkspace: { ws in activeModal = .editWorkspace(ws) },
+                            onRenameSession: { sess in renamingSession = sess },
+                            onDeleteSession: { sess in deletingSession = sess }
                         )
                         .navigationTitle("Workspace")
                         .navigationDestination(item: $selectedWorkspaceSession) { sid in
@@ -530,7 +570,10 @@ struct AdaptiveMobileRootView: View {
                             scope: .chatsOnly,
                             onNewChat: { activeModal = .newChat },
                             onNewWorkspaceSession: { ws in activeModal = .newWorkspaceSession(ws) },
-                            onAddWorkspace: { preferred in activeModal = .addWorkspace(preferredHostId: preferred) }
+                            onAddWorkspace: { preferred in activeModal = .addWorkspace(preferredHostId: preferred) },
+                            onEditWorkspace: { ws in activeModal = .editWorkspace(ws) },
+                            onRenameSession: { sess in renamingSession = sess },
+                            onDeleteSession: { sess in deletingSession = sess }
                         )
                         .navigationTitle("Chat")
                         .navigationDestination(item: $selectedChatSession) { sid in
@@ -573,6 +616,8 @@ struct AdaptiveMobileRootView: View {
                         }
                     case .addWorkspace(let preferredHostId):
                         AddWorkspaceSheet(manager: manager, preferredHostId: preferredHostId)
+                    case .editWorkspace(let ws):
+                        AddWorkspaceSheet(manager: manager, editingWorkspace: ws)
                     case .pairHost:
                         PairHostSheet(manager: manager)
                     case .approvalDetail(let approval):
@@ -581,6 +626,30 @@ struct AdaptiveMobileRootView: View {
                         EmptyView()
                     }
                 }
+                .onChange(of: manager.allScopedSessions.map(\.id)) { _, validIds in
+                    if let wsSid = selectedWorkspaceSession, !validIds.contains(wsSid) {
+                        selectedWorkspaceSession = nil
+                        showDiffSheet = false
+                    }
+                    if let chatSid = selectedChatSession, !validIds.contains(chatSid) {
+                        selectedChatSession = nil
+                        showDiffSheet = false
+                    }
+                }
+                .modifier(ConversationActionsPresenter(
+                    manager: manager,
+                    renamingSession: $renamingSession,
+                    deletingSession: $deletingSession
+                ) { deletedId in
+                    if selectedWorkspaceSession == deletedId {
+                        selectedWorkspaceSession = nil
+                        showDiffSheet = false
+                    }
+                    if selectedChatSession == deletedId {
+                        selectedChatSession = nil
+                        showDiffSheet = false
+                    }
+                })
             }
         }
     }
@@ -590,7 +659,17 @@ struct AdaptiveMobileRootView: View {
         ConversationCanvasView(
             manager: manager,
             scopedId: sid,
-            onToggleDiff: { showDiffSheet = true }
+            onToggleDiff: { showDiffSheet = true },
+            onRenameSession: {
+                if let sess = manager.allScopedSessions.first(where: { $0.id == sid }) {
+                    renamingSession = sess
+                }
+            },
+            onDeleteSession: {
+                if let sess = manager.allScopedSessions.first(where: { $0.id == sid }) {
+                    deletingSession = sess
+                }
+            }
         )
         .toolbar(.hidden, for: .tabBar)
         .sheet(isPresented: $showDiffSheet) {
@@ -612,3 +691,151 @@ struct AdaptiveMobileRootView: View {
     }
 }
 #endif
+
+private struct ConversationActionsPresenter: ViewModifier {
+    let manager: MultiHostManager
+    @Binding var renamingSession: ScopedSession?
+    @Binding var deletingSession: ScopedSession?
+    let onDeleted: (ScopedSessionID) -> Void
+
+    @State private var deleteError: String?
+    @State private var isDeleting = false
+
+    private var deleteAlertBinding: Binding<Bool> {
+        Binding(
+            get: { deletingSession != nil },
+            set: { if !$0 { deletingSession = nil } }
+        )
+    }
+
+    private var deleteErrorBinding: Binding<Bool> {
+        Binding(
+            get: { deleteError != nil },
+            set: { if !$0 { deleteError = nil } }
+        )
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(item: $renamingSession) { session in
+                RenameConversationSheet(manager: manager, session: session)
+            }
+            .alert(
+                "Delete '\(deletingSession?.summary.title ?? "Conversation")'?",
+                isPresented: deleteAlertBinding
+            ) {
+                Button("Delete Conversation", role: .destructive) {
+                    guard let target = deletingSession, !isDeleting else { return }
+                    isDeleting = true
+                    Task {
+                        do {
+                            try await manager.deleteSession(target.id)
+                            await MainActor.run {
+                                isDeleting = false
+                                deletingSession = nil
+                                onDeleted(target.id)
+                            }
+                        } catch {
+                            await MainActor.run {
+                                isDeleting = false
+                                deletingSession = nil
+                                deleteError = error.localizedDescription
+                            }
+                        }
+                    }
+                }
+                Button("Cancel", role: .cancel) {
+                    deletingSession = nil
+                }
+            } message: {
+                let title = deletingSession?.summary.title ?? "this conversation"
+                Text("This removes '\(title)' and its Relativity transcript from this host. Project files and Git worktrees are kept.")
+            }
+            .alert("Could Not Delete Conversation", isPresented: deleteErrorBinding) {
+                Button("OK", role: .cancel) { deleteError = nil }
+            } message: {
+                Text(deleteError ?? "Unknown error")
+            }
+    }
+}
+
+private struct RenameConversationSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let manager: MultiHostManager
+    let session: ScopedSession
+
+    @State private var titleDraft: String
+    @State private var errorMessage: String?
+    @State private var isSaving = false
+    @FocusState private var isTitleFocused: Bool
+
+    init(manager: MultiHostManager, session: ScopedSession) {
+        self.manager = manager
+        self.session = session
+        _titleDraft = State(initialValue: session.summary.title)
+    }
+
+    private var trimmedTitle: String {
+        titleDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Conversation Title") {
+                    TextField("Title", text: $titleDraft)
+                        .focused($isTitleFocused)
+                }
+
+                if let errorMessage {
+                    Text(errorMessage)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+            }
+            .formStyle(.grouped)
+            .navigationTitle("Rename Conversation")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(isSaving ? "Saving..." : "Save") {
+                        saveRename()
+                    }
+                    .disabled(trimmedTitle.isEmpty || isSaving)
+                }
+            }
+            .onAppear {
+                isTitleFocused = true
+            }
+        }
+        #if os(macOS)
+        .frame(minWidth: 380, minHeight: 190)
+        #endif
+    }
+
+    private func saveRename() {
+        let nextTitle = trimmedTitle
+        guard !nextTitle.isEmpty, !isSaving else { return }
+        isSaving = true
+        errorMessage = nil
+        Task {
+            do {
+                try await manager.renameSession(session.id, title: nextTitle)
+                await MainActor.run {
+                    isSaving = false
+                    dismiss()
+                }
+            } catch {
+                await MainActor.run {
+                    isSaving = false
+                    errorMessage = error.localizedDescription
+                }
+            }
+        }
+    }
+}

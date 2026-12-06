@@ -5,6 +5,7 @@ struct AddWorkspaceSheet: View {
     @Environment(\.dismiss) private var dismiss
     let manager: MultiHostManager
     let preferredHostId: String?
+    let editingWorkspace: WorkspaceRecord?
 
     @State private var selectedHostId: String
     @State private var workspaceName: String = ""
@@ -32,24 +33,47 @@ struct AddWorkspaceSheet: View {
         case filter
     }
 
-    init(manager: MultiHostManager, preferredHostId: String? = nil) {
+    init(
+        manager: MultiHostManager,
+        preferredHostId: String? = nil,
+        editingWorkspace: WorkspaceRecord? = nil
+    ) {
         self.manager = manager
         self.preferredHostId = preferredHostId
+        self.editingWorkspace = editingWorkspace
 
-        let initialHost: String = {
-            if let preferredHostId,
-               manager.hosts.contains(where: { $0.id == preferredHostId }),
-               manager.hostStates[preferredHostId]?.isConnected == true {
-                return preferredHostId
-            }
-            if let firstOnline = manager.hosts.first(where: {
-                manager.hostStates[$0.id]?.isConnected == true
-            })?.id {
-                return firstOnline
-            }
-            return preferredHostId ?? manager.hosts.first?.id ?? ""
-        }()
-        _selectedHostId = State(initialValue: initialHost)
+        if let editingWorkspace {
+            _selectedHostId = State(initialValue: editingWorkspace.hostId)
+            _workspaceName = State(initialValue: editingWorkspace.displayName)
+            _lastAutoSuggestedName = State(initialValue: editingWorkspace.displayName)
+            _hasCustomName = State(initialValue: true)
+            _directories = State(initialValue: editingWorkspace.directories)
+        } else {
+            let initialHost: String = {
+                if let preferredHostId,
+                   manager.hosts.contains(where: { $0.id == preferredHostId }),
+                   manager.hostStates[preferredHostId]?.isConnected == true {
+                    return preferredHostId
+                }
+                if let firstOnline = manager.hosts.first(where: {
+                    manager.hostStates[$0.id]?.isConnected == true
+                })?.id {
+                    return firstOnline
+                }
+                return preferredHostId ?? manager.hosts.first?.id ?? ""
+            }()
+            _selectedHostId = State(initialValue: initialHost)
+        }
+    }
+
+    private var isEditing: Bool {
+        editingWorkspace != nil
+    }
+
+    private var initialBrowsePath: String? {
+        guard let primary = editingWorkspace?.primaryPath else { return nil }
+        let parent = URL(fileURLWithPath: primary).deletingLastPathComponent().path
+        return parent.isEmpty ? primary : parent
     }
 
     private var selectedHost: HostProfile? {
@@ -72,7 +96,11 @@ struct AddWorkspaceSheet: View {
     }
 
     private var canCreate: Bool {
-        selectedHost != nil && isSelectedHostOnline && !directories.isEmpty
+        if isEditing {
+            return !directories.isEmpty
+                && !workspaceName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        return selectedHost != nil && isSelectedHostOnline && !directories.isEmpty
     }
 
     var body: some View {
@@ -80,13 +108,13 @@ struct AddWorkspaceSheet: View {
         macContent
             .frame(minWidth: 580, idealWidth: 660, minHeight: 480, idealHeight: 560)
             .task(id: selectedHostId) {
-                await loadBrowse(path: nil, clearFilterOnSuccess: false)
+                await loadBrowse(path: initialBrowsePath, clearFilterOnSuccess: false)
             }
         #else
         iosContent
             .presentationDetents([.large])
             .task(id: selectedHostId) {
-                await loadBrowse(path: nil, clearFilterOnSuccess: false)
+                await loadBrowse(path: initialBrowsePath, clearFilterOnSuccess: false)
             }
         #endif
     }
@@ -98,7 +126,7 @@ struct AddWorkspaceSheet: View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(alignment: .center, spacing: 12) {
-                    Text("Add Workspace")
+                    Text(isEditing ? "Edit Workspace" : "Add Workspace")
                         .font(.system(size: 20, weight: .semibold))
 
                     Spacer()
@@ -136,7 +164,7 @@ struct AddWorkspaceSheet: View {
                 }
                 .relativityGlassButton(prominent: false)
 
-                Button("Create Workspace") {
+                Button(isEditing ? "Save Changes" : "Create Workspace") {
                     saveWorkspace()
                 }
                 .relativityGlassButton(prominent: true)
@@ -178,7 +206,7 @@ struct AddWorkspaceSheet: View {
                     .padding(.horizontal, 16)
                     .frame(maxHeight: .infinity)
             }
-            .navigationTitle("Add Workspace")
+            .navigationTitle(isEditing ? "Edit Workspace" : "Add Workspace")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -240,7 +268,7 @@ struct AddWorkspaceSheet: View {
                     Button {
                         saveWorkspace()
                     } label: {
-                        Text("Create Workspace")
+                        Text(isEditing ? "Save Changes" : "Create Workspace")
                             .font(.headline)
                             .frame(maxWidth: .infinity)
                             .frame(minHeight: 44)
@@ -279,9 +307,11 @@ struct AddWorkspaceSheet: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            Image(systemName: "chevron.up.chevron.down")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.secondary)
+            if !isEditing {
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
         }
         .padding(.horizontal, 12)
         #if os(iOS)
@@ -290,47 +320,51 @@ struct AddWorkspaceSheet: View {
         .frame(height: 32)
         #endif
         .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .relativityGlassCard(cornerRadius: 16, interactive: true)
+        .relativityGlassCard(cornerRadius: 16, interactive: !isEditing)
 
-        #if os(macOS)
-        MacAnchoredMenuButton(placement: .belowLeading, items: {
-            manager.hosts.map { host in
-                let st = manager.hostStates[host.id] ?? .disconnected
-                return .action(
-                    title: "\(host.displayName) — \(st.shortLabel)",
-                    symbol: st.isConnected ? "circle.fill" : "circle",
-                    isSelected: host.id == selectedHostId,
-                    isEnabled: st.isConnected
-                ) {
-                    switchHost(to: host.id)
-                }
-            }
-        }) {
+        if isEditing {
             pillLabel
-        }
-        .disabled(manager.hosts.isEmpty)
-        #else
-        Menu {
-            ForEach(manager.hosts) { host in
-                let st = manager.hostStates[host.id] ?? .disconnected
-                Button {
-                    switchHost(to: host.id)
-                } label: {
-                    HStack {
-                        Text("\(host.displayName) — \(st.shortLabel)")
-                        if host.id == selectedHostId {
-                            Image(systemName: "checkmark")
-                        }
+        } else {
+            #if os(macOS)
+            MacAnchoredMenuButton(placement: .belowLeading, items: {
+                manager.hosts.map { host in
+                    let st = manager.hostStates[host.id] ?? .disconnected
+                    return .action(
+                        title: "\(host.displayName) — \(st.shortLabel)",
+                        symbol: st.isConnected ? "circle.fill" : "circle",
+                        isSelected: host.id == selectedHostId,
+                        isEnabled: st.isConnected
+                    ) {
+                        switchHost(to: host.id)
                     }
                 }
-                .disabled(!st.isConnected)
+            }) {
+                pillLabel
             }
-        } label: {
-            pillLabel
+            .disabled(manager.hosts.isEmpty)
+            #else
+            Menu {
+                ForEach(manager.hosts) { host in
+                    let st = manager.hostStates[host.id] ?? .disconnected
+                    Button {
+                        switchHost(to: host.id)
+                    } label: {
+                        HStack {
+                            Text("\(host.displayName) — \(st.shortLabel)")
+                            if host.id == selectedHostId {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                    .disabled(!st.isConnected)
+                }
+            } label: {
+                pillLabel
+            }
+            .buttonStyle(.plain)
+            .disabled(manager.hosts.isEmpty)
+            #endif
         }
-        .buttonStyle(.plain)
-        .disabled(manager.hosts.isEmpty)
-        #endif
     }
 
     private var workspaceNameField: some View {
@@ -931,6 +965,7 @@ struct AddWorkspaceSheet: View {
     }
 
     private func resumeSuggestedNameIfEmpty() {
+        guard !isEditing else { return }
         if workspaceName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             hasCustomName = false
             syncAutoNameIfNeeded()
@@ -968,21 +1003,30 @@ struct AddWorkspaceSheet: View {
 
     private func saveWorkspace() {
         guard canCreate else { return }
-        resumeSuggestedNameIfEmpty()
+        if !isEditing {
+            resumeSuggestedNameIfEmpty()
+        }
 
         let trimmed = workspaceName.trimmingCharacters(in: .whitespacesAndNewlines)
         let fallback = suggestedName(for: directories.first)
         let finalName = trimmed.isEmpty ? (fallback.isEmpty ? "Workspace" : fallback) : trimmed
 
-        let record = WorkspaceRecord(
-            hostId: selectedHostId,
-            displayName: finalName,
-            directories: directories,
-            accentColor: selectedHost?.accentColor ?? .blue
-        )
-
         do {
-            try manager.upsertWorkspace(record)
+            if let existing = editingWorkspace {
+                try manager.updateWorkspace(
+                    id: existing.id,
+                    displayName: finalName,
+                    directories: directories
+                )
+            } else {
+                let record = WorkspaceRecord(
+                    hostId: selectedHostId,
+                    displayName: finalName,
+                    directories: directories,
+                    accentColor: selectedHost?.accentColor ?? .blue
+                )
+                try manager.upsertWorkspace(record)
+            }
             dismiss()
         } catch {
             saveError = error.localizedDescription

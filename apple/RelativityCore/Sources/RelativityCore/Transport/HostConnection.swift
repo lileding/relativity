@@ -6,6 +6,7 @@ public enum HostEvent: Sendable {
     case hostInfoLoaded(hostId: String, info: HostInfo)
     case sessionsLoaded(hostId: String, sessions: [SessionSummary], pendingApprovals: [ScopedApproval])
     case sessionSummaryChanged(hostId: String, session: SessionSummary)
+    case sessionDeleted(hostId: String, sessionId: String)
     case sessionUpdate(hostId: String, envelope: SessionUpdateEnvelope)
     case permissionRequested(approval: ScopedApproval)
     case permissionResolved(hostId: String, approvalId: String, sessionId: String, optionId: String?)
@@ -320,6 +321,27 @@ public actor HostConnection {
     public func closeSession(sessionId: String) async throws {
         _ = try await call(
             method: "session/close",
+            params: .object(["sessionId": .string(sessionId)])
+        )
+    }
+
+    public func renameSession(sessionId: String, title: String) async throws -> SessionSummary {
+        let res = try await call(
+            method: "x-relativity/session.rename",
+            params: .object([
+                "sessionId": .string(sessionId),
+                "title": .string(title)
+            ])
+        )
+        guard let sessionVal = res["session"] else {
+            throw HostConnectionError.rpc(RpcError(code: -32603, message: "missing session in rename response"))
+        }
+        return try ACPCodec.decodeValue(SessionSummary.self, from: sessionVal)
+    }
+
+    public func deleteSession(sessionId: String) async throws {
+        _ = try await call(
+            method: "x-relativity/session.delete",
             params: .object(["sessionId": .string(sessionId)])
         )
     }
@@ -688,6 +710,10 @@ public actor HostConnection {
             if let sessVal = params["session"],
                let summary = try? ACPCodec.decodeValue(SessionSummary.self, from: sessVal) {
                 await onEvent(.sessionSummaryChanged(hostId: hostId, session: summary))
+            }
+        case "x-relativity/session.deleted":
+            if let sessionId = params["sessionId"]?.stringValue {
+                await onEvent(.sessionDeleted(hostId: hostId, sessionId: sessionId))
             }
         case "x-relativity/permission.requested":
             if let approvalId = params["approvalId"]?.stringValue,

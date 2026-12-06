@@ -19,9 +19,6 @@ public struct TranscriptMarkdown: View {
     private static func makeTheme(onCopyCode: @escaping (String) -> Void) -> Theme {
         #if os(macOS)
         let proseFontSize: CGFloat = 15
-        let cellMaxWidth: CGFloat = 280
-        #else
-        let cellMaxWidth: CGFloat = 220
         #endif
 
         return Theme()
@@ -123,27 +120,11 @@ public struct TranscriptMarkdown: View {
                     .markdownMargin(top: 4, bottom: 12)
             }
             .table { configuration in
-                RelativityTableContainerView(configuration: configuration)
-                    .markdownMargin(top: 6, bottom: 12)
-            }
-            .tableCell { configuration in
-                configuration.label
-                    .markdownTextStyle {
-                        if configuration.row == 0 {
-                            FontWeight(.semibold)
-                        }
-                        #if os(macOS)
-                        FontSize(14)
-                        #else
-                        FontSize(.em(0.94))
-                        #endif
-                        BackgroundColor(nil)
-                    }
-                    .relativeLineSpacing(.em(0.22))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: cellMaxWidth)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
+                RelativityGFMTableView(
+                    markdown: configuration.content.renderMarkdown(),
+                    fallbackLabel: configuration.label
+                )
+                .markdownMargin(top: 6, bottom: 12)
             }
             .thematicBreak {
                 Divider()
@@ -152,30 +133,464 @@ public struct TranscriptMarkdown: View {
     }
 }
 
-private struct RelativityTableContainerView: View {
+struct ParsedGFMTable: Equatable {
+    let alignments: [HorizontalAlignment]
+    let rows: [[String]]
+
+    var columnCount: Int { alignments.count }
+    var rowCount: Int { rows.count }
+}
+
+enum GFMTableParser {
+    static func parse(_ rawMarkdown: String) -> ParsedGFMTable? {
+        let lines = rawMarkdown
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+
+        guard lines.count >= 2 else { return nil }
+
+        let headerCells = splitRow(lines[0])
+        let delimiterCells = splitRow(lines[1])
+        guard !headerCells.isEmpty,
+              delimiterCells.count == headerCells.count,
+              delimiterCells.allSatisfy(isDelimiterCell) else {
+            return nil
+        }
+
+        let alignments = delimiterCells.map(parseAlignment)
+        let colCount = alignments.count
+
+        var rows: [[String]] = [normalizeRow(headerCells, count: colCount)]
+        for line in lines.dropFirst(2) {
+            let cells = splitRow(line)
+            if !cells.isEmpty {
+                rows.append(normalizeRow(cells, count: colCount))
+            }
+        }
+        return ParsedGFMTable(alignments: alignments, rows: rows)
+    }
+
+    private static func normalizeRow(_ cells: [String], count: Int) -> [String] {
+        if cells.count == count {
+            return cells
+        }
+        if cells.count > count {
+            return Array(cells.prefix(count))
+        }
+        return cells + Array(repeating: "", count: count - cells.count)
+    }
+
+    private static func isDelimiterCell(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return false }
+        var body = trimmed
+        if body.hasPrefix(":") { body.removeFirst() }
+        if body.hasSuffix(":") { body.removeLast() }
+        return !body.isEmpty && body.allSatisfy { $0 == "-" }
+    }
+
+    private static func parseAlignment(_ raw: String) -> HorizontalAlignment {
+        let trimmed = raw.trimmingCharacters(in: .whitespaces)
+        let left = trimmed.hasPrefix(":")
+        let right = trimmed.hasSuffix(":")
+        if left && right { return .center }
+        if right { return .trailing }
+        return .leading
+    }
+
+    private static func splitRow(_ line: String) -> [String] {
+        var trimmed = line.trimmingCharacters(in: .whitespaces)
+        if trimmed.hasPrefix("|") {
+            trimmed.removeFirst()
+        }
+        if trimmed.hasSuffix("|") && !trimmed.hasSuffix("\\|") {
+            trimmed.removeLast()
+        }
+
+        var cells: [String] = []
+        var current = ""
+        var inBackticks = false
+        var escaped = false
+
+        for ch in trimmed {
+            if escaped {
+                if ch == "|" {
+                    current.append("|")
+                } else {
+                    current.append("\\")
+                    current.append(ch)
+                }
+                escaped = false
+                continue
+            }
+            if ch == "\\" {
+                escaped = true
+                continue
+            }
+            if ch == "`" {
+                inBackticks.toggle()
+                current.append(ch)
+                continue
+            }
+            if ch == "|" && !inBackticks {
+                cells.append(current.trimmingCharacters(in: .whitespaces))
+                current = ""
+            } else {
+                current.append(ch)
+            }
+        }
+        if escaped {
+            current.append("\\")
+        }
+        cells.append(current.trimmingCharacters(in: .whitespaces))
+        return cells
+    }
+}
+
+private struct RelativityGFMTableView: View {
     @Environment(\.displayScale) private var displayScale
-    let configuration: BlockConfiguration
+
+    let markdown: String
+    let fallbackLabel: BlockConfiguration.Label
 
     private var hairlineWidth: CGFloat {
         1.0 / max(displayScale, 1.0)
     }
 
+    private var parsedTable: ParsedGFMTable? {
+        GFMTableParser.parse(markdown)
+    }
+
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: true) {
-            configuration.label
-                .fixedSize(horizontal: false, vertical: true)
-                .markdownTableBorderStyle(
-                    TableBorderStyle(.allBorders, color: Color.primary.opacity(0.14), strokeStyle: StrokeStyle(lineWidth: hairlineWidth))
+        if let table = parsedTable, table.columnCount > 0, table.rowCount > 0 {
+            ViewThatFits(in: .horizontal) {
+                decoratedTable(table: table, scrollable: false)
+
+                ScrollView(.horizontal, showsIndicators: true) {
+                    decoratedTable(table: table, scrollable: true)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.14), lineWidth: hairlineWidth)
                 )
-                .markdownTableBackgroundStyle(
-                    .alternatingRows(Color.clear, Color.primary.opacity(0.025), header: Color.primary.opacity(0.06))
-                )
+            }
+        } else {
+            ScrollView(.horizontal, showsIndicators: true) {
+                fallbackLabel
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func decoratedTable(table: ParsedGFMTable, scrollable: Bool) -> some View {
+        ExplicitTableLayout(
+            rowCount: table.rowCount,
+            columnCount: table.columnCount,
+            alignments: table.alignments,
+            borderWidth: hairlineWidth,
+            scrollable: scrollable
+        ) {
+            ForEach(0..<table.rowCount, id: \.self) { row in
+                Rectangle()
+                    .fill(rowBackgroundColor(row: row))
+            }
+
+            ForEach(0..<table.rowCount, id: \.self) { row in
+                ForEach(0..<table.columnCount, id: \.self) { col in
+                    TableCellContentView(
+                        text: table.rows[row][col],
+                        isHeader: row == 0,
+                        alignment: table.alignments[col]
+                    )
+                }
+            }
+
+            if table.rowCount > 1 {
+                ForEach(0..<(table.rowCount - 1), id: \.self) { _ in
+                    Rectangle()
+                        .fill(Color.primary.opacity(0.14))
+                }
+            }
+
+            if table.columnCount > 1 {
+                ForEach(0..<(table.columnCount - 1), id: \.self) { _ in
+                    Rectangle()
+                        .fill(Color.primary.opacity(0.14))
+                }
+            }
         }
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(Color.primary.opacity(0.14), lineWidth: hairlineWidth)
         )
+    }
+
+    private func rowBackgroundColor(row: Int) -> Color {
+        if row == 0 {
+            return Color.primary.opacity(0.06)
+        }
+        return row % 2 == 1 ? Color.clear : Color.primary.opacity(0.025)
+    }
+}
+
+private struct TableCellContentView: View {
+    let text: String
+    let isHeader: Bool
+    let alignment: HorizontalAlignment
+
+    private var textAlignment: TextAlignment {
+        switch alignment {
+        case .center: return .center
+        case .trailing: return .trailing
+        default: return .leading
+        }
+    }
+
+    var body: some View {
+        Markdown(text.isEmpty ? " " : text)
+            .markdownTheme(cellTheme)
+            .multilineTextAlignment(textAlignment)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .textSelection(.enabled)
+    }
+
+    private var cellTheme: Theme {
+        Theme()
+            .text {
+                ForegroundColor(.primary)
+                BackgroundColor(nil)
+                if isHeader {
+                    FontWeight(.semibold)
+                }
+                #if os(macOS)
+                FontSize(14)
+                #else
+                FontSize(.em(0.94))
+                #endif
+            }
+            .code {
+                FontFamilyVariant(.monospaced)
+                FontSize(.em(0.90))
+                ForegroundColor(.primary)
+                BackgroundColor(Color.primary.opacity(0.06))
+            }
+            .strong {
+                FontWeight(.semibold)
+            }
+            .link {
+                ForegroundColor(.accentColor)
+            }
+            .paragraph { configuration in
+                configuration.label
+                    .fixedSize(horizontal: false, vertical: true)
+                    .relativeLineSpacing(.em(0.22))
+                    .markdownMargin(top: 0, bottom: 0)
+            }
+    }
+}
+
+private struct ExplicitTableLayout: Layout {
+    let rowCount: Int
+    let columnCount: Int
+    let alignments: [HorizontalAlignment]
+    let borderWidth: CGFloat
+    let scrollable: Bool
+
+    private struct TableMetrics {
+        let columnWidths: [CGFloat]
+        let rowHeights: [CGFloat]
+        let totalWidth: CGFloat
+        let totalHeight: CGFloat
+    }
+
+    func sizeThatFits(
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) -> CGSize {
+        let metrics = computeMetrics(proposedWidth: proposal.width, subviews: subviews)
+        return CGSize(width: metrics.totalWidth, height: metrics.totalHeight)
+    }
+
+    func placeSubviews(
+        in bounds: CGRect,
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) {
+        let metrics = computeMetrics(proposedWidth: bounds.width, subviews: subviews)
+        let rowDividerStart = rowCount + rowCount * columnCount
+        let colDividerStart = rowDividerStart + max(0, rowCount - 1)
+
+        var yCursor = bounds.minY + borderWidth
+        for row in 0..<rowCount {
+            let rowHeight = metrics.rowHeights[row]
+            if row < subviews.count {
+                subviews[row].place(
+                    at: CGPoint(x: bounds.minX, y: yCursor),
+                    anchor: .topLeading,
+                    proposal: ProposedViewSize(width: metrics.totalWidth, height: rowHeight)
+                )
+            }
+
+            var xCursor = bounds.minX + borderWidth
+            for col in 0..<columnCount {
+                let colWidth = metrics.columnWidths[col]
+                let cellIndex = rowCount + row * columnCount + col
+                if cellIndex < subviews.count {
+                    let align = col < alignments.count ? alignments[col] : .leading
+                    let (anchor, anchorX): (UnitPoint, CGFloat) = {
+                        switch align {
+                        case .center:
+                            return (.top, xCursor + colWidth / 2)
+                        case .trailing:
+                            return (.topTrailing, xCursor + colWidth)
+                        default:
+                            return (.topLeading, xCursor)
+                        }
+                    }()
+                    subviews[cellIndex].place(
+                        at: CGPoint(x: anchorX, y: yCursor),
+                        anchor: anchor,
+                        proposal: ProposedViewSize(width: colWidth, height: nil)
+                    )
+                }
+                xCursor += colWidth + borderWidth
+            }
+
+            if row < rowCount - 1 {
+                let divIndex = rowDividerStart + row
+                if divIndex < subviews.count {
+                    subviews[divIndex].place(
+                        at: CGPoint(x: bounds.minX, y: yCursor + rowHeight),
+                        anchor: .topLeading,
+                        proposal: ProposedViewSize(width: metrics.totalWidth, height: borderWidth)
+                    )
+                }
+            }
+            yCursor += rowHeight + borderWidth
+        }
+
+        if columnCount > 1 {
+            var xDivider = bounds.minX + borderWidth
+            for col in 0..<(columnCount - 1) {
+                xDivider += metrics.columnWidths[col]
+                let divIndex = colDividerStart + col
+                if divIndex < subviews.count {
+                    subviews[divIndex].place(
+                        at: CGPoint(x: xDivider, y: bounds.minY),
+                        anchor: .topLeading,
+                        proposal: ProposedViewSize(width: borderWidth, height: metrics.totalHeight)
+                    )
+                }
+                xDivider += borderWidth
+            }
+        }
+    }
+
+    private func computeMetrics(proposedWidth: CGFloat?, subviews: Subviews) -> TableMetrics {
+        guard rowCount > 0, columnCount > 0 else {
+            return TableMetrics(columnWidths: [], rowHeights: [], totalWidth: 0, totalHeight: 0)
+        }
+
+        #if os(macOS)
+        let minColWidth: CGFloat = 88
+        let minFloorCap: CGFloat = 144
+        let maxNaturalColWidth: CGFloat = 380
+        let scrollableMaxColWidth: CGFloat = 280
+        #else
+        let minColWidth: CGFloat = 78
+        let minFloorCap: CGFloat = 116
+        let maxNaturalColWidth: CGFloat = 260
+        let scrollableMaxColWidth: CGFloat = 220
+        #endif
+
+        var natural = Array(repeating: minColWidth, count: columnCount)
+        for row in 0..<rowCount {
+            for col in 0..<columnCount {
+                let idx = rowCount + row * columnCount + col
+                guard idx < subviews.count else { continue }
+                let intrinsic = ceil(subviews[idx].sizeThatFits(.unspecified).width)
+                natural[col] = max(natural[col], min(intrinsic, maxNaturalColWidth))
+            }
+        }
+
+        let floorWidths = natural.map { min($0, minFloorCap) }
+        let borderTotal = CGFloat(columnCount + 1) * borderWidth
+        let minTotalWidth = floorWidths.reduce(0, +) + borderTotal
+        let naturalTotalWidth = natural.reduce(0, +) + borderTotal
+
+        let columnWidths: [CGFloat]
+        if scrollable {
+            columnWidths = (0..<columnCount).map { col in
+                min(max(natural[col], floorWidths[col]), scrollableMaxColWidth)
+            }
+        } else if let avail = proposedWidth, avail.isFinite {
+            if avail <= minTotalWidth {
+                columnWidths = floorWidths
+            } else if avail >= naturalTotalWidth {
+                let extra = avail - naturalTotalWidth
+                let sumNatural = max(natural.reduce(0, +), 1)
+                columnWidths = natural.map { w in
+                    floor(w + extra * (w / sumNatural))
+                }
+            } else {
+                let targetInner = avail - borderTotal
+                columnWidths = distributeProportionally(
+                    targetTotal: targetInner,
+                    weights: natural,
+                    floors: floorWidths
+                )
+            }
+        } else {
+            // Probed with .unspecified by ViewThatFits: report minimum readable width so fitting tables don't trigger scrollbars.
+            columnWidths = floorWidths
+        }
+
+        var rowHeights = Array(repeating: CGFloat(32), count: rowCount)
+        for row in 0..<rowCount {
+            var maxH: CGFloat = 32
+            for col in 0..<columnCount {
+                let idx = rowCount + row * columnCount + col
+                guard idx < subviews.count else { continue }
+                let measured = subviews[idx].sizeThatFits(
+                    ProposedViewSize(width: columnWidths[col], height: nil)
+                )
+                maxH = max(maxH, ceil(measured.height))
+            }
+            rowHeights[row] = maxH
+        }
+
+        let totalWidth = columnWidths.reduce(0, +) + borderTotal
+        let totalHeight = rowHeights.reduce(0, +) + CGFloat(rowCount + 1) * borderWidth
+        return TableMetrics(
+            columnWidths: columnWidths,
+            rowHeights: rowHeights,
+            totalWidth: totalWidth,
+            totalHeight: totalHeight
+        )
+    }
+
+    private func distributeProportionally(
+        targetTotal: CGFloat,
+        weights: [CGFloat],
+        floors: [CGFloat]
+    ) -> [CGFloat] {
+        let floorSum = floors.reduce(0, +)
+        let extra = max(0, targetTotal - floorSum)
+        let deltas = zip(weights, floors).map { max(0, $0 - $1) }
+        let deltaSum = deltas.reduce(0, +)
+        guard deltaSum > 0 else {
+            return floors
+        }
+        return zip(floors, deltas).map { floorVal, delta in
+            floor(floorVal + extra * (delta / deltaSum))
+        }
     }
 }
 

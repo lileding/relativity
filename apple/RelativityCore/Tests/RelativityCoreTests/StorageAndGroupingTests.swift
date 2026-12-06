@@ -147,4 +147,51 @@ final class StorageAndGroupingTests: XCTestCase {
         XCTAssertEqual(loaded.first?.displayName, "Local Workspace")
         XCTAssertEqual(store2.defaultChatHostId, "h-mac")
     }
+
+    func testUpdateWorkspacePreservesMetadataAndRejectsTombstoned() throws {
+        let topo = WorkspaceTopologyStore(backend: InMemoryKVBackend())
+        let original = WorkspaceRecord(
+            id: "ws-edit",
+            hostId: "h-dfly",
+            displayName: "Original",
+            directories: [WorkspaceDirectory(path: "/home/dev/proj-a")],
+            accentColor: .purple,
+            icon: "terminal.fill",
+            pinned: true,
+            sortOrder: 3,
+            defaultExecutionMode: .worktree,
+            defaultHarnessId: "agy"
+        )
+        try topo.upsertWorkspace(original)
+
+        let updated = try topo.updateWorkspace(
+            id: "ws-edit",
+            displayName: "Renamed Kernel",
+            directories: [
+                WorkspaceDirectory(path: "/home/dev/proj-b"),
+                WorkspaceDirectory(path: "/home/dev/proj-a")
+            ]
+        )
+        XCTAssertEqual(updated.id, "ws-edit")
+        XCTAssertEqual(updated.hostId, "h-dfly")
+        XCTAssertEqual(updated.displayName, "Renamed Kernel")
+        XCTAssertEqual(updated.directories.map(\.normalizedPath), ["/home/dev/proj-b", "/home/dev/proj-a"])
+        XCTAssertEqual(updated.accentColor, .purple)
+        XCTAssertEqual(updated.icon, "terminal.fill")
+        XCTAssertTrue(updated.pinned)
+        XCTAssertEqual(updated.sortOrder, 3)
+        XCTAssertEqual(updated.defaultExecutionMode, .worktree)
+        XCTAssertEqual(updated.defaultHarnessId, "agy")
+
+        try topo.deleteWorkspace(id: "ws-edit")
+        XCTAssertThrowsError(
+            try topo.updateWorkspace(
+                id: "ws-edit",
+                displayName: "Resurrect Attempt",
+                directories: [WorkspaceDirectory(path: "/home/dev/proj-b")]
+            )
+        ) { err in
+            XCTAssertEqual(err as? WorkspaceTopologyError, .notFound)
+        }
+    }
 }

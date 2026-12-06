@@ -203,6 +203,21 @@ public final class MultiHostManager {
         workspaces = topologyStore.loadActiveWorkspaces()
     }
 
+    @discardableResult
+    public func updateWorkspace(
+        id: String,
+        displayName: String,
+        directories: [WorkspaceDirectory]
+    ) throws -> WorkspaceRecord {
+        let updated = try topologyStore.updateWorkspace(
+            id: id,
+            displayName: displayName,
+            directories: directories
+        )
+        workspaces = topologyStore.loadActiveWorkspaces()
+        return updated
+    }
+
     public func deleteWorkspace(id: String) throws {
         try topologyStore.deleteWorkspace(id: id)
         workspaces = topologyStore.loadActiveWorkspaces()
@@ -363,6 +378,44 @@ public final class MultiHostManager {
         }
     }
 
+    public func renameSession(_ scopedId: ScopedSessionID, title: String) async throws {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw HostConnectionError.rpc(RpcError(code: -32602, message: "Title cannot be empty"))
+        }
+        guard let conn = connections[scopedId.hostId] else {
+            throw HostConnectionError.notConnected
+        }
+        let updated = try await conn.renameSession(sessionId: scopedId.sessionId, title: trimmed)
+        mergeSessionSummary(updated, forHost: scopedId.hostId)
+    }
+
+    public func deleteSession(_ scopedId: ScopedSessionID) async throws {
+        guard let conn = connections[scopedId.hostId] else {
+            throw HostConnectionError.notConnected
+        }
+        try await conn.deleteSession(sessionId: scopedId.sessionId)
+        purgeLocalSession(scopedId)
+    }
+
+    private func purgeLocalSession(_ scopedId: ScopedSessionID) {
+        unsubscribeTasks[scopedId]?.cancel()
+        unsubscribeTasks.removeValue(forKey: scopedId)
+        var list = sessionsByHost[scopedId.hostId] ?? []
+        list.removeAll(where: { $0.sessionId == scopedId.sessionId })
+        sessionsByHost[scopedId.hostId] = list
+        cacheStore.saveSessions(list, forHost: scopedId.hostId)
+        timelines.removeValue(forKey: scopedId)
+        lastSeqBySession.removeValue(forKey: scopedId)
+        availableCommands.removeValue(forKey: scopedId)
+        contextUsage.removeValue(forKey: scopedId)
+        pendingApprovals.removeAll(where: { $0.hostId == scopedId.hostId && $0.sessionId == scopedId.sessionId })
+        cacheStore.deleteTimeline(for: scopedId)
+        if activeSessionId == scopedId {
+            activeSessionId = nil
+        }
+    }
+
     public func setMode(on scopedId: ScopedSessionID, modeId: String) async throws {
         guard let conn = connections[scopedId.hostId] else {
             throw HostConnectionError.notConnected
@@ -447,6 +500,11 @@ public final class MultiHostManager {
         case .hostInfoLoaded(let hostId, let info):
             hostInfos[hostId] = info
         case .sessionsLoaded(let hostId, let sessions, let approvals):
+            let previousIds = Set((sessionsByHost[hostId] ?? []).map(\.sessionId))
+            let incomingIds = Set(sessions.map(\.sessionId))
+            for staleId in previousIds.subtracting(incomingIds) {
+                purgeLocalSession(ScopedSessionID(hostId: hostId, sessionId: staleId))
+            }
             sessionsByHost[hostId] = sessions
             cacheStore.saveSessions(sessions, forHost: hostId)
             pendingApprovals.removeAll(where: { $0.hostId == hostId })
@@ -455,6 +513,8 @@ public final class MultiHostManager {
             }
         case .sessionSummaryChanged(let hostId, let session):
             mergeSessionSummary(session, forHost: hostId)
+        case .sessionDeleted(let hostId, let sessionId):
+            purgeLocalSession(ScopedSessionID(hostId: hostId, sessionId: sessionId))
         case .sessionUpdate(let hostId, let envelope):
             applySessionUpdate(hostId: hostId, envelope: envelope)
         case .permissionRequested(let approval):
@@ -490,13 +550,9 @@ public final class MultiHostManager {
         }
 
         switch envelope.update {
-        case .sessionInfoUpdate(let title):
-            if let title,
-               var list = sessionsByHost[hostId],
-               let idx = list.firstIndex(where: { $0.sessionId == envelope.sessionId }) {
-                list[idx].title = title
-                sessionsByHost[hostId] = list
-            }
+        case .sessionInfoUpdate:
+            // Titles come from authoritative session summaries so user renames are never overwritten on replay.
+            break
         case .availableCommandsUpdate(let cmds):
             availableCommands[scopedId] = cmds
         case .usageUpdate(let used, let size):

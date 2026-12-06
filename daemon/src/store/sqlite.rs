@@ -138,6 +138,7 @@ impl SqliteStore {
                 worktree_branch TEXT,
                 worktree_base_ref TEXT,
                 title TEXT NOT NULL DEFAULT 'New Conversation',
+                user_title TEXT,
                 config_options_json TEXT,
                 modes_json TEXT,
                 run_state TEXT NOT NULL DEFAULT 'idle',
@@ -173,8 +174,27 @@ impl SqliteStore {
             );
 
             CREATE INDEX IF NOT EXISTS idx_approvals_pending ON pending_approvals(status, session_id);
+
+            CREATE TABLE IF NOT EXISTS deleted_sessions (
+                session_id TEXT PRIMARY KEY,
+                deleted_at TEXT NOT NULL
+            );
             "#,
         )?;
+        let mut has_user_title = false;
+        {
+            let mut stmt = conn.prepare("PRAGMA table_info(sessions)")?;
+            let cols = stmt.query_map([], |row| row.get::<_, String>(1))?;
+            for col in cols {
+                if col? == "user_title" {
+                    has_user_title = true;
+                    break;
+                }
+            }
+        }
+        if !has_user_title {
+            conn.execute("ALTER TABLE sessions ADD COLUMN user_title TEXT", [])?;
+        }
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
         })
@@ -272,6 +292,14 @@ impl SqliteStore {
             .filter(|s| !s.is_empty())
             .unwrap_or("New Conversation");
         let conn = self.conn.lock().unwrap();
+        let deleted: i64 = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM deleted_sessions WHERE session_id = ?1)",
+            params![session_id],
+            |r| r.get(0),
+        )?;
+        if deleted != 0 {
+            return Ok(false);
+        }
         let rows = conn.execute(
             r#"
             INSERT OR IGNORE INTO sessions (
@@ -284,6 +312,67 @@ impl SqliteStore {
         Ok(rows > 0)
     }
 
+    pub fn is_session_deleted(&self, session_id: &str) -> Result<bool, StoreError> {
+        let conn = self.conn.lock().unwrap();
+        let deleted: i64 = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM deleted_sessions WHERE session_id = ?1)",
+            params![session_id],
+            |r| r.get(0),
+        )?;
+        Ok(deleted != 0)
+    }
+
+    pub fn rename_session(
+        &self,
+        session_id: &str,
+        user_title: &str,
+    ) -> Result<Option<SessionSummary>, StoreError> {
+        let now = now_rfc3339();
+        {
+            let conn = self.conn.lock().unwrap();
+            let deleted: i64 = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM deleted_sessions WHERE session_id = ?1)",
+                params![session_id],
+                |r| r.get(0),
+            )?;
+            if deleted != 0 {
+                return Ok(None);
+            }
+            let updated = conn.execute(
+                "UPDATE sessions SET user_title = ?1, updated_at = ?2 WHERE session_id = ?3",
+                params![user_title, now, session_id],
+            )?;
+            if updated == 0 {
+                return Ok(None);
+            }
+        }
+        self.get_session(session_id)
+    }
+
+    pub fn delete_session(&self, session_id: &str) -> Result<bool, StoreError> {
+        let now = now_rfc3339();
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "DELETE FROM pending_approvals WHERE session_id = ?1",
+            params![session_id],
+        )?;
+        tx.execute(
+            "DELETE FROM session_events WHERE session_id = ?1",
+            params![session_id],
+        )?;
+        let removed = tx.execute(
+            "DELETE FROM sessions WHERE session_id = ?1",
+            params![session_id],
+        )?;
+        tx.execute(
+            "INSERT OR REPLACE INTO deleted_sessions (session_id, deleted_at) VALUES (?1, ?2)",
+            params![session_id, now],
+        )?;
+        tx.commit()?;
+        Ok(removed > 0)
+    }
+
     pub fn get_session(&self, session_id: &str) -> Result<Option<SessionSummary>, StoreError> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
@@ -291,7 +380,7 @@ impl SqliteStore {
             SELECT
                 s.session_id, s.harness_id, s.session_kind, s.workspace_id, s.execution_mode,
                 s.cwd, s.additional_directories_json, s.source_repo_path, s.worktree_branch, s.worktree_base_ref,
-                s.title, s.config_options_json, s.modes_json, s.run_state, s.latest_seq, s.closed,
+                COALESCE(s.user_title, s.title), s.config_options_json, s.modes_json, s.run_state, s.latest_seq, s.closed,
                 s.created_at, s.updated_at,
                 (SELECT COUNT(*) FROM pending_approvals p WHERE p.session_id = s.session_id AND p.status = 'pending')
             FROM sessions s
@@ -309,7 +398,7 @@ impl SqliteStore {
             SELECT
                 s.session_id, s.harness_id, s.session_kind, s.workspace_id, s.execution_mode,
                 s.cwd, s.additional_directories_json, s.source_repo_path, s.worktree_branch, s.worktree_base_ref,
-                s.title, s.config_options_json, s.modes_json, s.run_state, s.latest_seq, s.closed,
+                COALESCE(s.user_title, s.title), s.config_options_json, s.modes_json, s.run_state, s.latest_seq, s.closed,
                 s.created_at, s.updated_at,
                 (SELECT COUNT(*) FROM pending_approvals p WHERE p.session_id = s.session_id AND p.status = 'pending')
             FROM sessions s
@@ -320,7 +409,7 @@ impl SqliteStore {
             SELECT
                 s.session_id, s.harness_id, s.session_kind, s.workspace_id, s.execution_mode,
                 s.cwd, s.additional_directories_json, s.source_repo_path, s.worktree_branch, s.worktree_base_ref,
-                s.title, s.config_options_json, s.modes_json, s.run_state, s.latest_seq, s.closed,
+                COALESCE(s.user_title, s.title), s.config_options_json, s.modes_json, s.run_state, s.latest_seq, s.closed,
                 s.created_at, s.updated_at,
                 (SELECT COUNT(*) FROM pending_approvals p WHERE p.session_id = s.session_id AND p.status = 'pending')
             FROM sessions s
@@ -835,5 +924,31 @@ mod tests {
         let sess = store.get_session("s1").unwrap().unwrap();
         assert_eq!(sess.run_state, "idle");
         assert!(store.list_pending_approvals(None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn rename_persists_over_harness_title_and_delete_tombstones_rediscovery() {
+        let dir = tempdir().unwrap();
+        let store = SqliteStore::open(&dir.path().join("state.db")).unwrap();
+        store.upsert_session(&sample_session("s1")).unwrap();
+
+        let renamed = store.rename_session("s1", "My Custom Title").unwrap().unwrap();
+        assert_eq!(renamed.title, "My Custom Title");
+
+        // Harness auto-title updates must not override user_title.
+        store.update_session_title("s1", "Auto Harness Title").unwrap();
+        let fetched = store.get_session("s1").unwrap().unwrap();
+        assert_eq!(fetched.title, "My Custom Title");
+
+        // Deleting removes session/events and creates tombstone blocking rediscovery.
+        store
+            .append_event("s1", "session/update", &json!({"n": 1}), 100)
+            .unwrap();
+        assert!(store.delete_session("s1").unwrap());
+        assert!(store.is_session_deleted("s1").unwrap());
+        assert!(store.get_session("s1").unwrap().is_none());
+        assert!(!store
+            .insert_discovered_session_if_absent("s1", "agy", "/tmp", Some("Reimported"), None)
+            .unwrap());
     }
 }

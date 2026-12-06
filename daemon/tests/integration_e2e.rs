@@ -928,3 +928,85 @@ async fn admin_harness_crud_probe_and_http_console_e2e() {
 
     server.abort();
 }
+
+#[tokio::test]
+async fn e2e_session_rename_and_delete_with_tombstone() {
+    let dir = tempdir().unwrap();
+    let (addr, _cfg, hub, server) = start_mock_server(dir.path(), 500).await;
+    let mut cli = TestClient::connect_header(addr, "test-token-123").await;
+
+    let res = cli
+        .call(
+            "session/new",
+            json!({
+                "mcpServers": [],
+                "_meta": { "harnessId": "agy", "sessionKind": "chat" }
+            }),
+        )
+        .await;
+    let sid = res["sessionId"].as_str().unwrap().to_string();
+    let _ = cli.drain_for(100).await;
+
+    // 1. Rename session and verify summaryChanged broadcast + persistence against auto-title
+    let rename_res = cli
+        .call(
+            "x-relativity/session.rename",
+            json!({ "sessionId": sid, "title": "Renamed Kernel Investigation" }),
+        )
+        .await;
+    assert_eq!(rename_res["session"]["title"], json!("Renamed Kernel Investigation"));
+
+    let notes = cli.drain_for(150).await;
+    assert!(notes.iter().any(|n| {
+        n["method"] == "x-relativity/session.summaryChanged"
+            && n["params"]["session"]["sessionId"] == json!(sid)
+            && n["params"]["session"]["title"] == json!("Renamed Kernel Investigation")
+    }));
+
+    hub.store
+        .update_session_title(&sid, "Late Auto Title")
+        .unwrap();
+    let list_res = cli
+        .call("x-relativity/sessions.list", json!({ "includeClosed": true }))
+        .await;
+    let sessions = list_res["sessions"].as_array().unwrap();
+    let found = sessions
+        .iter()
+        .find(|s| s["sessionId"] == json!(sid))
+        .unwrap();
+    assert_eq!(found["title"], json!("Renamed Kernel Investigation"));
+
+    // 2. Delete session -> removes row, emits session.deleted, blocks subscribe, idempotent retry
+    let del_res = cli
+        .call("x-relativity/session.delete", json!({ "sessionId": sid }))
+        .await;
+    assert_eq!(del_res["deleted"], json!(true));
+
+    let del_notes = cli.drain_for(150).await;
+    assert!(del_notes.iter().any(|n| {
+        n["method"] == "x-relativity/session.deleted"
+            && n["params"]["sessionId"] == json!(sid)
+    }));
+
+    let sub_err_id = cli
+        .send_rpc("x-relativity/session.subscribe", json!({ "sessionId": sid, "afterSeq": 0 }))
+        .await;
+    let sub_err = cli.wait_raw_response(sub_err_id).await;
+    assert_eq!(sub_err["error"]["code"], json!(-32002));
+
+    let list_after = cli
+        .call("x-relativity/sessions.list", json!({ "includeClosed": true }))
+        .await;
+    assert!(!list_after["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|s| s["sessionId"] == json!(sid)));
+
+    let del_retry = cli
+        .call("x-relativity/session.delete", json!({ "sessionId": sid }))
+        .await;
+    assert_eq!(del_retry["deleted"], json!(true));
+
+    server.abort();
+}

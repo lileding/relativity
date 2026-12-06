@@ -11,6 +11,8 @@ struct ConversationCanvasView: View {
     let manager: MultiHostManager
     let scopedId: ScopedSessionID
     var onToggleDiff: (() -> Void)? = nil
+    var onRenameSession: (() -> Void)? = nil
+    var onDeleteSession: (() -> Void)? = nil
 
     @State private var actionError: String?
     @State private var expandedRunIds: Set<String> = []
@@ -230,10 +232,22 @@ struct ConversationCanvasView: View {
                         }
                     }
                     Divider()
-                    Button("Close Conversation", role: .destructive) {
-                        Task { try? await manager.closeSession(scopedId) }
+                    if let onRenameSession {
+                        Button {
+                            onRenameSession()
+                        } label: {
+                            Label("Rename Conversation...", systemImage: "pencil")
+                        }
+                        .disabled(!isHostOnline)
                     }
-                    .disabled(!isHostOnline)
+                    if let onDeleteSession {
+                        Button(role: .destructive) {
+                            onDeleteSession()
+                        } label: {
+                            Label("Delete Conversation...", systemImage: "trash")
+                        }
+                        .disabled(!isHostOnline)
+                    }
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }

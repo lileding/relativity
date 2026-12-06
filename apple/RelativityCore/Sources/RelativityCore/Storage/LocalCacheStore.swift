@@ -73,6 +73,13 @@ public final class LocalCacheStore: @unchecked Sendable {
         }
     }
 
+    public func deleteTimeline(for sessionId: ScopedSessionID) {
+        lock.withLock {
+            let file = timelineFile(for: sessionId)
+            try? FileManager.default.removeItem(at: file)
+        }
+    }
+
     private func timelineFile(for sessionId: ScopedSessionID) -> URL {
         rootDir.appendingPathComponent(
             "timeline_\(sanitize(sessionId.hostId))_\(sanitize(sessionId.sessionId)).json"

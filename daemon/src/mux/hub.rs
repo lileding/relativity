@@ -280,6 +280,9 @@ impl Hub {
         if session_id.is_empty() {
             return;
         }
+        if self.store.is_session_deleted(&session_id).unwrap_or(false) {
+            return;
+        }
 
         let loading_state = {
             let guard = self.loading_sessions.lock().await;
@@ -423,6 +426,8 @@ impl Hub {
             "x-relativity/host.info" => Ok(json!(self.snapshot().await)),
             "x-relativity/workspaces.browse" => self.rpc_workspaces_browse(params),
             "x-relativity/sessions.list" => self.rpc_sessions_list(params),
+            "x-relativity/session.rename" => self.rpc_session_rename(params).await,
+            "x-relativity/session.delete" => self.rpc_session_delete(params).await,
             "x-relativity/session.subscribe" => self.rpc_session_subscribe(client_id, params).await,
             "x-relativity/session.unsubscribe" => {
                 self.rpc_session_unsubscribe(client_id, params).await
@@ -518,6 +523,12 @@ impl Hub {
         params: Value,
     ) -> Result<Value, RpcError> {
         let session_id = require_str(&params, "sessionId")?;
+        if self.store.is_session_deleted(session_id).unwrap_or(false) {
+            return Err(RpcError::new(
+                -32002,
+                format!("session has been deleted: {session_id}"),
+            ));
+        }
         let after_seq = params.get("afterSeq").and_then(|v| v.as_u64()).unwrap_or(0);
 
         {
@@ -952,7 +963,7 @@ impl Hub {
             .and_then(|v| v.as_str())
             .unwrap_or("agy")
             .to_string();
-        let res = self
+        let mut res = self
             .supervisor
             .call(&harness_id, "session/list", params)
             .await
@@ -963,6 +974,9 @@ impl Hub {
                 let Some(sid) = item.get("sessionId").and_then(|v| v.as_str()) else {
                     continue;
                 };
+                if self.store.is_session_deleted(sid).unwrap_or(false) {
+                    continue;
+                }
                 let cwd = item.get("cwd").and_then(|v| v.as_str()).unwrap_or("");
                 let title = item.get("title").and_then(|v| v.as_str());
                 let updated = item.get("updatedAt").and_then(|v| v.as_str());
@@ -974,11 +988,27 @@ impl Hub {
                 }
             }
         }
+        if let Some(obj) = res.as_object_mut() {
+            if let Some(Value::Array(arr)) = obj.get_mut("sessions") {
+                arr.retain(|item| {
+                    item.get("sessionId")
+                        .and_then(|v| v.as_str())
+                        .map(|sid| !self.store.is_session_deleted(sid).unwrap_or(false))
+                        .unwrap_or(true)
+                });
+            }
+        }
         Ok(res)
     }
 
     async fn rpc_session_load(&self, client_id: &str, params: Value) -> Result<Value, RpcError> {
         let session_id = require_str(&params, "sessionId")?.to_string();
+        if self.store.is_session_deleted(&session_id).unwrap_or(false) {
+            return Err(RpcError::new(
+                -32002,
+                format!("session has been deleted: {session_id}"),
+            ));
+        }
         let existing = self
             .store
             .get_session(&session_id)
@@ -1099,6 +1129,90 @@ impl Hub {
             res.get("modes"),
         );
         Ok(res)
+    }
+
+    async fn rpc_session_rename(&self, params: Value) -> Result<Value, RpcError> {
+        let session_id = require_str(&params, "sessionId")?.to_string();
+        let raw_title = require_str(&params, "title")?;
+        let trimmed = raw_title.trim();
+        if trimmed.is_empty() {
+            return Err(RpcError::new(-32602, "title cannot be empty"));
+        }
+        if self.store.is_session_deleted(&session_id).unwrap_or(false) {
+            return Err(RpcError::new(
+                -32002,
+                format!("session has been deleted: {session_id}"),
+            ));
+        }
+        let summary = self
+            .store
+            .rename_session(&session_id, trimmed)
+            .map_err(|e| RpcError::new(-32603, e.to_string()))?
+            .ok_or_else(|| RpcError::new(-32002, format!("session not found: {session_id}")))?;
+
+        self.broadcast_all(
+            "x-relativity/session.summaryChanged",
+            json!({ "session": summary }),
+        )
+        .await;
+        Ok(json!({ "session": summary }))
+    }
+
+    async fn rpc_session_delete(&self, params: Value) -> Result<Value, RpcError> {
+        let session_id = require_str(&params, "sessionId")?.to_string();
+        let existing = self
+            .store
+            .get_session(&session_id)
+            .map_err(|e| RpcError::new(-32603, e.to_string()))?;
+
+        let Some(summary) = existing else {
+            if self.store.is_session_deleted(&session_id).unwrap_or(false) {
+                return Ok(json!({ "deleted": true, "sessionId": session_id }));
+            }
+            return Err(RpcError::new(
+                -32002,
+                format!("session not found: {session_id}"),
+            ));
+        };
+
+        if summary.run_state == "running" || summary.pending_approval_count > 0 {
+            return Err(RpcError::new(
+                -32011,
+                "cannot delete a conversation while it is running or awaiting approval",
+            ));
+        }
+
+        let _ = self
+            .supervisor
+            .call(
+                &summary.harness_id,
+                "session/close",
+                json!({ "sessionId": session_id }),
+            )
+            .await;
+        self.supervisor
+            .unmark_session_attached(&summary.harness_id, &session_id)
+            .await;
+        {
+            let mut guard = self.loading_sessions.lock().await;
+            guard.remove(&session_id);
+        }
+        {
+            let mut clients = self.clients.write().await;
+            for slot in clients.values_mut() {
+                slot.subscriptions.remove(&session_id);
+            }
+        }
+
+        self.store
+            .delete_session(&session_id)
+            .map_err(|e| RpcError::new(-32603, e.to_string()))?;
+        self.broadcast_all(
+            "x-relativity/session.deleted",
+            json!({ "sessionId": session_id }),
+        )
+        .await;
+        Ok(json!({ "deleted": true, "sessionId": session_id }))
     }
 
     async fn rpc_session_close(&self, params: Value) -> Result<Value, RpcError> {

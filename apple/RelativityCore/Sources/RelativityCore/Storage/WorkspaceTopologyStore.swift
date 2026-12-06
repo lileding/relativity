@@ -1,5 +1,22 @@
 import Foundation
 
+public enum WorkspaceTopologyError: Error, LocalizedError, Equatable, Sendable {
+    case notFound
+    case invalidName
+    case emptyDirectories
+
+    public var errorDescription: String? {
+        switch self {
+        case .notFound:
+            return "Workspace no longer exists."
+        case .invalidName:
+            return "Workspace title cannot be empty."
+        case .emptyDirectories:
+            return "Workspace must include at least one directory."
+        }
+    }
+}
+
 public protocol UbiquitousKVBackend: Sendable {
     func data(forKey key: String) -> Data?
     func set(_ data: Data?, forKey key: String)
@@ -152,6 +169,35 @@ public final class WorkspaceTopologyStore: @unchecked Sendable {
                 current.append(next)
             }
             try writeRecordsLocked(current)
+        }
+    }
+
+    @discardableResult
+    public func updateWorkspace(
+        id: String,
+        displayName: String,
+        directories: [WorkspaceDirectory],
+        now: Date = Date()
+    ) throws -> WorkspaceRecord {
+        let trimmedName = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty else {
+            throw WorkspaceTopologyError.invalidName
+        }
+        guard !directories.isEmpty else {
+            throw WorkspaceTopologyError.emptyDirectories
+        }
+        return try lock.withLock {
+            var current = readRawRecordsLocked()
+            guard let idx = current.firstIndex(where: { $0.id == id && !$0.isDeleted }) else {
+                throw WorkspaceTopologyError.notFound
+            }
+            var updated = current[idx]
+            updated.displayName = trimmedName
+            updated.directories = directories
+            updated.updatedAt = now
+            current[idx] = updated
+            try writeRecordsLocked(current)
+            return updated
         }
     }
 
