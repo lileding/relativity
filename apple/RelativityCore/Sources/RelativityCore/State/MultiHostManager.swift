@@ -1,0 +1,508 @@
+import Foundation
+import Observation
+
+public struct ContextUsage: Sendable, Equatable {
+    public let used: UInt64
+    public let size: UInt64
+
+    public init(used: UInt64, size: UInt64) {
+        self.used = used
+        self.size = size
+    }
+}
+
+/// Unified @Observable state container shared across macOS, iPadOS, and iOS.
+@MainActor
+@Observable
+public final class MultiHostManager {
+    public private(set) var hosts: [HostProfile] = []
+    public private(set) var hostStates: [String: HostConnectionState] = [:]
+    public private(set) var hostInfos: [String: HostInfo] = [:]
+    public private(set) var workspaces: [WorkspaceRecord] = []
+    public private(set) var sessionsByHost: [String: [SessionSummary]] = [:]
+    public private(set) var timelines: [ScopedSessionID: [TimelineItem]] = [:]
+    public private(set) var lastSeqBySession: [ScopedSessionID: UInt64] = [:]
+    public private(set) var pendingApprovals: [ScopedApproval] = []
+    public private(set) var availableCommands: [ScopedSessionID: [AvailableCommand]] = [:]
+    public private(set) var contextUsage: [ScopedSessionID: ContextUsage] = [:]
+    public private(set) var activeSessionId: ScopedSessionID?
+    public private(set) var lastErrorMessage: String?
+
+    public let keychainStore: HostKeychainStore
+    public let topologyStore: WorkspaceTopologyStore
+    public let cacheStore: LocalCacheStore
+
+    private let clientLabel: String
+    private let unsubscribeDelaySeconds: TimeInterval
+    private var connections: [String: HostConnection] = [:]
+    private var unsubscribeTasks: [ScopedSessionID: Task<Void, Never>] = [:]
+    private var isStarted = false
+
+    public init(
+        keychainStore: HostKeychainStore = HostKeychainStore(),
+        topologyStore: WorkspaceTopologyStore = WorkspaceTopologyStore(),
+        cacheStore: LocalCacheStore = LocalCacheStore(),
+        clientLabel: String = "Apple",
+        unsubscribeDelaySeconds: TimeInterval = 10
+    ) {
+        self.keychainStore = keychainStore
+        self.topologyStore = topologyStore
+        self.cacheStore = cacheStore
+        self.clientLabel = clientLabel
+        self.unsubscribeDelaySeconds = unsubscribeDelaySeconds
+        reloadStoresFromDisk()
+    }
+
+    // MARK: - Computed Aggregations
+
+    public var allScopedSessions: [ScopedSession] {
+        hosts.flatMap { host in
+            (sessionsByHost[host.id] ?? []).map { ScopedSession(hostId: host.id, summary: $0) }
+        }
+    }
+
+    public var grouping: WorkspaceGroupingResult {
+        WorkspaceGroupingEngine.group(sessions: allScopedSessions, workspaces: workspaces)
+    }
+
+    public var attentionSessions: [ScopedSession] { grouping.attentionSessions }
+    public var chatSessions: [ScopedSession] { grouping.chatSessions }
+    public var groupedWorkspaces: [GroupedWorkspace] { grouping.groupedWorkspaces }
+    public var discoveredProjects: [DiscoveredProject] { grouping.discoveredProjects }
+
+    public var onlineHostIds: [String] {
+        hosts.filter { hostStates[$0.id]?.isConnected == true }.map(\.id)
+    }
+
+    public func host(for hostId: String) -> HostProfile? {
+        hosts.first(where: { $0.id == hostId })
+    }
+
+    public func sessionSummary(for scopedId: ScopedSessionID) -> SessionSummary? {
+        sessionsByHost[scopedId.hostId]?.first(where: { $0.sessionId == scopedId.sessionId })
+    }
+
+    public func resolvedDefaultChatHostId() -> String? {
+        topologyStore.resolveChatHostId(
+            onlineHostIds: onlineHostIds,
+            allHostIds: hosts.map(\.id)
+        )
+    }
+
+    // MARK: - Lifecycle
+
+    public func reloadStoresFromDisk() {
+        hosts = keychainStore.loadActiveHosts()
+        workspaces = topologyStore.loadActiveWorkspaces()
+        for host in hosts {
+            if sessionsByHost[host.id] == nil {
+                let cached = cacheStore.loadSessions(forHost: host.id)
+                if !cached.isEmpty {
+                    sessionsByHost[host.id] = cached
+                }
+            }
+            if hostStates[host.id] == nil {
+                hostStates[host.id] = .disconnected
+            }
+        }
+    }
+
+    public func startAll() async {
+        isStarted = true
+        reloadStoresFromDisk()
+        for host in hosts where host.isEnabled {
+            await ensureConnectionStarted(for: host)
+        }
+    }
+
+    public func stopAll() async {
+        isStarted = false
+        for (_, task) in unsubscribeTasks {
+            task.cancel()
+        }
+        unsubscribeTasks.removeAll()
+        for (_, conn) in connections {
+            await conn.stop()
+        }
+        connections.removeAll()
+    }
+
+    public func handleEnterBackground() async {
+        for (scopedId, items) in timelines {
+            let seq = lastSeqBySession[scopedId] ?? 0
+            cacheStore.saveTimeline(items, lastAppliedSeq: seq, for: scopedId)
+        }
+        if let active = activeSessionId, let conn = connections[active.hostId] {
+            try? await conn.unsubscribeSession(sessionId: active.sessionId)
+        }
+        for (_, conn) in connections {
+            await conn.stop()
+        }
+    }
+
+    public func handleEnterForeground() async {
+        reloadStoresFromDisk()
+        guard isStarted else { return }
+        for host in hosts where host.isEnabled {
+            if let conn = connections[host.id] {
+                await conn.start()
+                await conn.reconnectNow()
+            } else {
+                await ensureConnectionStarted(for: host)
+            }
+        }
+        if let active = activeSessionId {
+            await openSession(active)
+        }
+    }
+
+    // MARK: - Pairing & Host Management
+
+    @discardableResult
+    public func pair(uriString: String, accentColor: HostAccentColor = .blue) async throws -> HostProfile {
+        guard let payload = PairingPayload.parse(uriString) else {
+            throw SecretStoreError.invalidBundle
+        }
+        let profile = try keychainStore.upsertFromPairing(payload, accentColor: accentColor)
+        reloadStoresFromDisk()
+        if isStarted && profile.isEnabled {
+            await ensureConnectionStarted(for: profile)
+        }
+        return profile
+    }
+
+    public func upsertHost(_ profile: HostProfile, token: String? = nil) async throws {
+        try keychainStore.upsertHost(profile, token: token)
+        reloadStoresFromDisk()
+        if isStarted {
+            if profile.isEnabled {
+                await ensureConnectionStarted(for: profile)
+            } else if let existing = connections.removeValue(forKey: profile.id) {
+                await existing.stop()
+                hostStates[profile.id] = .disconnected
+            }
+        }
+    }
+
+    public func removeHost(hostId: String) async throws {
+        if let existing = connections.removeValue(forKey: hostId) {
+            await existing.stop()
+        }
+        sessionsByHost.removeValue(forKey: hostId)
+        hostStates.removeValue(forKey: hostId)
+        hostInfos.removeValue(forKey: hostId)
+        pendingApprovals.removeAll(where: { $0.hostId == hostId })
+        try keychainStore.deleteHost(id: hostId)
+        reloadStoresFromDisk()
+    }
+
+    // MARK: - Workspace Topology
+
+    public func upsertWorkspace(_ workspace: WorkspaceRecord) throws {
+        try topologyStore.upsertWorkspace(workspace)
+        workspaces = topologyStore.loadActiveWorkspaces()
+    }
+
+    public func deleteWorkspace(id: String) throws {
+        try topologyStore.deleteWorkspace(id: id)
+        workspaces = topologyStore.loadActiveWorkspaces()
+    }
+
+    @discardableResult
+    public func pinDiscoveredProject(_ discovered: DiscoveredProject) throws -> WorkspaceRecord {
+        let record = WorkspaceRecord(
+            hostId: discovered.hostId,
+            displayName: discovered.displayName,
+            directories: [WorkspaceDirectory(path: discovered.path)]
+        )
+        try upsertWorkspace(record)
+        return record
+    }
+
+    // MARK: - Two-Tier Session Subscriptions
+
+    public func openSession(_ scopedId: ScopedSessionID) async {
+        activeSessionId = scopedId
+        unsubscribeTasks[scopedId]?.cancel()
+        unsubscribeTasks.removeValue(forKey: scopedId)
+
+        if timelines[scopedId] == nil, let cached = cacheStore.loadTimeline(for: scopedId) {
+            timelines[scopedId] = cached.items
+            lastSeqBySession[scopedId] = cached.lastAppliedSeq
+        }
+
+        guard let conn = connections[scopedId.hostId] else { return }
+        let cursor = lastSeqBySession[scopedId] ?? 0
+        do {
+            let sub = try await conn.subscribeSession(sessionId: scopedId.sessionId, afterSeq: cursor)
+            for payload in sub.pendingApprovals {
+                upsertApproval(ScopedApproval(hostId: scopedId.hostId, from: payload))
+            }
+            if sub.resyncRequired {
+                timelines[scopedId] = []
+                lastSeqBySession[scopedId] = 0
+                if let cwd = sessionSummary(for: scopedId)?.cwd {
+                    _ = try await conn.loadSession(sessionId: scopedId.sessionId, cwd: cwd)
+                }
+            }
+        } catch {
+            lastErrorMessage = error.localizedDescription
+        }
+    }
+
+    public func closeActiveSession() {
+        guard let prev = activeSessionId else { return }
+        activeSessionId = nil
+        unsubscribeTasks[prev]?.cancel()
+        let delayNs = UInt64(max(0, unsubscribeDelaySeconds) * 1_000_000_000)
+        unsubscribeTasks[prev] = Task { [weak self] in
+            if delayNs > 0 {
+                try? await Task.sleep(nanoseconds: delayNs)
+            }
+            guard !Task.isCancelled, let self else { return }
+            if self.activeSessionId == prev { return }
+            if let conn = self.connections[prev.hostId] {
+                try? await conn.unsubscribeSession(sessionId: prev.sessionId)
+            }
+        }
+    }
+
+    // MARK: - Session Operations
+
+    public func createChatSession(hostId: String? = nil, harnessId: String = "agy") async throws -> ScopedSessionID {
+        guard let targetHostId = hostId ?? resolvedDefaultChatHostId(),
+              let conn = connections[targetHostId] else {
+            throw HostConnectionError.notConnected
+        }
+        let res = try await conn.createChatSession(harnessId: harnessId)
+        if let summary = res.summary {
+            mergeSessionSummary(summary, forHost: targetHostId)
+        }
+        let scoped = ScopedSessionID(hostId: targetHostId, sessionId: res.sessionId)
+        await openSession(scoped)
+        return scoped
+    }
+
+    public func createLocalWorkspaceSession(
+        workspace: WorkspaceRecord,
+        harnessId: String? = nil
+    ) async throws -> ScopedSessionID {
+        guard let cwd = workspace.primaryPath,
+              let conn = connections[workspace.hostId] else {
+            throw HostConnectionError.notConnected
+        }
+        let hId = harnessId ?? workspace.defaultHarnessId ?? "agy"
+        let res = try await conn.createLocalWorkspaceSession(
+            workspaceId: workspace.id,
+            cwd: cwd,
+            additionalDirectories: workspace.additionalPaths,
+            harnessId: hId
+        )
+        if let summary = res.summary {
+            mergeSessionSummary(summary, forHost: workspace.hostId)
+        }
+        let scoped = ScopedSessionID(hostId: workspace.hostId, sessionId: res.sessionId)
+        await openSession(scoped)
+        return scoped
+    }
+
+    public func createWorktreeSession(
+        workspace: WorkspaceRecord,
+        sourceRepoPath: String,
+        baseRef: String? = nil,
+        harnessId: String? = nil
+    ) async throws -> ScopedSessionID {
+        guard let conn = connections[workspace.hostId] else {
+            throw HostConnectionError.notConnected
+        }
+        let hId = harnessId ?? workspace.defaultHarnessId ?? "agy"
+        let res = try await conn.createWorktreeSession(
+            workspaceId: workspace.id,
+            sourceRepoPath: sourceRepoPath,
+            baseRef: baseRef,
+            harnessId: hId
+        )
+        if let summary = res.summary {
+            mergeSessionSummary(summary, forHost: workspace.hostId)
+        }
+        let scoped = ScopedSessionID(hostId: workspace.hostId, sessionId: res.sessionId)
+        await openSession(scoped)
+        return scoped
+    }
+
+    public func sendPrompt(to scopedId: ScopedSessionID, text: String) async throws {
+        guard let conn = connections[scopedId.hostId] else {
+            throw HostConnectionError.notConnected
+        }
+        _ = try await conn.sendPrompt(sessionId: scopedId.sessionId, text: text)
+    }
+
+    public func cancelSession(_ scopedId: ScopedSessionID) async throws {
+        guard let conn = connections[scopedId.hostId] else {
+            throw HostConnectionError.notConnected
+        }
+        try await conn.cancelSession(sessionId: scopedId.sessionId)
+    }
+
+    public func closeSession(_ scopedId: ScopedSessionID) async throws {
+        guard let conn = connections[scopedId.hostId] else {
+            throw HostConnectionError.notConnected
+        }
+        try await conn.closeSession(sessionId: scopedId.sessionId)
+        sessionsByHost[scopedId.hostId]?.removeAll(where: { $0.sessionId == scopedId.sessionId })
+        if activeSessionId == scopedId {
+            activeSessionId = nil
+        }
+    }
+
+    public func setMode(on scopedId: ScopedSessionID, modeId: String) async throws {
+        guard let conn = connections[scopedId.hostId] else {
+            throw HostConnectionError.notConnected
+        }
+        try await conn.setMode(sessionId: scopedId.sessionId, modeId: modeId)
+    }
+
+    @discardableResult
+    public func setConfigOption(
+        on scopedId: ScopedSessionID,
+        configId: String,
+        value: String
+    ) async throws -> [ConfigOption] {
+        guard let conn = connections[scopedId.hostId] else {
+            throw HostConnectionError.notConnected
+        }
+        let updated = try await conn.setConfigOption(
+            sessionId: scopedId.sessionId,
+            configId: configId,
+            value: value
+        )
+        if !updated.isEmpty,
+           var list = sessionsByHost[scopedId.hostId],
+           let idx = list.firstIndex(where: { $0.sessionId == scopedId.sessionId }) {
+            list[idx].configOptions = updated
+            sessionsByHost[scopedId.hostId] = list
+        }
+        return updated
+    }
+
+    @discardableResult
+    public func respondToApproval(
+        _ approval: ScopedApproval,
+        optionId: String
+    ) async throws -> PermissionRespondResult {
+        guard let conn = connections[approval.hostId] else {
+            throw HostConnectionError.notConnected
+        }
+        let result = try await conn.respondPermission(
+            approvalId: approval.approvalId,
+            sessionId: approval.sessionId,
+            optionId: optionId,
+            resolvedBy: clientLabel
+        )
+        pendingApprovals.removeAll(where: { $0.id == approval.id })
+        return result
+    }
+
+    public func connection(for hostId: String) -> HostConnection? {
+        connections[hostId]
+    }
+
+    // MARK: - Internal Connection Wiring
+
+    public func cachedSeq(for scopedId: ScopedSessionID) -> UInt64 {
+        lastSeqBySession[scopedId] ?? 0
+    }
+
+    private func ensureConnectionStarted(for profile: HostProfile) async {
+        let token = keychainStore.token(for: profile.id) ?? ""
+        if let existing = connections[profile.id] {
+            await existing.updateCredentials(profile: profile, token: token)
+            await existing.start()
+            return
+        }
+
+        let conn = HostConnection(profile: profile, token: token) { [weak self] event in
+            await self?.handleHostEvent(event)
+        }
+        let hostId = profile.id
+        await conn.setAfterSeqProvider { [weak self] sid in
+            await self?.cachedSeq(for: ScopedSessionID(hostId: hostId, sessionId: sid)) ?? 0
+        }
+        connections[profile.id] = conn
+        await conn.start()
+    }
+
+    private func handleHostEvent(_ event: HostEvent) {
+        switch event {
+        case .stateChanged(let hostId, let state):
+            hostStates[hostId] = state
+        case .hostInfoLoaded(let hostId, let info):
+            hostInfos[hostId] = info
+        case .sessionsLoaded(let hostId, let sessions, let approvals):
+            sessionsByHost[hostId] = sessions
+            cacheStore.saveSessions(sessions, forHost: hostId)
+            pendingApprovals.removeAll(where: { $0.hostId == hostId })
+            for ap in approvals {
+                upsertApproval(ap)
+            }
+        case .sessionSummaryChanged(let hostId, let session):
+            mergeSessionSummary(session, forHost: hostId)
+        case .sessionUpdate(let hostId, let envelope):
+            applySessionUpdate(hostId: hostId, envelope: envelope)
+        case .permissionRequested(let approval):
+            upsertApproval(approval)
+        case .permissionResolved(let hostId, let approvalId, _, _):
+            let scoped = ScopedApprovalID(hostId: hostId, approvalId: approvalId)
+            pendingApprovals.removeAll(where: { $0.id == scoped })
+        }
+    }
+
+    private func mergeSessionSummary(_ session: SessionSummary, forHost hostId: String) {
+        var list = sessionsByHost[hostId] ?? []
+        if session.closed {
+            list.removeAll(where: { $0.sessionId == session.sessionId })
+        } else if let idx = list.firstIndex(where: { $0.sessionId == session.sessionId }) {
+            list[idx] = session
+        } else {
+            list.insert(session, at: 0)
+        }
+        sessionsByHost[hostId] = list
+        cacheStore.saveSessions(list, forHost: hostId)
+    }
+
+    private func applySessionUpdate(hostId: String, envelope: SessionUpdateEnvelope) {
+        let scopedId = ScopedSessionID(hostId: hostId, sessionId: envelope.sessionId)
+        var items = timelines[scopedId] ?? []
+        let prevSeq = lastSeqBySession[scopedId] ?? 0
+        let newSeq = TimelineReducer.apply(envelope, to: &items, lastAppliedSeq: prevSeq)
+        timelines[scopedId] = items
+        if newSeq > prevSeq {
+            lastSeqBySession[scopedId] = newSeq
+            cacheStore.saveTimeline(items, lastAppliedSeq: newSeq, for: scopedId)
+        }
+
+        switch envelope.update {
+        case .sessionInfoUpdate(let title):
+            if let title,
+               var list = sessionsByHost[hostId],
+               let idx = list.firstIndex(where: { $0.sessionId == envelope.sessionId }) {
+                list[idx].title = title
+                sessionsByHost[hostId] = list
+            }
+        case .availableCommandsUpdate(let cmds):
+            availableCommands[scopedId] = cmds
+        case .usageUpdate(let used, let size):
+            contextUsage[scopedId] = ContextUsage(used: used, size: size)
+        default:
+            break
+        }
+    }
+
+    private func upsertApproval(_ approval: ScopedApproval) {
+        if let idx = pendingApprovals.firstIndex(where: { $0.id == approval.id }) {
+            pendingApprovals[idx] = approval
+        } else {
+            pendingApprovals.append(approval)
+        }
+    }
+}
