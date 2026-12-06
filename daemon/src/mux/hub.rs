@@ -2,7 +2,7 @@ use crate::acp::codec::{
     permission_cancelled_result, permission_selected_result, JsonRpcNotification, JsonRpcResponse,
     RpcError, RpcId,
 };
-use crate::acp::supervisor::{AcpSupervisor, DownstreamEvent};
+use crate::acp::supervisor::{canonicalize_cwd, AcpSupervisor, DownstreamEvent, ProcessKey};
 use crate::admin::agy_cli;
 use crate::config::DaemonConfig;
 use crate::harness::HarnessRegistry;
@@ -59,9 +59,11 @@ pub struct Hub {
 impl Hub {
     pub fn start(config: DaemonConfig, registry: HarnessRegistry, store: SqliteStore) -> Arc<Self> {
         let _ = store.reset_running_on_startup();
+        let _ = std::fs::create_dir_all(&config.scratch_dir);
+        let default_cwd = PathBuf::from(canonicalize_cwd(&config.scratch_dir.display().to_string()));
         let (event_tx, event_rx) = mpsc::unbounded_channel();
         let (barrier_tx, barrier_rx) = mpsc::unbounded_channel();
-        let supervisor = AcpSupervisor::new(registry.clone(), event_tx);
+        let supervisor = AcpSupervisor::new(registry.clone(), default_cwd, event_tx);
         let arbiter = ApprovalArbiter::new(store.clone());
 
         let hub = Arc::new(Self {
@@ -234,7 +236,7 @@ impl Hub {
     async fn handle_downstream_event(&self, ev: DownstreamEvent) {
         match ev {
             DownstreamEvent::Notification {
-                harness_id: _,
+                process_key: _,
                 method,
                 params,
             } => {
@@ -245,28 +247,28 @@ impl Hub {
                 }
             }
             DownstreamEvent::ServerRequest {
-                harness_id,
+                process_key,
                 id,
                 method,
                 params,
             } => {
                 if method == "session/request_permission" {
-                    self.handle_permission_request(&harness_id, id, params)
+                    self.handle_permission_request(&process_key, id, params)
                         .await;
                 } else {
                     warn!(method = %method, "unsupported downstream server request");
                     let _ = self
                         .supervisor
-                        .send_error(
-                            &harness_id,
+                        .send_error_to_process(
+                            &process_key,
                             id,
                             RpcError::new(-32601, format!("unsupported client method: {method}")),
                         )
                         .await;
                 }
             }
-            DownstreamEvent::ProcessExited { harness_id } => {
-                self.handle_process_exited(&harness_id).await;
+            DownstreamEvent::ProcessExited { process_key } => {
+                self.handle_process_exited(&process_key).await;
             }
         }
     }
@@ -341,7 +343,7 @@ impl Hub {
         }
     }
 
-    async fn handle_permission_request(&self, harness_id: &str, id: RpcId, params: Value) {
+    async fn handle_permission_request(&self, process_key: &ProcessKey, id: RpcId, params: Value) {
         let session_id = params
             .get("sessionId")
             .and_then(|v| v.as_str())
@@ -359,7 +361,7 @@ impl Hub {
                     json!({
                         "approvalId": rec.approval_id,
                         "sessionId": rec.session_id,
-                        "harnessId": harness_id,
+                        "harnessId": process_key.harness_id,
                         "toolName": rec.tool_name,
                         "toolCall": rec.tool_call,
                         "options": rec.options,
@@ -372,17 +374,18 @@ impl Hub {
                 warn!(session_id = %session_id, error = %err, "failed to register permission request");
                 let _ = self
                     .supervisor
-                    .send_response(harness_id, id, permission_cancelled_result())
+                    .send_response_to_process(process_key, id, permission_cancelled_result())
                     .await;
             }
         }
     }
 
-    async fn handle_process_exited(&self, harness_id: &str) {
-        info!(harness = %harness_id, "downstream ACP process exited");
+    async fn handle_process_exited(&self, process_key: &ProcessKey) {
+        info!(harness = %process_key.harness_id, cwd = %process_key.cwd, "downstream ACP process exited");
         let sessions = self.store.list_sessions(false).unwrap_or_default();
         for s in sessions {
-            if s.harness_id == harness_id
+            if s.harness_id == process_key.harness_id
+                && canonicalize_cwd(&s.cwd) == process_key.cwd
                 && (s.run_state == "running" || s.run_state == "waitingApproval")
             {
                 let canceled = self.arbiter.cancel_for_session(&s.session_id).unwrap_or_default();
@@ -723,11 +726,18 @@ impl Hub {
                     .as_ref()
                     .map(|s| s.harness_id.as_str())
                     .unwrap_or("agy");
+                let fallback_cwd = sess.as_ref().map(|s| s.cwd.as_str()).unwrap_or("");
                 let rpc_id: RpcId = serde_json::from_value(rec.upstream_rpc_id.clone())
                     .unwrap_or_else(|_| RpcId::Int(0));
 
                 self.supervisor
-                    .send_response(harness_id, rpc_id, permission_selected_result(option_id))
+                    .send_response_for_session(
+                        harness_id,
+                        &rec.session_id,
+                        fallback_cwd,
+                        rpc_id,
+                        permission_selected_result(option_id),
+                    )
                     .await
                     .map_err(|e| e.to_rpc_error())?;
 
@@ -939,7 +949,7 @@ impl Hub {
         ) = if session_kind == "chat" {
             let _ = std::fs::create_dir_all(&self.config.scratch_dir);
             (
-                self.config.scratch_dir.display().to_string(),
+                canonicalize_cwd(&self.config.scratch_dir.display().to_string()),
                 Vec::new(),
                 "local".to_string(),
                 None,
@@ -961,10 +971,7 @@ impl Hub {
                     format!("path is not a git repository: {repo_path}"),
                 ));
             }
-            let canonical_str = std::fs::canonicalize(Path::new(&repo_path))
-                .unwrap_or_else(|_| PathBuf::from(&repo_path))
-                .display()
-                .to_string();
+            let canonical_str = canonicalize_cwd(&repo_path);
 
             (
                 canonical_str.clone(),
@@ -975,22 +982,26 @@ impl Hub {
                 None,
             )
         } else {
-            let cwd_str = params
+            let raw_cwd = params
                 .get("cwd")
                 .and_then(|v| v.as_str())
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .ok_or_else(|| RpcError::new(-32602, "missing field: cwd"))?
-                .to_string();
-            let add_dirs: Vec<String> = params
-                .get("additionalDirectories")
-                .and_then(|v| v.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|v| v.as_str().map(String::from))
-                        .collect()
-                })
-                .unwrap_or_default();
+                .ok_or_else(|| RpcError::new(-32602, "missing field: cwd"))?;
+            let cwd_str = canonicalize_cwd(raw_cwd);
+            let mut seen = HashSet::new();
+            seen.insert(cwd_str.clone());
+            let mut add_dirs = Vec::new();
+            if let Some(arr) = params.get("additionalDirectories").and_then(|v| v.as_array()) {
+                for val in arr {
+                    if let Some(raw) = val.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                        let canon = canonicalize_cwd(raw);
+                        if seen.insert(canon.clone()) {
+                            add_dirs.push(canon);
+                        }
+                    }
+                }
+            }
             (cwd_str, add_dirs, "local".to_string(), None, None, None)
         };
 
@@ -1004,7 +1015,7 @@ impl Hub {
 
         let result = self
             .supervisor
-            .call(&harness_id, "session/new", downstream_params)
+            .call_in_cwd(&harness_id, &cwd, "session/new", downstream_params)
             .await
             .map_err(|e| e.to_rpc_error())?;
 
@@ -1015,7 +1026,7 @@ impl Hub {
             .to_string();
 
         self.supervisor
-            .mark_session_attached(&harness_id, &session_id)
+            .mark_session_attached(&harness_id, &cwd, &session_id)
             .await;
 
         let default_title = if session_kind == "chat" {
@@ -1070,11 +1081,22 @@ impl Hub {
             .and_then(|v| v.as_str())
             .unwrap_or("agy")
             .to_string();
-        let mut res = self
-            .supervisor
-            .call(&harness_id, "session/list", params)
-            .await
-            .map_err(|e| e.to_rpc_error())?;
+        let list_cwd = params
+            .get("cwd")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let mut res = if let Some(cwd) = list_cwd {
+            self.supervisor
+                .call_in_cwd(&harness_id, &cwd, "session/list", params)
+                .await
+        } else {
+            self.supervisor
+                .call_default(&harness_id, "session/list", params)
+                .await
+        }
+        .map_err(|e| e.to_rpc_error())?;
 
         if let Some(arr) = res.get("sessions").and_then(|v| v.as_array()) {
             for item in arr {
@@ -1124,12 +1146,13 @@ impl Hub {
             .as_ref()
             .map(|s| s.harness_id.clone())
             .unwrap_or_else(|| "agy".to_string());
-        let cwd = params
+        let raw_cwd = params
             .get("cwd")
             .and_then(|v| v.as_str())
             .map(String::from)
             .or_else(|| existing.as_ref().map(|s| s.cwd.clone()))
             .unwrap_or_else(|| self.config.scratch_dir.display().to_string());
+        let cwd = canonicalize_cwd(&raw_cwd);
 
         let record_into_sqlite = existing
             .as_ref()
@@ -1174,7 +1197,7 @@ impl Hub {
 
         let call_res = self
             .supervisor
-            .call(&harness_id, "session/load", downstream_params)
+            .call_in_cwd(&harness_id, &cwd, "session/load", downstream_params)
             .await;
 
         self.flush_event_barrier().await;
@@ -1185,7 +1208,7 @@ impl Hub {
 
         let res = call_res.map_err(|e| e.to_rpc_error())?;
         self.supervisor
-            .mark_session_attached(&harness_id, &session_id)
+            .mark_session_attached(&harness_id, &cwd, &session_id)
             .await;
         let _ = self.store.update_session_config(
             &session_id,
@@ -1206,17 +1229,19 @@ impl Hub {
             .as_ref()
             .map(|s| s.harness_id.clone())
             .unwrap_or_else(|| "agy".to_string());
-        let cwd = params
+        let raw_cwd = params
             .get("cwd")
             .and_then(|v| v.as_str())
             .map(String::from)
             .or_else(|| existing.as_ref().map(|s| s.cwd.clone()))
             .unwrap_or_else(|| self.config.scratch_dir.display().to_string());
+        let cwd = canonicalize_cwd(&raw_cwd);
 
         let res = self
             .supervisor
-            .call(
+            .call_in_cwd(
                 &harness_id,
+                &cwd,
                 "session/resume",
                 json!({
                     "sessionId": session_id,
@@ -1228,7 +1253,7 @@ impl Hub {
             .map_err(|e| e.to_rpc_error())?;
 
         self.supervisor
-            .mark_session_attached(&harness_id, &session_id)
+            .mark_session_attached(&harness_id, &cwd, &session_id)
             .await;
         let _ = self.store.update_session_config(
             &session_id,
@@ -1291,14 +1316,15 @@ impl Hub {
 
         let _ = self
             .supervisor
-            .call(
+            .call_in_cwd(
                 &summary.harness_id,
+                &summary.cwd,
                 "session/close",
                 json!({ "sessionId": session_id }),
             )
             .await;
         self.supervisor
-            .unmark_session_attached(&summary.harness_id, &session_id)
+            .unmark_session_attached(&summary.harness_id, &summary.cwd, &session_id)
             .await;
         {
             let mut guard = self.loading_sessions.lock().await;
@@ -1332,15 +1358,21 @@ impl Hub {
             .as_ref()
             .map(|s| s.harness_id.clone())
             .unwrap_or_else(|| "agy".to_string());
+        let cwd = existing.as_ref().map(|s| s.cwd.as_str()).unwrap_or("");
 
         let res = self
             .supervisor
-            .call(&harness_id, "session/close", json!({ "sessionId": session_id }))
+            .call_in_cwd(
+                &harness_id,
+                cwd,
+                "session/close",
+                json!({ "sessionId": session_id }),
+            )
             .await
             .map_err(|e| e.to_rpc_error())?;
 
         self.supervisor
-            .unmark_session_attached(&harness_id, &session_id)
+            .unmark_session_attached(&harness_id, cwd, &session_id)
             .await;
         let _ = self.store.mark_session_closed(&session_id);
         self.broadcast_session_summary(&session_id).await;
@@ -1357,6 +1389,10 @@ impl Hub {
             .as_ref()
             .map(|s| s.harness_id.clone())
             .unwrap_or_else(|| "agy".to_string());
+        let cwd = existing
+            .as_ref()
+            .map(|s| s.cwd.clone())
+            .unwrap_or_else(|| canonicalize_cwd(&self.config.scratch_dir.display().to_string()));
         if let Some(s) = &existing {
             let _ = self
                 .supervisor
@@ -1366,12 +1402,12 @@ impl Hub {
         }
         let res = self
             .supervisor
-            .call(&harness_id, "session/fork", params)
+            .call_in_cwd(&harness_id, &cwd, "session/fork", params)
             .await
             .map_err(|e| e.to_rpc_error())?;
         if let Some(new_sid) = res.get("sessionId").and_then(|v| v.as_str()) {
             self.supervisor
-                .mark_session_attached(&harness_id, new_sid)
+                .mark_session_attached(&harness_id, &cwd, new_sid)
                 .await;
             if let Some(src) = existing {
                 let _ = self.store.upsert_session(&NewSessionRecord {
@@ -1448,7 +1484,7 @@ impl Hub {
 
         let call_res = self
             .supervisor
-            .call(&summary.harness_id, "session/prompt", params)
+            .call_in_cwd(&summary.harness_id, &summary.cwd, "session/prompt", params)
             .await;
 
         self.flush_event_barrier().await;
@@ -1473,7 +1509,13 @@ impl Hub {
             if let Ok(rpc_id) = serde_json::from_value::<RpcId>(ap.upstream_rpc_id.clone()) {
                 let _ = self
                     .supervisor
-                    .send_response(&summary.harness_id, rpc_id, permission_cancelled_result())
+                    .send_response_for_session(
+                        &summary.harness_id,
+                        &session_id,
+                        &summary.cwd,
+                        rpc_id,
+                        permission_cancelled_result(),
+                    )
                     .await;
             }
             self.broadcast_all(
@@ -1491,7 +1533,7 @@ impl Hub {
 
         let res = self
             .supervisor
-            .call(&summary.harness_id, "session/cancel", params)
+            .call_in_cwd(&summary.harness_id, &summary.cwd, "session/cancel", params)
             .await
             .map_err(|e| e.to_rpc_error())?;
 
@@ -1516,7 +1558,12 @@ impl Hub {
 
         let res = self
             .supervisor
-            .call(&summary.harness_id, "session/set_mode", params.clone())
+            .call_in_cwd(
+                &summary.harness_id,
+                &summary.cwd,
+                "session/set_mode",
+                params.clone(),
+            )
             .await
             .map_err(|e| e.to_rpc_error())?;
 
@@ -1550,7 +1597,12 @@ impl Hub {
 
         let res = self
             .supervisor
-            .call(&summary.harness_id, "session/set_config_option", params)
+            .call_in_cwd(
+                &summary.harness_id,
+                &summary.cwd,
+                "session/set_config_option",
+                params,
+            )
             .await
             .map_err(|e| e.to_rpc_error())?;
 

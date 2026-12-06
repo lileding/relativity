@@ -5,6 +5,7 @@ use crate::acp::codec::{
 use crate::harness::{HarnessRegistry, HarnessSpec};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Arc;
@@ -51,21 +52,37 @@ impl SupervisorError {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ProcessKey {
+    pub harness_id: String,
+    pub cwd: String,
+}
+
+pub fn canonicalize_cwd(cwd: &str) -> String {
+    let trimmed = cwd.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    std::fs::canonicalize(Path::new(trimmed))
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| trimmed.to_string())
+}
+
 #[derive(Debug, Clone)]
 pub enum DownstreamEvent {
     Notification {
-        harness_id: String,
+        process_key: ProcessKey,
         method: String,
         params: Value,
     },
     ServerRequest {
-        harness_id: String,
+        process_key: ProcessKey,
         id: RpcId,
         method: String,
         params: Value,
     },
     ProcessExited {
-        harness_id: String,
+        process_key: ProcessKey,
     },
 }
 
@@ -146,7 +163,9 @@ impl HarnessProcess {
 #[derive(Clone)]
 pub struct AcpSupervisor {
     registry: HarnessRegistry,
-    processes: Arc<Mutex<HashMap<String, Arc<HarnessProcess>>>>,
+    default_cwd: PathBuf,
+    processes: Arc<Mutex<HashMap<ProcessKey, Arc<HarnessProcess>>>>,
+    session_routes: Arc<Mutex<HashMap<String, ProcessKey>>>,
     spawn_lock: Arc<Mutex<()>>,
     event_tx: mpsc::UnboundedSender<DownstreamEvent>,
 }
@@ -154,20 +173,41 @@ pub struct AcpSupervisor {
 impl AcpSupervisor {
     pub fn new(
         registry: HarnessRegistry,
+        default_cwd: PathBuf,
         event_tx: mpsc::UnboundedSender<DownstreamEvent>,
     ) -> Self {
         Self {
             registry,
+            default_cwd,
             processes: Arc::new(Mutex::new(HashMap::new())),
+            session_routes: Arc::new(Mutex::new(HashMap::new())),
             spawn_lock: Arc::new(Mutex::new(())),
             event_tx,
         }
     }
 
-    pub async fn get_or_spawn(&self, harness_id: &str) -> Result<Arc<HarnessProcessHandle>, SupervisorError> {
+    fn resolve_key(&self, harness_id: &str, cwd: &str) -> ProcessKey {
+        let canonical = canonicalize_cwd(cwd);
+        let resolved_cwd = if canonical.is_empty() {
+            canonicalize_cwd(&self.default_cwd.display().to_string())
+        } else {
+            canonical
+        };
+        ProcessKey {
+            harness_id: harness_id.to_string(),
+            cwd: resolved_cwd,
+        }
+    }
+
+    pub async fn get_or_spawn(
+        &self,
+        harness_id: &str,
+        cwd: &str,
+    ) -> Result<Arc<HarnessProcessHandle>, SupervisorError> {
+        let key = self.resolve_key(harness_id, cwd);
         {
             let guard = self.processes.lock().await;
-            if let Some(proc_arc) = guard.get(harness_id) {
+            if let Some(proc_arc) = guard.get(&key) {
                 if proc_arc.alive.load(Ordering::SeqCst) {
                     return Ok(Arc::new(HarnessProcessHandle {
                         inner: proc_arc.clone(),
@@ -179,7 +219,7 @@ impl AcpSupervisor {
         let _spawn_guard = self.spawn_lock.lock().await;
         {
             let guard = self.processes.lock().await;
-            if let Some(proc_arc) = guard.get(harness_id) {
+            if let Some(proc_arc) = guard.get(&key) {
                 if proc_arc.alive.load(Ordering::SeqCst) {
                     return Ok(Arc::new(HarnessProcessHandle {
                         inner: proc_arc.clone(),
@@ -209,23 +249,40 @@ impl AcpSupervisor {
             )));
         }
 
-        let proc_arc = self.spawn_process(&spec).await?;
+        let proc_arc = self.spawn_process(&spec, &key).await?;
         {
             let mut guard = self.processes.lock().await;
-            guard.insert(harness_id.to_string(), proc_arc.clone());
+            guard.insert(key, proc_arc.clone());
         }
         Ok(Arc::new(HarnessProcessHandle { inner: proc_arc }))
     }
 
-    async fn spawn_process(&self, spec: &HarnessSpec) -> Result<Arc<HarnessProcess>, SupervisorError> {
+    async fn spawn_process(
+        &self,
+        spec: &HarnessSpec,
+        key: &ProcessKey,
+    ) -> Result<Arc<HarnessProcess>, SupervisorError> {
         let executable = spec
             .resolved_command
             .as_deref()
             .unwrap_or(&spec.command);
-        info!(harness = %spec.id, cmd = %executable, args = ?spec.args, "spawning downstream ACP process");
+        let spawn_dir = if !key.cwd.is_empty() && Path::new(&key.cwd).is_dir() {
+            PathBuf::from(&key.cwd)
+        } else {
+            let _ = std::fs::create_dir_all(&self.default_cwd);
+            self.default_cwd.clone()
+        };
+        info!(
+            harness = %spec.id,
+            cmd = %executable,
+            args = ?spec.args,
+            cwd = %spawn_dir.display(),
+            "spawning downstream ACP process"
+        );
 
         let mut cmd = Command::new(executable);
         cmd.args(&spec.args);
+        cmd.current_dir(&spawn_dir);
         for (k, v) in &spec.env {
             cmd.env(k, v);
         }
@@ -292,7 +349,9 @@ impl AcpSupervisor {
         let reader_proc = proc_arc.clone();
         let event_tx = self.event_tx.clone();
         let processes_map = self.processes.clone();
+        let routes_map = self.session_routes.clone();
         let hid = spec.id.clone();
+        let exit_key = key.clone();
         tokio::spawn(async move {
             let mut lines = BufReader::new(stdout).lines();
             while let Ok(Some(line)) = lines.next_line().await {
@@ -318,14 +377,14 @@ impl AcpSupervisor {
                     }
                     Ok(JsonRpcMessage::Notification(JsonRpcNotification { method, params, .. })) => {
                         let _ = event_tx.send(DownstreamEvent::Notification {
-                            harness_id: hid.clone(),
+                            process_key: exit_key.clone(),
                             method,
                             params: params.unwrap_or(Value::Null),
                         });
                     }
                     Ok(JsonRpcMessage::Request(req)) => {
                         let _ = event_tx.send(DownstreamEvent::ServerRequest {
-                            harness_id: hid.clone(),
+                            process_key: exit_key.clone(),
                             id: req.id,
                             method: req.method,
                             params: req.params.unwrap_or(Value::Null),
@@ -347,13 +406,19 @@ impl AcpSupervisor {
             }
             {
                 let mut map = processes_map.lock().await;
-                if let Some(current) = map.get(&hid) {
+                if let Some(current) = map.get(&exit_key) {
                     if Arc::ptr_eq(current, &reader_proc) {
-                        map.remove(&hid);
+                        map.remove(&exit_key);
                     }
                 }
             }
-            let _ = event_tx.send(DownstreamEvent::ProcessExited { harness_id: hid });
+            {
+                let mut routes = routes_map.lock().await;
+                routes.retain(|_, v| v != &exit_key);
+            }
+            let _ = event_tx.send(DownstreamEvent::ProcessExited {
+                process_key: exit_key,
+            });
         });
 
         let init_res = proc_arc
@@ -381,22 +446,45 @@ impl AcpSupervisor {
         Ok(proc_arc)
     }
 
-    pub async fn call(
+    pub async fn call_in_cwd(
+        &self,
+        harness_id: &str,
+        cwd: &str,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, SupervisorError> {
+        let proc_handle = self.get_or_spawn(harness_id, cwd).await?;
+        proc_handle.inner.call(method, params).await
+    }
+
+    pub async fn call_default(
         &self,
         harness_id: &str,
         method: &str,
         params: Value,
     ) -> Result<Value, SupervisorError> {
-        let proc_handle = self.get_or_spawn(harness_id).await?;
-        proc_handle.inner.call(method, params).await
+        let default_str = self.default_cwd.display().to_string();
+        self.call_in_cwd(harness_id, &default_str, method, params)
+            .await
     }
 
     pub async fn drop_harness(&self, harness_id: &str) {
-        let removed = {
+        let removed: Vec<(ProcessKey, Arc<HarnessProcess>)> = {
             let mut guard = self.processes.lock().await;
-            guard.remove(harness_id)
+            let keys: Vec<ProcessKey> = guard
+                .keys()
+                .filter(|k| k.harness_id == harness_id)
+                .cloned()
+                .collect();
+            keys.into_iter()
+                .filter_map(|k| guard.remove(&k).map(|p| (k, p)))
+                .collect()
         };
-        if let Some(proc_arc) = removed {
+        if !removed.is_empty() {
+            let mut routes = self.session_routes.lock().await;
+            routes.retain(|_, v| v.harness_id != harness_id);
+        }
+        for (_, proc_arc) in removed {
             proc_arc.alive.store(false, Ordering::SeqCst);
             let mut pending = proc_arc.pending.lock().await;
             for (_, tx) in pending.drain() {
@@ -408,17 +496,27 @@ impl AcpSupervisor {
         }
     }
 
-    pub async fn mark_session_attached(&self, harness_id: &str, session_id: &str) {
-        let guard = self.processes.lock().await;
-        if let Some(p) = guard.get(harness_id) {
-            let mut attached = p.attached_sessions.lock().await;
-            attached.insert(session_id.to_string());
+    pub async fn mark_session_attached(&self, harness_id: &str, cwd: &str, session_id: &str) {
+        let key = self.resolve_key(harness_id, cwd);
+        {
+            let guard = self.processes.lock().await;
+            if let Some(p) = guard.get(&key) {
+                let mut attached = p.attached_sessions.lock().await;
+                attached.insert(session_id.to_string());
+            }
         }
+        let mut routes = self.session_routes.lock().await;
+        routes.insert(session_id.to_string(), key);
     }
 
-    pub async fn unmark_session_attached(&self, harness_id: &str, session_id: &str) {
+    pub async fn unmark_session_attached(&self, harness_id: &str, cwd: &str, session_id: &str) {
+        let mapped_key = {
+            let mut routes = self.session_routes.lock().await;
+            routes.remove(session_id)
+        };
+        let key = mapped_key.unwrap_or_else(|| self.resolve_key(harness_id, cwd));
         let guard = self.processes.lock().await;
-        if let Some(p) = guard.get(harness_id) {
+        if let Some(p) = guard.get(&key) {
             let mut attached = p.attached_sessions.lock().await;
             attached.remove(session_id);
         }
@@ -430,10 +528,13 @@ impl AcpSupervisor {
         session_id: &str,
         cwd: &str,
     ) -> Result<Option<Value>, SupervisorError> {
-        let proc_handle = self.get_or_spawn(harness_id).await?;
+        let key = self.resolve_key(harness_id, cwd);
+        let proc_handle = self.get_or_spawn(harness_id, &key.cwd).await?;
         {
             let attached = proc_handle.inner.attached_sessions.lock().await;
             if attached.contains(session_id) {
+                let mut routes = self.session_routes.lock().await;
+                routes.insert(session_id.to_string(), key);
                 return Ok(None);
             }
         }
@@ -443,7 +544,7 @@ impl AcpSupervisor {
                 "session/resume",
                 json!({
                     "sessionId": session_id,
-                    "cwd": cwd,
+                    "cwd": key.cwd,
                     "mcpServers": []
                 }),
             )
@@ -452,33 +553,49 @@ impl AcpSupervisor {
             let mut attached = proc_handle.inner.attached_sessions.lock().await;
             attached.insert(session_id.to_string());
         }
+        {
+            let mut routes = self.session_routes.lock().await;
+            routes.insert(session_id.to_string(), key);
+        }
         Ok(Some(res))
     }
 
-    pub async fn send_response(
+    pub async fn send_response_to_process(
         &self,
-        harness_id: &str,
+        key: &ProcessKey,
         id: RpcId,
         result: Value,
     ) -> Result<(), SupervisorError> {
         let guard = self.processes.lock().await;
-        let proc_arc = guard
-            .get(harness_id)
-            .ok_or(SupervisorError::TransportClosed)?;
+        let proc_arc = guard.get(key).ok_or(SupervisorError::TransportClosed)?;
         proc_arc.send_response(id, result)
     }
 
-    pub async fn send_error(
+    pub async fn send_error_to_process(
         &self,
-        harness_id: &str,
+        key: &ProcessKey,
         id: RpcId,
         error: RpcError,
     ) -> Result<(), SupervisorError> {
         let guard = self.processes.lock().await;
-        let proc_arc = guard
-            .get(harness_id)
-            .ok_or(SupervisorError::TransportClosed)?;
+        let proc_arc = guard.get(key).ok_or(SupervisorError::TransportClosed)?;
         proc_arc.send_error(id, error)
+    }
+
+    pub async fn send_response_for_session(
+        &self,
+        harness_id: &str,
+        session_id: &str,
+        fallback_cwd: &str,
+        id: RpcId,
+        result: Value,
+    ) -> Result<(), SupervisorError> {
+        let key = {
+            let routes = self.session_routes.lock().await;
+            routes.get(session_id).cloned()
+        }
+        .unwrap_or_else(|| self.resolve_key(harness_id, fallback_cwd));
+        self.send_response_to_process(&key, id, result).await
     }
 }
 

@@ -5,7 +5,7 @@ import XCTest
 
 private let mockAgyScript = """
 #!/usr/bin/env python3
-import json, sys
+import json, os, sys
 
 if "--version" in sys.argv:
     print("1.5.25-mock")
@@ -48,7 +48,7 @@ while True:
         })
     elif method == "session/new":
         counter += 1
-        sid = f"swift_e2e_{counter}"
+        sid = f"swift_e2e_{os.getpid()}_{counter}"
         sessions[sid] = {
             "cwd": params.get("cwd"),
             "additionalDirectories": params.get("additionalDirectories", []),

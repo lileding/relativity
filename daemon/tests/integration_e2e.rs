@@ -18,7 +18,7 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::Message;
 
 const MOCK_ACP_PY: &str = r#"
-import json, sys
+import json, os, sys
 
 sessions = {}
 counter = 0
@@ -54,7 +54,7 @@ while True:
         })
     elif method == "session/new":
         counter += 1
-        sid = f"mock_sess_{counter}"
+        sid = f"mock_sess_{os.getpid()}_{counter}"
         sessions[sid] = {
             "cwd": params.get("cwd"),
             "additionalDirectories": params.get("additionalDirectories", []),
@@ -74,7 +74,9 @@ while True:
             "result": {
                 "sessionId": sid,
                 "configOptions": [{"id": "model", "currentValue": "mock-model"}],
-                "modes": {"currentModeId": "default"}
+                "modes": {"currentModeId": "default"},
+                "_processCwd": os.getcwd(),
+                "_processPid": os.getpid()
             }
         })
     elif method == "session/resume":
@@ -600,9 +602,10 @@ async fn e2e_chat_local_worktree_and_daemon_restart_resume() {
             }),
         )
         .await;
+    let expected_chat_cwd = fs::canonicalize(&cfg.scratch_dir).unwrap().display().to_string();
     assert_eq!(
         chat_res["sessionSummary"]["cwd"],
-        json!(cfg.scratch_dir.display().to_string())
+        json!(expected_chat_cwd)
     );
     assert_eq!(chat_res["sessionSummary"]["sessionKind"], json!("chat"));
 
@@ -1080,6 +1083,89 @@ async fn e2e_workspace_sync_and_broadcast() {
 
     let after_del = cli_ios.call("x-relativity/workspaces.list", json!({})).await;
     assert!(after_del["workspaces"].as_array().unwrap().is_empty());
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn e2e_downstream_acp_process_cwd_matches_session_cwd() {
+    let dir = tempdir().unwrap();
+    let dir_a = dir.path().join("workspace_a");
+    let dir_b = dir.path().join("workspace_b");
+    fs::create_dir_all(&dir_a).unwrap();
+    fs::create_dir_all(&dir_b).unwrap();
+    let canon_a = fs::canonicalize(&dir_a).unwrap().display().to_string();
+    let canon_b = fs::canonicalize(&dir_b).unwrap().display().to_string();
+
+    let (addr, _cfg, _hub, server) = start_mock_server(dir.path(), 500).await;
+    let mut cli = TestClient::connect_header(addr, "test-token-123").await;
+
+    let res_a1 = cli
+        .call(
+            "session/new",
+            json!({
+                "cwd": dir_a.display().to_string(),
+                "mcpServers": [],
+                "_meta": { "harnessId": "agy", "sessionKind": "workspace" }
+            }),
+        )
+        .await;
+    assert_eq!(res_a1["_processCwd"], json!(canon_a));
+    let pid_a1 = res_a1["_processPid"].as_i64().unwrap();
+
+    let res_b = cli
+        .call(
+            "session/new",
+            json!({
+                "cwd": dir_b.display().to_string(),
+                "mcpServers": [],
+                "_meta": { "harnessId": "agy", "sessionKind": "workspace" }
+            }),
+        )
+        .await;
+    assert_eq!(res_b["_processCwd"], json!(canon_b));
+    let pid_b = res_b["_processPid"].as_i64().unwrap();
+    assert_ne!(pid_a1, pid_b);
+    let sid_b = res_b["sessionId"].as_str().unwrap().to_string();
+
+    let res_a2 = cli
+        .call(
+            "session/new",
+            json!({
+                "cwd": dir_a.display().to_string(),
+                "mcpServers": [],
+                "_meta": { "harnessId": "agy", "sessionKind": "workspace" }
+            }),
+        )
+        .await;
+    assert_eq!(res_a2["_processCwd"], json!(canon_a));
+    assert_eq!(res_a2["_processPid"].as_i64().unwrap(), pid_a1);
+
+    let prompt_id = cli
+        .send_rpc(
+            "session/prompt",
+            json!({
+                "sessionId": sid_b,
+                "prompt": [{"type": "text", "text": "PERM test"}]
+            }),
+        )
+        .await;
+    let req_note = cli
+        .next_notif_matching(5, |n| n["method"] == "x-relativity/permission.requested")
+        .await;
+    let approval_id = req_note["params"]["approvalId"].as_str().unwrap().to_string();
+    assert_eq!(req_note["params"]["sessionId"], json!(sid_b));
+
+    let resolve_res = cli
+        .call(
+            "x-relativity/permission.respond",
+            json!({ "approvalId": approval_id, "optionId": "allow_once" }),
+        )
+        .await;
+    assert_eq!(resolve_res["applied"], json!(true));
+
+    let prompt_res = cli.wait_response(prompt_id).await;
+    assert_eq!(prompt_res["stopReason"], json!("end_turn"));
 
     server.abort();
 }
