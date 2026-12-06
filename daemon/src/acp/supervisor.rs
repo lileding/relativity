@@ -220,14 +220,14 @@ impl AcpSupervisor {
     async fn spawn_process(&self, spec: &HarnessSpec) -> Result<Arc<HarnessProcess>, SupervisorError> {
         let executable = spec
             .resolved_command
-            .clone()
-            .unwrap_or_else(|| crate::harness::registry::expand_tilde(&spec.command));
+            .as_deref()
+            .unwrap_or(&spec.command);
         info!(harness = %spec.id, cmd = %executable, args = ?spec.args, "spawning downstream ACP process");
 
-        let mut cmd = Command::new(&executable);
+        let mut cmd = Command::new(executable);
         cmd.args(&spec.args);
         for (k, v) in &spec.env {
-            cmd.env(k, crate::harness::registry::expand_tilde(v));
+            cmd.env(k, v);
         }
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())

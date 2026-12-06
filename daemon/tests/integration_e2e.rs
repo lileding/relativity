@@ -874,7 +874,8 @@ async fn admin_harness_crud_probe_and_http_console_e2e() {
     let http_str = String::from_utf8_lossy(&http_buf);
     assert!(http_str.starts_with("HTTP/1.1 200 OK"));
     assert!(http_str.contains("ACP Harnesses"));
-    assert!(http_str.contains("~/local/bin/agy"));
+    assert!(http_str.contains("/home/user/.local/bin/agy"));
+    assert!(http_str.contains("Provide an absolute path or a binary name on PATH."));
 
     // Verify HTTP GET /api/v2/admin/harnesses with bearer token
     let mut api_stream = tokio::net::TcpStream::connect(addr).await.unwrap();

@@ -229,7 +229,7 @@ impl HarnessRegistry {
             if let Some(resolved) = &agy.resolved_command {
                 return resolved.clone();
             }
-            return expand_tilde(&agy.command);
+            return agy.command.clone();
         }
         resolve_command_path("agy", &HashMap::new())
             .map(|p| p.display().to_string())
@@ -467,28 +467,14 @@ fn evaluate_config(cfg: &HarnessConfig, source: &str) -> HarnessSpec {
     }
 }
 
-pub fn expand_tilde(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed == "~" {
-        if let Ok(home) = std::env::var("HOME") {
-            return home;
-        }
-    } else if let Some(rest) = trimmed.strip_prefix("~/") {
-        if let Ok(home) = std::env::var("HOME") {
-            return format!("{home}/{rest}");
-        }
-    }
-    trimmed.to_string()
-}
-
 pub fn resolve_command_path(raw: &str, env: &HashMap<String, String>) -> Option<PathBuf> {
-    let expanded = expand_tilde(raw);
-    if expanded.is_empty() {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
         return None;
     }
 
-    if expanded.contains('/') || expanded.contains(std::path::MAIN_SEPARATOR) {
-        let path = PathBuf::from(&expanded);
+    if trimmed.contains('/') || trimmed.contains(std::path::MAIN_SEPARATOR) {
+        let path = PathBuf::from(trimmed);
         return if path.is_file() { Some(path) } else { None };
     }
 
@@ -496,37 +482,22 @@ pub fn resolve_command_path(raw: &str, env: &HashMap<String, String>) -> Option<
     let mut seen = HashSet::new();
 
     if let Some(custom_path) = env.get("PATH") {
-        for dir in std::env::split_paths(&expand_tilde(custom_path)) {
-            if seen.insert(dir.clone()) {
+        for dir in std::env::split_paths(custom_path) {
+            if !dir.as_os_str().is_empty() && seen.insert(dir.clone()) {
                 search_dirs.push(dir);
             }
         }
     }
     if let Some(sys_path) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&sys_path) {
-            if seen.insert(dir.clone()) {
+            if !dir.as_os_str().is_empty() && seen.insert(dir.clone()) {
                 search_dirs.push(dir);
             }
         }
     }
 
-    let mut fallback_dirs: Vec<PathBuf> = vec![
-        PathBuf::from("/opt/homebrew/bin"),
-        PathBuf::from("/usr/local/bin"),
-    ];
-    if let Ok(home) = std::env::var("HOME") {
-        let h = PathBuf::from(home);
-        fallback_dirs.insert(0, h.join(".local").join("bin"));
-        fallback_dirs.insert(0, h.join("local").join("bin"));
-    }
-    for dir in fallback_dirs {
-        if seen.insert(dir.clone()) {
-            search_dirs.push(dir);
-        }
-    }
-
     for dir in search_dirs {
-        let candidate = dir.join(&expanded);
+        let candidate = dir.join(trimmed);
         if candidate.is_file() {
             return Some(candidate);
         }
@@ -559,7 +530,7 @@ pub fn probe_command_detailed(
     let mut process = Command::new(&resolved);
     process.args(&effective_args);
     for (k, v) in env {
-        process.env(k, expand_tilde(v));
+        process.env(k, v);
     }
 
     match process.output() {
@@ -614,28 +585,30 @@ mod tests {
     use tempfile::TempDir;
 
     #[test]
-    fn expand_tilde_and_resolve_user_local_bin() {
+    fn resolve_command_from_path_and_absolute_without_tilde_expansion() {
         let dir = TempDir::new().unwrap();
-        let bin_dir = dir.path().join("local").join("bin");
+        let bin_dir = dir.path().join(".local").join("bin");
         fs::create_dir_all(&bin_dir).unwrap();
         let exe_path = bin_dir.join("my-custom-acp");
         fs::write(&exe_path, "#!/bin/sh\necho 1.0.0\n").unwrap();
 
-        let prev_home = std::env::var("HOME").ok();
-        std::env::set_var("HOME", dir.path());
+        assert_eq!(
+            resolve_command_path("~/.local/bin/my-custom-acp", &HashMap::new()),
+            None
+        );
 
-        let expanded = expand_tilde("~/local/bin/my-custom-acp");
-        assert_eq!(expanded, exe_path.display().to_string());
+        let exe_str = exe_path.display().to_string();
+        assert_eq!(
+            resolve_command_path(&exe_str, &HashMap::new()).as_ref(),
+            Some(&exe_path)
+        );
 
-        let resolved_tilde = resolve_command_path("~/local/bin/my-custom-acp", &HashMap::new());
-        assert_eq!(resolved_tilde.as_ref(), Some(&exe_path));
-
-        let resolved_bare = resolve_command_path("my-custom-acp", &HashMap::new());
-        assert_eq!(resolved_bare.as_ref(), Some(&exe_path));
-
-        if let Some(h) = prev_home {
-            std::env::set_var("HOME", h);
-        }
+        let mut custom_env = HashMap::new();
+        custom_env.insert("PATH".to_string(), bin_dir.display().to_string());
+        assert_eq!(
+            resolve_command_path("my-custom-acp", &custom_env).as_ref(),
+            Some(&exe_path)
+        );
     }
 
     #[test]

@@ -5,7 +5,7 @@ use qrcode::QrCode;
 use serde::Deserialize;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::net::UdpSocket;
+use std::net::{IpAddr, Ipv4Addr, UdpSocket};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
@@ -28,7 +28,7 @@ pub struct Cli {
 
 #[derive(Debug, Clone, Args)]
 pub struct CommonArgs {
-    /// Listen host (use 0.0.0.0 for Tailscale IPv4 or 127.0.0.1 with tailscale serve)
+    /// Listen host (defaults to 0.0.0.0)
     #[arg(long, global = true, env = "RELATIVITY_HOST")]
     pub host: Option<String>,
 
@@ -85,12 +85,6 @@ pub struct DaemonFileConfig {
 }
 
 #[derive(Debug, Clone)]
-pub struct TailscaleInfo {
-    pub dns_name: Option<String>,
-    pub ipv4: Option<String>,
-}
-
-#[derive(Debug, Clone)]
 pub struct DaemonConfig {
     pub host: String,
     pub port: u16,
@@ -104,7 +98,6 @@ pub struct DaemonConfig {
     pub api_token: String,
     pub workspace_roots: Vec<PathBuf>,
     pub max_events_per_session: usize,
-    pub tailscale: TailscaleInfo,
 }
 
 impl DaemonConfig {
@@ -177,8 +170,6 @@ impl DaemonConfig {
             .unwrap_or(DEFAULT_MAX_EVENTS_PER_SESSION)
             .max(100);
 
-        let tailscale = detect_tailscale_info();
-
         Ok(Self {
             host,
             port,
@@ -192,18 +183,21 @@ impl DaemonConfig {
             api_token,
             workspace_roots,
             max_events_per_session,
-            tailscale,
         })
     }
 
     pub fn preferred_ws_url(&self) -> String {
-        if let Some(dns) = &self.tailscale.dns_name {
-            return format!("wss://{dns}/ws/v2");
-        }
-        if let Some(ts_ip) = &self.tailscale.ipv4 {
-            return format!("ws://{ts_ip}:{}/ws/v2", self.port);
-        }
-        let ip = detect_preferred_ipv4().unwrap_or_else(|| "127.0.0.1".to_string());
+        let host = self.host.trim();
+        let ip = if !host.is_empty()
+            && host != "0.0.0.0"
+            && host != "::"
+            && host != "127.0.0.1"
+            && host != "localhost"
+        {
+            host.to_string()
+        } else {
+            detect_preferred_ipv4().unwrap_or_else(|| "127.0.0.1".to_string())
+        };
         format!("ws://{ip}:{}/ws/v2", self.port)
     }
 
@@ -229,11 +223,6 @@ impl DaemonConfig {
         println!("  Data Dir   : {}", self.data_dir.display());
         println!("  Config Dir : {}", self.config_dir.display());
         println!("  WS URL     : {}", ws_url);
-        if let Some(dns) = &self.tailscale.dns_name {
-            println!("  Tailscale  : https://{} (tip: tailscale serve --bg http://127.0.0.1:{})", dns, self.port);
-        } else if let Some(ip) = &self.tailscale.ipv4 {
-            println!("  Tailscale  : {} (IPv4)", ip);
-        }
         println!("  API Token  : {}", self.api_token);
         println!("  Pair URI   : {}", pairing_uri);
         println!("----------------------------------------------------------------");
@@ -483,118 +472,350 @@ fn detect_host_name() -> String {
     "Relativity-Host".to_string()
 }
 
-pub fn detect_tailscale_info() -> TailscaleInfo {
-    let mut dns_name = None;
-    let mut ipv4 = None;
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct IfaceAddr {
+    ip: Ipv4Addr,
+    mask: Option<u32>,
+}
 
-    if let Ok(output) = std::process::Command::new("tailscale")
-        .args(["status", "--json"])
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DefaultRouteInfo {
+    gateway: Option<Ipv4Addr>,
+    interface: Option<String>,
+    src: Option<Ipv4Addr>,
+}
+
+/// Detect the host's private LAN IPv4 on the default-route interface/subnet, never choosing Tailscale CGNAT.
+pub fn detect_preferred_ipv4() -> Option<String> {
+    let mut detected_gateway: Option<Ipv4Addr> = None;
+
+    if let Ok(output) = std::process::Command::new("ip")
+        .args(["-4", "route", "show", "default"])
         .output()
     {
         if output.status.success() {
-            if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&output.stdout) {
-                if let Some(self_obj) = json.get("Self") {
-                    if let Some(dns) = self_obj.get("DNSName").and_then(|v| v.as_str()) {
-                        let cleaned = dns.trim().trim_end_matches('.');
-                        if !cleaned.is_empty() {
-                            dns_name = Some(cleaned.to_string());
-                        }
-                    }
-                    if let Some(ips) = self_obj.get("TailscaleIPs").and_then(|v| v.as_array()) {
-                        for ip in ips.iter().filter_map(|v| v.as_str()) {
-                            if ip.contains('.') {
-                                ipv4 = Some(ip.to_string());
-                                break;
+            let text = String::from_utf8_lossy(&output.stdout);
+            for route in parse_ip_route_default(&text) {
+                if detected_gateway.is_none() {
+                    detected_gateway = route.gateway;
+                }
+                let iface_addrs = match route.interface.as_deref() {
+                    Some(iface) => {
+                        let mut addrs = Vec::new();
+                        if let Ok(out) = std::process::Command::new("ip")
+                            .args(["-4", "-o", "addr", "show", "dev", iface])
+                            .output()
+                        {
+                            if out.status.success() {
+                                addrs = parse_ip_addr_show(&String::from_utf8_lossy(&out.stdout));
                             }
                         }
-                    }
-                }
-            }
-        }
-    }
-
-    if ipv4.is_none() {
-        ipv4 = collect_ipv4_candidates()
-            .into_iter()
-            .find(|ip| is_tailscale_ip(ip));
-    }
-
-    TailscaleInfo { dns_name, ipv4 }
-}
-
-/// Prefer Tailscale CGNAT (100.64.0.0/10) if available, otherwise local LAN IPv4.
-pub fn detect_preferred_ipv4() -> Option<String> {
-    let mut candidates = collect_ipv4_candidates();
-    if let Some(ts) = candidates.iter().find(|ip| is_tailscale_ip(ip)) {
-        return Some(ts.clone());
-    }
-    if let Some(lan) = candidates.iter().find(|ip| is_private_lan_ip(ip)) {
-        return Some(lan.clone());
-    }
-    if !candidates.is_empty() {
-        return Some(candidates.remove(0));
-    }
-    let sock = UdpSocket::bind("0.0.0.0:0").ok()?;
-    sock.connect("8.8.8.8:80").ok()?;
-    let addr = sock.local_addr().ok()?;
-    Some(addr.ip().to_string())
-}
-
-fn collect_ipv4_candidates() -> Vec<String> {
-    let mut ips = Vec::new();
-    if let Ok(output) = std::process::Command::new("ifconfig").output() {
-        if output.status.success() {
-            let text = String::from_utf8_lossy(&output.stdout);
-            for line in text.lines() {
-                let trimmed = line.trim();
-                if let Some(rest) = trimmed.strip_prefix("inet ") {
-                    if let Some(ip) = rest.split_whitespace().next() {
-                        if ip != "127.0.0.1" && !ip.starts_with("169.254.") {
-                            ips.push(ip.to_string());
-                        }
-                    }
-                }
-            }
-        }
-    }
-    if ips.is_empty() {
-        if let Ok(output) = std::process::Command::new("ip")
-            .args(["-4", "-o", "addr", "show"])
-            .output()
-        {
-            if output.status.success() {
-                let text = String::from_utf8_lossy(&output.stdout);
-                for line in text.lines() {
-                    if let Some(idx) = line.find("inet ") {
-                        let rest = &line[idx + 5..];
-                        if let Some(cidr) = rest.split_whitespace().next() {
-                            if let Some(ip) = cidr.split('/').next() {
-                                if ip != "127.0.0.1" && !ip.starts_with("169.254.") {
-                                    ips.push(ip.to_string());
+                        if addrs.is_empty() {
+                            if let Ok(out) = std::process::Command::new("ifconfig").arg(iface).output() {
+                                if out.status.success() {
+                                    addrs = parse_ifconfig_addrs(&String::from_utf8_lossy(&out.stdout));
                                 }
                             }
                         }
+                        addrs
+                    }
+                    None => Vec::new(),
+                };
+                if let Some(ip) = select_default_route_private_ipv4(&route, &iface_addrs) {
+                    return Some(ip.to_string());
+                }
+            }
+        }
+    }
+
+    if let Ok(output) = std::process::Command::new("route")
+        .args(["-n", "get", "default"])
+        .output()
+    {
+        if output.status.success() {
+            let text = String::from_utf8_lossy(&output.stdout);
+            if let Some(route) = parse_bsd_route_get_default(&text) {
+                if detected_gateway.is_none() {
+                    detected_gateway = route.gateway;
+                }
+                let iface_addrs = match route.interface.as_deref() {
+                    Some(iface) => std::process::Command::new("ifconfig")
+                        .arg(iface)
+                        .output()
+                        .ok()
+                        .filter(|o| o.status.success())
+                        .map(|o| parse_ifconfig_addrs(&String::from_utf8_lossy(&o.stdout)))
+                        .unwrap_or_default(),
+                    None => Vec::new(),
+                };
+                if let Some(ip) = select_default_route_private_ipv4(&route, &iface_addrs) {
+                    return Some(ip.to_string());
+                }
+            }
+        }
+    }
+
+    if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
+        if sock.connect("1.1.1.1:80").is_ok() {
+            if let Ok(addr) = sock.local_addr() {
+                if let IpAddr::V4(ip) = addr.ip() {
+                    if is_private_lan_ipv4(ip) {
+                        return Some(ip.to_string());
                     }
                 }
             }
         }
     }
-    ips
-}
 
-fn is_tailscale_ip(ip: &str) -> bool {
-    let parts: Vec<u8> = ip.split('.').filter_map(|p| p.parse::<u8>().ok()).collect();
-    parts.len() == 4 && parts[0] == 100 && (64..=127).contains(&parts[1])
-}
-
-fn is_private_lan_ip(ip: &str) -> bool {
-    let parts: Vec<u8> = ip.split('.').filter_map(|p| p.parse::<u8>().ok()).collect();
-    if parts.len() != 4 {
-        return false;
+    let mut all_addrs = std::process::Command::new("ifconfig")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| parse_ifconfig_addrs(&String::from_utf8_lossy(&o.stdout)))
+        .unwrap_or_default();
+    if all_addrs.is_empty() {
+        all_addrs = std::process::Command::new("ip")
+            .args(["-4", "-o", "addr", "show"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| parse_ip_addr_show(&String::from_utf8_lossy(&o.stdout)))
+            .unwrap_or_default();
     }
-    parts[0] == 192 && parts[1] == 168
-        || parts[0] == 10
-        || (parts[0] == 172 && (16..=31).contains(&parts[1]))
+
+    select_fallback_ipv4(&all_addrs, detected_gateway).map(|ip| ip.to_string())
+}
+
+fn parse_ipv4(s: &str) -> Option<Ipv4Addr> {
+    s.trim().parse::<Ipv4Addr>().ok()
+}
+
+fn is_usable_non_loopback(ip: Ipv4Addr) -> bool {
+    !ip.is_loopback() && !ip.is_link_local() && !ip.is_unspecified()
+}
+
+fn is_tailscale_ipv4(ip: Ipv4Addr) -> bool {
+    let o = ip.octets();
+    o[0] == 100 && (64..=127).contains(&o[1])
+}
+
+fn is_private_lan_ipv4(ip: Ipv4Addr) -> bool {
+    let o = ip.octets();
+    (o[0] == 192 && o[1] == 168)
+        || o[0] == 10
+        || (o[0] == 172 && (16..=31).contains(&o[1]))
+}
+
+fn same_subnet(a: Ipv4Addr, b: Ipv4Addr, mask: u32) -> bool {
+    mask != 0 && (u32::from(a) & mask) == (u32::from(b) & mask)
+}
+
+fn prefix_to_mask(prefix: u8) -> Option<u32> {
+    match prefix {
+        0 => Some(0),
+        1..=32 => Some(!0u32 << (32 - prefix)),
+        _ => None,
+    }
+}
+
+fn parse_netmask(token: &str) -> Option<u32> {
+    let trimmed = token.trim();
+    if let Some(hex) = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+    {
+        return u32::from_str_radix(hex, 16).ok();
+    }
+    if let Some(ip) = parse_ipv4(trimmed) {
+        return Some(u32::from(ip));
+    }
+    if let Ok(prefix) = trimmed.parse::<u8>() {
+        return prefix_to_mask(prefix);
+    }
+    None
+}
+
+fn parse_ip_route_default(output: &str) -> Vec<DefaultRouteInfo> {
+    let mut routes = Vec::new();
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+        let mut gateway = None;
+        let mut interface = None;
+        let mut src = None;
+        let mut i = 0;
+        while i + 1 < tokens.len() {
+            match tokens[i] {
+                "via" => {
+                    gateway = parse_ipv4(tokens[i + 1]);
+                    i += 2;
+                }
+                "dev" => {
+                    interface = Some(tokens[i + 1].to_string());
+                    i += 2;
+                }
+                "src" => {
+                    src = parse_ipv4(tokens[i + 1]);
+                    i += 2;
+                }
+                _ => i += 1,
+            }
+        }
+        if gateway.is_some() || interface.is_some() || src.is_some() {
+            routes.push(DefaultRouteInfo {
+                gateway,
+                interface,
+                src,
+            });
+        }
+    }
+    routes
+}
+
+fn parse_bsd_route_get_default(output: &str) -> Option<DefaultRouteInfo> {
+    let mut gateway = None;
+    let mut interface = None;
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if let Some(val) = trimmed.strip_prefix("gateway:") {
+            gateway = parse_ipv4(val);
+        } else if let Some(val) = trimmed.strip_prefix("interface:") {
+            let iface = val.trim();
+            if !iface.is_empty() {
+                interface = Some(iface.to_string());
+            }
+        }
+    }
+    if gateway.is_some() || interface.is_some() {
+        Some(DefaultRouteInfo {
+            gateway,
+            interface,
+            src: None,
+        })
+    } else {
+        None
+    }
+}
+
+fn parse_ifconfig_addrs(output: &str) -> Vec<IfaceAddr> {
+    let mut addrs = Vec::new();
+    for line in output.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix("inet ") else {
+            continue;
+        };
+        let tokens: Vec<&str> = rest.split_whitespace().collect();
+        if tokens.is_empty() {
+            continue;
+        }
+        let (ip_opt, mut mask) = if let Some(raw_ip) = tokens[0].strip_prefix("addr:") {
+            (parse_ipv4(raw_ip), None)
+        } else if let Some((raw_ip, prefix)) = tokens[0].split_once('/') {
+            let m = prefix.parse::<u8>().ok().and_then(prefix_to_mask);
+            (parse_ipv4(raw_ip), m)
+        } else {
+            (parse_ipv4(tokens[0]), None)
+        };
+
+        let Some(ip) = ip_opt else {
+            continue;
+        };
+        if !is_usable_non_loopback(ip) {
+            continue;
+        }
+
+        if mask.is_none() {
+            let mut i = 1;
+            while i < tokens.len() {
+                if tokens[i] == "netmask" && i + 1 < tokens.len() {
+                    mask = parse_netmask(tokens[i + 1]);
+                    break;
+                }
+                if let Some(raw_mask) = tokens[i].strip_prefix("Mask:") {
+                    mask = parse_netmask(raw_mask);
+                    break;
+                }
+                i += 1;
+            }
+        }
+
+        addrs.push(IfaceAddr { ip, mask });
+    }
+    addrs
+}
+
+fn parse_ip_addr_show(output: &str) -> Vec<IfaceAddr> {
+    let mut addrs = Vec::new();
+    for line in output.lines() {
+        let Some(idx) = line.find("inet ") else {
+            continue;
+        };
+        let rest = &line[idx + 5..];
+        let Some(cidr) = rest.split_whitespace().next() else {
+            continue;
+        };
+        let (ip_str, prefix_opt) = match cidr.split_once('/') {
+            Some((ip, p)) => (ip, Some(p)),
+            None => (cidr, None),
+        };
+        let Some(ip) = parse_ipv4(ip_str) else {
+            continue;
+        };
+        if !is_usable_non_loopback(ip) {
+            continue;
+        }
+        let mask = prefix_opt
+            .and_then(|p| p.parse::<u8>().ok())
+            .and_then(prefix_to_mask);
+        addrs.push(IfaceAddr { ip, mask });
+    }
+    addrs
+}
+
+fn select_default_route_private_ipv4(
+    route: &DefaultRouteInfo,
+    iface_addrs: &[IfaceAddr],
+) -> Option<Ipv4Addr> {
+    if let Some(gw) = route.gateway.filter(|ip| is_private_lan_ipv4(*ip)) {
+        if let Some(matched) = iface_addrs
+            .iter()
+            .find(|a| is_private_lan_ipv4(a.ip) && a.mask.is_some_and(|m| same_subnet(a.ip, gw, m)))
+        {
+            return Some(matched.ip);
+        }
+    }
+    if let Some(src) = route.src.filter(|ip| is_private_lan_ipv4(*ip)) {
+        return Some(src);
+    }
+    iface_addrs
+        .iter()
+        .find(|a| is_private_lan_ipv4(a.ip))
+        .map(|a| a.ip)
+}
+
+fn select_fallback_ipv4(addrs: &[IfaceAddr], gateway: Option<Ipv4Addr>) -> Option<Ipv4Addr> {
+    let usable: Vec<&IfaceAddr> = addrs
+        .iter()
+        .filter(|a| is_usable_non_loopback(a.ip) && !is_tailscale_ipv4(a.ip))
+        .collect();
+
+    if let Some(gw) = gateway.filter(|ip| is_private_lan_ipv4(*ip)) {
+        if let Some(matched) = usable
+            .iter()
+            .find(|a| is_private_lan_ipv4(a.ip) && a.mask.is_some_and(|m| same_subnet(a.ip, gw, m)))
+        {
+            return Some(matched.ip);
+        }
+    }
+
+    if let Some(lan) = usable.iter().find(|a| is_private_lan_ipv4(a.ip)) {
+        return Some(lan.ip);
+    }
+
+    usable.first().map(|a| a.ip)
 }
 
 #[cfg(test)]
@@ -637,5 +858,68 @@ mod tests {
         assert!(uri.starts_with("relativity://pair?v=2&id="));
         assert!(uri.contains(&c2.host_id));
         assert!(uri.contains(&c2.api_token));
+    }
+
+    #[test]
+    fn bsd_default_route_selects_same_subnet_private_ip() {
+        let route_out = "\
+   route to: default
+destination: default
+       mask: default
+    gateway: 192.168.1.1
+  interface: en0
+";
+        let ifconfig_out = "\
+en0: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500
+\tinet 10.10.10.2 netmask 0xffffff00 broadcast 10.10.10.255
+\tinet 192.168.1.75 netmask 0xffffff00 broadcast 192.168.1.255
+";
+        let route = parse_bsd_route_get_default(route_out).unwrap();
+        let addrs = parse_ifconfig_addrs(ifconfig_out);
+        assert_eq!(
+            select_default_route_private_ipv4(&route, &addrs),
+            Some(Ipv4Addr::new(192, 168, 1, 75))
+        );
+    }
+
+    #[test]
+    fn linux_default_route_selects_same_subnet_private_ip_and_ignores_tailscale() {
+        let route_out = "default via 192.168.50.1 dev eth0 proto dhcp src 192.168.50.22 metric 100\n";
+        let addr_out = "\
+2: eth0    inet 100.64.0.10/32 scope global eth0
+2: eth0    inet 172.17.0.1/16 scope global eth0
+2: eth0    inet 192.168.50.22/24 brd 192.168.50.255 scope global dynamic eth0
+";
+        let routes = parse_ip_route_default(route_out);
+        assert_eq!(routes.len(), 1);
+        let addrs = parse_ip_addr_show(addr_out);
+        assert_eq!(
+            select_default_route_private_ipv4(&routes[0], &addrs),
+            Some(Ipv4Addr::new(192, 168, 50, 22))
+        );
+    }
+
+    #[test]
+    fn fallback_ignores_tailscale_cgnat() {
+        let addrs = vec![
+            IfaceAddr {
+                ip: Ipv4Addr::new(100, 99, 12, 34),
+                mask: prefix_to_mask(32),
+            },
+            IfaceAddr {
+                ip: Ipv4Addr::new(192, 168, 88, 10),
+                mask: prefix_to_mask(24),
+            },
+        ];
+        assert_eq!(
+            select_fallback_ipv4(&addrs, Some(Ipv4Addr::new(192, 168, 88, 1))),
+            Some(Ipv4Addr::new(192, 168, 88, 10))
+        );
+
+        let only_ts = vec![IfaceAddr {
+            ip: Ipv4Addr::new(100, 100, 10, 5),
+            mask: prefix_to_mask(32),
+        }];
+        assert_eq!(select_fallback_ipv4(&only_ts, None), None);
     }
 }
