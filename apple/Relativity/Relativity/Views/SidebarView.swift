@@ -15,7 +15,7 @@ struct SidebarView: View {
     var scope: SidebarScope = .all
     var onNewChat: () -> Void
     var onNewWorkspaceSession: (WorkspaceRecord) -> Void
-    var onAddWorkspace: () -> Void
+    var onAddWorkspace: (String?) -> Void
     var onOpenHostWindow: ((String) -> Void)? = nil
 
     @State private var hostFilterId: String? = nil
@@ -138,7 +138,7 @@ struct SidebarView: View {
                             symbol: "folder.badge.plus",
                             label: "Add Workspace",
                             helpText: "Add Workspace",
-                            action: onAddWorkspace
+                            action: { onAddWorkspace(effectiveHostFilter) }
                         )
                     }
                 }

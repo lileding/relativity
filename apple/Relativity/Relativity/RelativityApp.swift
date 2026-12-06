@@ -84,7 +84,7 @@ extension Notification.Name {
 private enum ActiveModal: Identifiable {
     case newChat
     case newWorkspaceSession(WorkspaceRecord)
-    case addWorkspace
+    case addWorkspace(preferredHostId: String?)
     case pairHost
     case hostsManager
     case quickSwitcher
@@ -94,7 +94,7 @@ private enum ActiveModal: Identifiable {
         switch self {
         case .newChat: return "newChat"
         case .newWorkspaceSession(let ws): return "newWs:\(ws.id)"
-        case .addWorkspace: return "addWs"
+        case .addWorkspace(let hostId): return "addWs:\(hostId ?? "any")"
         case .pairHost: return "pairHost"
         case .hostsManager: return "hosts"
         case .quickSwitcher: return "quick"
@@ -132,7 +132,7 @@ struct OverviewWorkspaceView: View {
                 externalHostFilterId: fixedHostId == nil ? $selectedHostFilterId : nil,
                 onNewChat: { activeModal = .newChat },
                 onNewWorkspaceSession: { ws in activeModal = .newWorkspaceSession(ws) },
-                onAddWorkspace: { activeModal = .addWorkspace },
+                onAddWorkspace: { preferred in activeModal = .addWorkspace(preferredHostId: preferred) },
                 onOpenHostWindow: openHostWindowAction
             )
             .navigationSplitViewColumnWidth(min: 220, ideal: 265, max: 360)
@@ -217,8 +217,8 @@ struct OverviewWorkspaceView: View {
                 NewSessionSheet(manager: manager, preselectedWorkspace: ws) { created in
                     selectedSession = created
                 }
-            case .addWorkspace:
-                AddWorkspaceSheet(manager: manager)
+            case .addWorkspace(let preferredHostId):
+                AddWorkspaceSheet(manager: manager, preferredHostId: preferredHostId)
             case .pairHost:
                 PairHostSheet(manager: manager)
             case .hostsManager:
@@ -503,7 +503,7 @@ struct AdaptiveMobileRootView: View {
                             scope: .workspacesOnly,
                             onNewChat: { activeModal = .newChat },
                             onNewWorkspaceSession: { ws in activeModal = .newWorkspaceSession(ws) },
-                            onAddWorkspace: { activeModal = .addWorkspace }
+                            onAddWorkspace: { preferred in activeModal = .addWorkspace(preferredHostId: preferred) }
                         )
                         .navigationTitle("Workspace")
                         .navigationDestination(item: $selectedWorkspaceSession) { sid in
@@ -522,7 +522,7 @@ struct AdaptiveMobileRootView: View {
                             scope: .chatsOnly,
                             onNewChat: { activeModal = .newChat },
                             onNewWorkspaceSession: { ws in activeModal = .newWorkspaceSession(ws) },
-                            onAddWorkspace: { activeModal = .addWorkspace }
+                            onAddWorkspace: { preferred in activeModal = .addWorkspace(preferredHostId: preferred) }
                         )
                         .navigationTitle("Chat")
                         .navigationDestination(item: $selectedChatSession) { sid in
@@ -563,8 +563,8 @@ struct AdaptiveMobileRootView: View {
                             selectedTab = .workspace
                             selectedWorkspaceSession = created
                         }
-                    case .addWorkspace:
-                        AddWorkspaceSheet(manager: manager)
+                    case .addWorkspace(let preferredHostId):
+                        AddWorkspaceSheet(manager: manager, preferredHostId: preferredHostId)
                     case .pairHost:
                         PairHostSheet(manager: manager)
                     case .approvalDetail(let approval):
