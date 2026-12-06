@@ -1,15 +1,15 @@
 [package]
-name = "remote-agy-daemon"
+name = "relativityd"
 version = "0.2.0"
 edition = "2021"
-description = "Peer-to-peer Rust ACP Daemon for RemoteAgy (Tailscale + agy acp + Apple clients)"
+description = "Peer-to-peer Rust ACP daemon for Relativity (Tailscale + agy acp + Apple clients)"
 
 [lib]
-name = "remote_agy_daemon"
+name = "relativityd"
 path = "src/lib.rs"
 
 [[bin]]
-name = "remote-agy-daemon"
+name = "relativityd"
 path = "src/main.rs"
 
 [dependencies]

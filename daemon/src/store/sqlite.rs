@@ -439,7 +439,7 @@ impl SqliteStore {
                 .entry("_meta".to_string())
                 .or_insert_with(|| Value::Object(serde_json::Map::new()));
             if let Some(meta_obj) = meta.as_object_mut() {
-                meta_obj.insert("remoteAgySeq".to_string(), Value::from(next_seq as u64));
+                meta_obj.insert("relativitySeq".to_string(), Value::from(next_seq as u64));
                 meta_obj.insert("ts".to_string(), Value::from(ts.clone()));
             }
         }

@@ -1,9 +1,9 @@
 use futures_util::{SinkExt, StreamExt};
-use remote_agy_daemon::config::{CommonArgs, DaemonConfig};
-use remote_agy_daemon::harness::{HarnessRegistry, HarnessSpec};
-use remote_agy_daemon::mux::Hub;
-use remote_agy_daemon::store::SqliteStore;
-use remote_agy_daemon::transport::ws::build_router;
+use relativityd::config::{CommonArgs, DaemonConfig};
+use relativityd::harness::{HarnessRegistry, HarnessSpec};
+use relativityd::mux::Hub;
+use relativityd::store::SqliteStore;
+use relativityd::transport::ws::build_router;
 use serde_json::{json, Value};
 use std::fs;
 use std::net::SocketAddr;
@@ -219,7 +219,7 @@ impl TestClient {
             buffered_notifs: Vec::new(),
         };
         let res = cli
-            .call("x-remote/auth", json!({ "token": token }))
+            .call("x-relativity/auth", json!({ "token": token }))
             .await;
         assert_eq!(res["authenticated"], json!(true));
         cli
@@ -406,14 +406,14 @@ async fn e2e_two_tier_subscriptions_after_seq_and_resync_required() {
     let b_notifs = cli_b.drain_for(150).await;
     assert!(b_notifs
         .iter()
-        .any(|n| n["method"] == "x-remote/session.summaryChanged"));
+        .any(|n| n["method"] == "x-relativity/session.summaryChanged"));
     assert!(!b_notifs.iter().any(|n| n["method"] == "session/update"));
 
     // cli_a subscribes with afterSeq=0 -> because max_events=4 and >4 events happened,
     // wait: afterSeq=0 NEVER triggers ResyncRequired (only afterSeq > 0 triggers window miss).
     let sub1 = cli_a
         .call(
-            "x-remote/session.subscribe",
+            "x-relativity/session.subscribe",
             json!({ "sessionId": sid, "afterSeq": 0 }),
         )
         .await;
@@ -429,7 +429,7 @@ async fn e2e_two_tier_subscriptions_after_seq_and_resync_required() {
     assert_eq!(updates.len(), 4); // trimmed to max_events = 4
     let seqs: Vec<u64> = updates
         .iter()
-        .map(|u| u["params"]["_meta"]["remoteAgySeq"].as_u64().unwrap())
+        .map(|u| u["params"]["_meta"]["relativitySeq"].as_u64().unwrap())
         .collect();
     assert_eq!(seqs, vec![latest_seq - 3, latest_seq - 2, latest_seq - 1, latest_seq]);
 
@@ -448,7 +448,7 @@ async fn e2e_two_tier_subscriptions_after_seq_and_resync_required() {
     let mut cli_a2 = TestClient::connect_header(addr, "test-token-123").await;
     let sub_stale = cli_a2
         .call(
-            "x-remote/session.subscribe",
+            "x-relativity/session.subscribe",
             json!({ "sessionId": sid, "afterSeq": 1 }),
         )
         .await;
@@ -459,7 +459,7 @@ async fn e2e_two_tier_subscriptions_after_seq_and_resync_required() {
     let new_latest = sub_stale["latestSeq"].as_u64().unwrap();
     let sub_inc = cli_a2
         .call(
-            "x-remote/session.subscribe",
+            "x-relativity/session.subscribe",
             json!({ "sessionId": sid, "afterSeq": new_latest - 2 }),
         )
         .await;
@@ -468,7 +468,7 @@ async fn e2e_two_tier_subscriptions_after_seq_and_resync_required() {
     let inc_seqs: Vec<u64> = inc_notifs
         .iter()
         .filter(|n| n["method"] == "session/update")
-        .map(|u| u["params"]["_meta"]["remoteAgySeq"].as_u64().unwrap())
+        .map(|u| u["params"]["_meta"]["relativitySeq"].as_u64().unwrap())
         .collect();
     assert_eq!(inc_seqs, vec![new_latest - 1, new_latest]);
 
@@ -495,7 +495,7 @@ async fn e2e_concurrent_permission_arbiter_cas() {
     let sid = new_res["sessionId"].as_str().unwrap().to_string();
     cli_a
         .call(
-            "x-remote/session.subscribe",
+            "x-relativity/session.subscribe",
             json!({ "sessionId": sid, "afterSeq": 0 }),
         )
         .await;
@@ -512,23 +512,23 @@ async fn e2e_concurrent_permission_arbiter_cas() {
         )
         .await;
 
-    // Both clients must receive x-remote/permission.requested
+    // Both clients must receive x-relativity/permission.requested
     let req_a = cli_a
-        .next_notif_matching(5, |v| v["method"] == "x-remote/permission.requested")
+        .next_notif_matching(5, |v| v["method"] == "x-relativity/permission.requested")
         .await;
     let req_b = cli_b
-        .next_notif_matching(5, |v| v["method"] == "x-remote/permission.requested")
+        .next_notif_matching(5, |v| v["method"] == "x-relativity/permission.requested")
         .await;
     let ap_id = req_a["params"]["approvalId"].as_str().unwrap().to_string();
     assert_eq!(req_b["params"]["approvalId"], json!(ap_id));
 
     // Race cli_a (allow) and cli_b (deny) concurrently
     let resp_a_fut = cli_a.call(
-        "x-remote/permission.respond",
+        "x-relativity/permission.respond",
         json!({ "approvalId": ap_id, "sessionId": sid, "optionId": "allow", "resolvedBy": "macOS" }),
     );
     let resp_b_fut = cli_b.call(
-        "x-remote/permission.respond",
+        "x-relativity/permission.respond",
         json!({ "approvalId": ap_id, "sessionId": sid, "optionId": "deny", "resolvedBy": "iOS" }),
     );
     let (resp_a, resp_b) = tokio::join!(resp_a_fut, resp_b_fut);
@@ -544,10 +544,10 @@ async fn e2e_concurrent_permission_arbiter_cas() {
 
     // Both clients receive permission.resolved
     let _ = cli_a
-        .next_notif_matching(5, |v| v["method"] == "x-remote/permission.resolved")
+        .next_notif_matching(5, |v| v["method"] == "x-relativity/permission.resolved")
         .await;
     let _ = cli_b
-        .next_notif_matching(5, |v| v["method"] == "x-remote/permission.resolved")
+        .next_notif_matching(5, |v| v["method"] == "x-relativity/permission.resolved")
         .await;
 
     // Prompt completes and mock ACP echoes the nested outcome & winning optionId
@@ -625,7 +625,7 @@ async fn e2e_chat_local_worktree_and_daemon_restart_resume() {
         .await;
     let local_sid = local_res["sessionId"].as_str().unwrap().to_string();
     cli.call(
-        "x-remote/session.subscribe",
+        "x-relativity/session.subscribe",
         json!({ "sessionId": local_sid, "afterSeq": 0 }),
     )
     .await;
@@ -675,7 +675,7 @@ async fn e2e_chat_local_worktree_and_daemon_restart_resume() {
     fs::write(Path::new(&wt_cwd).join("uncommitted.txt"), "wip").unwrap();
     let clean_err_id = cli
         .send_rpc(
-            "x-remote/worktree.cleanup",
+            "x-relativity/worktree.cleanup",
             json!({ "sessionId": wt_sid, "force": false }),
         )
         .await;
@@ -685,7 +685,7 @@ async fn e2e_chat_local_worktree_and_daemon_restart_resume() {
     // Force cleanup succeeds
     let clean_ok = cli
         .call(
-            "x-remote/worktree.cleanup",
+            "x-relativity/worktree.cleanup",
             json!({ "sessionId": wt_sid, "force": true }),
         )
         .await;
@@ -700,7 +700,7 @@ async fn e2e_chat_local_worktree_and_daemon_restart_resume() {
     let (addr2, _cfg2, _hub2, server2) = start_mock_server(dir.path(), 500).await;
     let mut cli2 = TestClient::connect_header(addr2, "test-token-123").await;
     cli2.call(
-        "x-remote/session.subscribe",
+        "x-relativity/session.subscribe",
         json!({ "sessionId": local_sid, "afterSeq": 0 }),
     )
     .await;
@@ -764,7 +764,7 @@ async fn live_agy_acp_e2e() {
     });
 
     let mut cli = TestClient::connect_header(addr, "live-token").await;
-    let host_info = cli.call("x-remote/host.info", json!({})).await;
+    let host_info = cli.call("x-relativity/host.info", json!({})).await;
     assert_eq!(host_info["harnesses"][0]["id"], json!("agy"));
 
     let new_res = cli
@@ -780,7 +780,7 @@ async fn live_agy_acp_e2e() {
 
     let sub = cli
         .call(
-            "x-remote/session.subscribe",
+            "x-relativity/session.subscribe",
             json!({ "sessionId": sid, "afterSeq": 0 }),
         )
         .await;
@@ -809,7 +809,7 @@ async fn live_agy_acp_e2e() {
         if let Message::Text(txt) = frame {
             let v: Value = serde_json::from_str(&txt).unwrap();
             if v["method"] == "session/update" {
-                if v["params"]["_meta"]["remoteAgySeq"].as_u64().is_some() {
+                if v["params"]["_meta"]["relativitySeq"].as_u64().is_some() {
                     got_seq_update = true;
                 }
             } else if v.get("id").and_then(|x| x.as_i64()) == Some(prompt_id) {
@@ -819,7 +819,7 @@ async fn live_agy_acp_e2e() {
             }
         }
     }
-    assert!(got_seq_update, "expected session/update with _meta.remoteAgySeq");
+    assert!(got_seq_update, "expected session/update with _meta.relativitySeq");
     assert!(got_done, "expected prompt completion");
 
     let close_res = cli.call("session/close", json!({ "sessionId": sid })).await;

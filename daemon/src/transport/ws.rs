@@ -154,12 +154,12 @@ async fn handle_ws_connection(socket: WebSocket, hub: Arc<Hub>, initially_authed
     let mut authed = initially_authed;
 
     if !authed {
-        // Require x-remote/auth within 5 seconds
+        // Require x-relativity/auth within 5 seconds
         let auth_wait = tokio::time::timeout(Duration::from_secs(5), ws_stream.next()).await;
         match auth_wait {
             Ok(Some(Ok(Message::Text(txt)))) => {
                 if let Ok(JsonRpcMessage::Request(req)) = parse_jsonrpc_line(&txt) {
-                    if req.method == "x-remote/auth" {
+                    if req.method == "x-relativity/auth" {
                         let tok = req
                             .params
                             .as_ref()
@@ -240,7 +240,7 @@ async fn handle_ws_connection(socket: WebSocket, hub: Arc<Hub>, initially_authed
                 match parse_jsonrpc_line(&txt) {
                     Ok(JsonRpcMessage::Request(req)) => {
                         // Spawn every request concurrently so long-running `session/prompt`
-                        // never blocks `x-remote/permission.respond`, `session/cancel`, or steering!
+                        // never blocks `x-relativity/permission.respond`, `session/cancel`, or steering!
                         let hub_req = hub.clone();
                         let cid = client_id.clone();
                         let rtx = reply_tx.clone();

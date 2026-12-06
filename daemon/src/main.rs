@@ -1,9 +1,9 @@
 use clap::Parser;
-use remote_agy_daemon::config::{install_service, uninstall_service, Cli, Command, DaemonConfig, ServiceAction};
-use remote_agy_daemon::harness::HarnessRegistry;
-use remote_agy_daemon::mux::Hub;
-use remote_agy_daemon::store::SqliteStore;
-use remote_agy_daemon::transport::ws::build_router;
+use relativityd::config::{install_service, uninstall_service, Cli, Command, DaemonConfig, ServiceAction};
+use relativityd::harness::HarnessRegistry;
+use relativityd::mux::Hub;
+use relativityd::store::SqliteStore;
+use relativityd::transport::ws::build_router;
 use std::net::SocketAddr;
 use tracing_subscriber::EnvFilter;
 

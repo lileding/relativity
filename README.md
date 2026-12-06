@@ -1,62 +1,73 @@
-# RemoteAgy — Antigravity Desktop 原生 iOS 远程控制端
+# Relativity
 
-通过 **Rust Mac Bridge 守护进程 + 官方 Antigravity Desktop 插件（`hooks.json`）+ 原生 SwiftUI iOS App**，在 **Tailscale / WireGuard / 局域网** 上实现对 Antigravity Desktop 的稳定实时监控与远程工具审批，替代容易断线白屏的网页 PWA。
+**Relativity** 是一套面向 AI Coding Agent 的端到端 **ACP（Agent Client Protocol）** 跨设备控制系统：在每台开发机/SSH 服务器上运行对等的 Rust 守护进程 **`relativityd`**，通过 **Tailscale** 与原生 **macOS / iPadOS / iOS** 客户端直连，实现稳定、零单点故障的多机多会话协同、权限审批与 Worktree 隔离开发。
 
-## 架构与官方接口能力边界
-
-```text
-[iPhone 原生 App (SwiftUI)]
-   ▲  WebSocket (/ws/v1?afterSeq=...) + REST API (Bearer Token)
-   │  NWPathMonitor 切网自动重连 + 断线游标补发
-   ▼
-[Mac Bridge: remote-agy-bridge (Rust / Tokio / Axum)]
-   ├── 增量监听 ~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl
-   └── 接收本机回环 Hook (/internal/hooks/*)
-   ▲
-   │  stdin/stdout JSON (官方 hooks.json 生命周期)
-   ▼
-[Antigravity Desktop + remote-agy-desktop 插件]
-```
-
-- **已实现（基于官方公开机制）**：
-  - 桌面端所有会话实时同步（用户输入、Markdown 回复、思考过程折叠、工具调用参数与返回）。
-  - **远程工具权限审批 (`PreToolUse`)**：桌面端准备执行工具时，实时弹窗推送至 iPhone，支持「允许 / 拒绝 / 交回桌面」，超时（默认 50 秒）或 iPhone 离线时自动秒退回桌面端，绝不阻塞桌面。
-  - **运行期接力追问 (`Stop` Hook)**：会话仍在运行期间可从 iPhone 排队一条追问，本轮结束时自动继续。
-- **官方接口边界说明**：
-  - Antigravity 官方 `ConversationService` 暂未公开向已 `Idle` 的桌面会话追加新消息或强制中断的外部 RPC；因此已 `Idle` 会话在 App 内为只读监控状态，需在 Mac 桌面端唤醒。
+> 完整架构与协议设计见 [docs/DESIGN.md](docs/DESIGN.md)。
 
 ---
 
-## 快速上手
+## 核心架构
 
-### 1. 启动 Rust Bridge（Mac 端）
+```text
+[Apple Multiplatform App: macOS / iPadOS / iOS (Relativity)]
+  · SwiftUI + RelativityCore
+  · iCloud Keychain 同步主机凭据，iCloud KVS 同步 Workspace 拓扑
+        ▲                                      ▲
+        │ ACP over WSS + relativitySeq         │ ACP over WSS + relativitySeq
+        │ + x-relativity/*                     │ + x-relativity/*
+        ▼                                      ▼
+[relativityd (Mac 本机)]               [relativityd (Linux SSH 主机)]
+  · Rust / Tokio / Axum / SQLite WAL     · 同一份无差别二进制 (systemd 常驻)
+        ▲                                      ▲
+        │ ACP v1 (stdio JSON-RPC)              │ ACP v1 (stdio JSON-RPC)
+        ▼                                      ▼
+[agy acp --process-per-session]        [agy acp --process-per-session]
+```
+
+- **对等无中心**：每台主机跑同一份 `relativityd`，MacBook 合盖不影响 iPhone/iPad 直连远端 Linux 主机。
+- **Workspace + 纯对话（Chats）**：每个 Workspace 锚定唯一 Host（支持有序多目录，`local` 全目录访问 / `worktree` 单 Git 仓库隔离）；脱离项目目录的自由对话全局汇聚为 `Chats`。
+- **会话级 Harness + 轮次级动态配置**：MVP 内置 `agy`（预留 `codex` / `claude` 自动探测），会话中途直接通过 ACP 动态切换模型、思考深度与权限模式。
+- **多端并发审批原子仲裁**：`Mac` / `iPad` / `iPhone` 同时在线时同步弹出工具审批，先响应者生效并即时关闭其余设备弹窗。
+
+---
+
+## 快速开始（`relativityd`）
+
+### 1. 编译与运行
 
 ```bash
-cd bridge
+cd daemon
 cargo run --release
 ```
 
-启动后终端会打印：
-- 自动检测到的 Tailscale IP (`100.64.x.x`) 或局域网 IP
-- API Bearer Token（持久化在 `~/.config/remote-agy/token`，权限 `0600`）
-- `remoteagy://pair?url=...&token=...` 配对二维码
+启动后终端将打印：
+- 自动探测到的 Tailscale MagicDNS / IPv4 地址（推荐配合 `tailscale serve --bg http://127.0.0.1:9420` 开启 `wss://`）
+- 持久化 `host_id` 与 Bearer Token（保存在 `~/.config/relativity/`，权限 `0600`）
+- `relativity://pair?v=2&...` 配对链接与终端二维码
 
-### 2. 安装官方 Antigravity Desktop 插件
-
-```bash
-./agy-plugin/remote-agy-desktop/install.sh
-```
-
-该脚本会将插件软链接到 `~/.gemini/config/plugins/remote-agy-desktop`。安装后重启 Antigravity Desktop（或在设置中确认插件已启用）。
-如需卸载：
+### 2. 注册后台常驻服务
 
 ```bash
-./agy-plugin/remote-agy-desktop/install.sh --uninstall
+# macOS (LaunchAgent) 或 Linux (systemd --user)
+cargo run --release -- service install
+
+# 如需卸载
+cargo run --release -- service uninstall
 ```
 
-### 3. 编译并安装原生 iOS App
+Linux SSH 服务器建议额外执行一次 `loginctl enable-linger $USER`，确保退出 SSH 后服务保持常驻。
 
-1. 用 Xcode 打开 `ios/RemoteAgy/RemoteAgy.xcodeproj`。
-2. 在 Signing & Capabilities 中选择你的 Apple Developer Team。
-3. 连接 iPhone 并运行（或运行 iOS Simulator）。
-4. 打开 App，扫描终端里打印的二维码（或在模拟器中手动填入 URL 与 Token）。
+### 3. 运行测试
+
+```bash
+cd daemon
+cargo test
+```
+
+---
+
+## 仓库结构
+
+- `daemon/` — Rust 对等 ACP 守护进程 `relativityd`（Phase 1 已完成）
+- `docs/DESIGN.md` — 详细架构、协议规范与分阶段路线图
+- `ios/` — v1 遗留 iOS 工程（将在 Phase 2/3 演进为 `apple/` 三端统一工程）

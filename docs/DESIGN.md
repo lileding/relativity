@@ -1,7 +1,7 @@
-# RemoteAgy v2 详细架构与协议设计
+# Relativity 详细架构与协议设计
 
-> **状态**：Phase 0 实测基线已完成，架构定稿，准备进入 Phase 1 开发  
-> **定位**：基于 **Tailscale + 对等 Rust ACP Daemon + Apple 三端原生前端（macOS / iPadOS / iOS）** 的多机 AI Coding Agent 远程控制平台
+> **状态**：Phase 0 实测基线与 Phase 1（`relativityd`）已完成，准备进入 Phase 2（`RelativityCore`）  
+> **定位**：基于 **Tailscale + 对等 Rust ACP Daemon（`relativityd`）+ Apple 三端原生前端（macOS / iPadOS / iOS）** 的多机 AI Coding Agent 远程控制平台
 
 ---
 
@@ -10,19 +10,19 @@
 ### 1.1 背景与目标
 原 RemoteAgy v1 采用「外挂监听官方 Antigravity Desktop App（`hooks.json` + `transcript.jsonl`）」方案，受限于 Desktop 未暴露外部会话控制 RPC，导致已 `Idle` 会话无法远程唤醒、不能远程新建会话或中断任务，且无法接管 SSH 远端主机（网页版在移动网络下易断线白屏）。
 
-RemoteAgy v2 彻底放弃兼容与外挂官方 Desktop App，在现有仓库 `/Users/lileding/projects/remote-agy` 上**原地演进**：
+Relativity 彻底放弃兼容与外挂官方 Desktop App，在现有仓库上**原地演进**：
 - 移除 `agy-plugin/` 与 Desktop transcript watcher（`watcher.rs`、`transcript.rs`）；
-- `bridge/` 演进为 `daemon/`（对等 Rust ACP Daemon）；
+- `bridge/` 演进为 `daemon/`（对等 Rust ACP Daemon `relativityd`）；
 - `ios/` 演进为 `apple/`（macOS + iPadOS + iOS 统一 Multiplatform SwiftUI 工程）。
 
 ### 1.2 已确认核心决策
 1. **对等无中心拓扑（Zero Single Point of Failure）**：
-   每台执行机（本机 Mac 及任意数量的 Linux SSH 服务器）部署**同一份无差别 Rust 二进制 `remote-agy-daemon`**。各节点彼此独立，不设中心 Hub 或主从级联；MacBook 合盖休眠完全不影响 iPhone / iPad 直连远端 Linux 主机。
+   每台执行机（本机 Mac 及任意数量的 Linux SSH 服务器）部署**同一份无差别 Rust 二进制 `relativityd`**。各节点彼此独立，不设中心 Hub 或主从级联；MacBook 合盖休眠完全不影响 iPhone / iPad 直连远端 Linux 主机。
 2. **网络假设**：
    所有客户端与执行主机均接入同一个 **Tailscale** 网络。优先使用 Tailscale MagicDNS + `tailscale serve` 自动签发 TLS 证书提供 `wss://` 访问；同时兼容内网 `100.x.y.z` 直连 `ws://`。
 3. **端到端 ACP v1 协议**：
    - **下游**：Daemon 通过 `stdio` 托管 `agy acp --process-per-session`（标准 ACP v1 JSON-RPC 2.0 服务端）。
-   - **上游**：Daemon 暴露 **ACP over WebSocket**，并通过轻量 `x-remote/*` 命名空间与 `_meta` 扩展解决多端并发、权限仲裁、两级订阅及移动端断线增量续传。
+   - **上游**：Daemon 暴露 **ACP over WebSocket**，并通过轻量 `x-relativity/*` 命名空间与 `_meta` 扩展解决多端并发、权限仲裁、两级订阅及移动端断线增量续传。
 4. **砍掉多账号 Profile，采用「会话级 Harness + 轮次级动态配置」**：
    - **会话级 Harness**：新建对话时选定 `Harness`（会话生命周期内不可变）。MVP 仅内置 `agy`；未来 Daemon 启动时自动探测 `PATH` 中可用的 `codex-acp`、`claude-agent-acp` 等适配器并动态上报。当某台主机仅有一个可用 Harness 时，前端自动隐藏 Harness 选择器，保持零心智负担。
    - **轮次级动态配置**：对话中途通过标准 ACP `session/set_config_option` 与 `session/set_mode` 实时切换 `model`、`thought_level` 和 `mode`。前端选择器完全由服务端下发的 `configOptions` 数据驱动，不硬编码任何模型列表。
@@ -39,13 +39,13 @@ RemoteAgy v2 彻底放弃兼容与外挂官方 Desktop App，在现有仓库 `/U
 
 6. **MCP / Skills / Rules / Plugins 分层治理**：
    - **运行时 100% 复用主机原生 `agy` 资产**：`agy acp` 原生加载对应主机本地的 `~/.gemini/`、`~/.agents/skills/` 与工作区定制配置，不进 iCloud。
-   - **配置与运维分层**：Daemon 统一提供 `x-remote/admin.*` 与 `/api/v2/admin/*` 接口（封装 `agy mcp` / `agy plugin` 及本地文件扫描）；Apple 原生端主机详情页只做高频轻交互（查看清单与一键 Toggle 开关）；重度新增/编辑/日志/Worktree 运维交给 Daemon 内嵌的单文件 Web Admin Console（`GET /admin`）。
+   - **配置与运维分层**：Daemon 统一提供 `x-relativity/admin.*` 与 `/api/v2/admin/*` 接口（封装 `agy mcp` / `agy plugin` 及本地文件扫描）；Apple 原生端主机详情页只做高频轻交互（查看清单与一键 Toggle 开关）；重度新增/编辑/日志/Worktree 运维交给 Daemon 内嵌的单文件 Web Admin Console（`GET /admin`）。
 
 ### 1.3 总体三层架构图
 
 ```mermaid
 flowchart TB
-    subgraph Apple["Apple Multiplatform Clients (SwiftUI + RemoteAgyCore)"]
+    subgraph Apple["Apple Multiplatform Clients (SwiftUI + RelativityCore)"]
         MAC["macOS App (一主机一窗口 + MenuBar)"]
         IPAD["iPadOS App (NavigationSplitView)"]
         IOS["iOS App (Attention置顶 + Chats + Workspaces)"]
@@ -60,19 +60,19 @@ flowchart TB
     end
 
     subgraph HostA["Host A: macOS (Tailscale)"]
-        DA["remote-agy-daemon (Rust)\nSQLite WAL · WS Mux · 审批仲裁"]
+        DA["relativityd (Rust)\nSQLite WAL · WS Mux · 审批仲裁"]
         AGYA["agy acp --process-per-session"]
         DA <-->|"ACP v1 (stdio JSON-RPC)"| AGYA
     end
 
     subgraph HostB["Host B: Linux SSH / GPU Server (Tailscale)"]
-        DB["remote-agy-daemon (Rust)\n同一份二进制, systemd常驻"]
+        DB["relativityd (Rust)\n同一份二进制, systemd常驻"]
         AGYB["agy acp --process-per-session\n(未来自动探测 codex / claude ACP)"]
         DB <-->|"ACP v1 (stdio JSON-RPC)"| AGYB
     end
 
-    Apple <-->|"ACP over WSS + seq + x-remote/*"| DA
-    Apple <-->|"ACP over WSS + seq + x-remote/*"| DB
+    Apple <-->|"ACP over WSS + seq + x-relativity/*"| DA
+    Apple <-->|"ACP over WSS + seq + x-relativity/*"| DB
 ```
 
 ---
@@ -141,16 +141,16 @@ Phase 0 已在本机完成 `agy 1.5.25`（`Antigravity ACP Server 1.5.25`）真�
 
 ---
 
-## 3. 通信协议规范（ACP over WebSocket + `x-remote/*` 扩展）
+## 3. 通信协议规范（ACP over WebSocket + `x-relativity/*` 扩展）
 
 ### 3.1 HTTP 与 WebSocket 端点
 - 默认绑定 `127.0.0.1:9420`（配合 `tailscale serve --bg http://127.0.0.1:9420` 自动获得 `wss://<host>.<tailnet>.ts.net`），也支持 `--host 0.0.0.0` 直接通过 Tailscale 内网 IP 监听。
 - 端点列表：
   - `GET /healthz`：无鉴权存活检查，返回 `200 OK`。
   - `GET /api/v2/info`：Bearer Token 鉴权，配对校验用，返回主机基础信息与在线状态。
-  - `GET /ws/v2`：WebSocket 长连接升级；支持 `Authorization: Bearer <token>` 请求头，或在握手后 5 秒内发送首帧 `x-remote/auth` 完成鉴权。
+  - `GET /ws/v2`：WebSocket 长连接升级；支持 `Authorization: Bearer <token>` 请求头，或在握手后 5 秒内发送首帧 `x-relativity/auth` 完成鉴权。
   - `GET /admin`：Daemon 内嵌单文件 Web Admin Console（通过 `include_str!` 打包，复用 Bearer Token / URL 一次性登录态鉴权），负责重度 MCP/Skill/Rule 编辑与运维操作。
-  - `/api/v2/admin/*`：管理面 HTTP REST 接口，与 WS `x-remote/admin.*` 及 `x-remote/worktree.*` 共用同一套后端服务逻辑。
+  - `/api/v2/admin/*`：管理面 HTTP REST 接口，与 WS `x-relativity/admin.*` 及 `x-relativity/worktree.*` 共用同一套后端服务逻辑。
 
 ### 3.2 零侵入事件序号注入（`_meta`）
 所有 WebSocket Text Frame 均为标准 **JSON-RPC 2.0** 消息。Daemon 持久化并广播每条下行 `session/update` 时，在 `params._meta` 中注入单调递增的 per-session 序号与时间戳：
@@ -166,53 +166,53 @@ Phase 0 已在本机完成 `agy 1.5.25`（`Antigravity ACP Server 1.5.25`）真�
       "content": { "type": "text", "text": "PROBE_OK" }
     },
     "_meta": {
-      "remoteAgySeq": 148,
+      "relativitySeq": 148,
       "ts": "2026-12-06T08:29:15Z"
     }
   }
 }
 ```
-标准 ACP 解析器会自动忽略 `_meta`，客户端则依据 `remoteAgySeq` 做严格幂等去重与断线增量游标记录。
+标准 ACP 解析器会自动忽略 `_meta`，客户端则依据 `relativitySeq` 做严格幂等去重与断线增量游标记录。
 
 ### 3.3 两级订阅模型
 1. **连接级轻订阅（建连即默认开启）**：
    客户端连上 `/ws/v2` 后自动接收全主机的轻量控制面通知，流量极低（适合移动端后台挂多台主机）：
-   - `x-remote/session.summaryChanged`：会话标题、状态（`idle` / `running` / `waitingApproval` / `crashed`）、`latestSeq` 变更；
-   - `x-remote/permission.requested`：任意会话产生工具审批请求时立刻强推送；
-   - `x-remote/permission.resolved`：任意一端完成审批后立刻广播关闭弹窗。
+   - `x-relativity/session.summaryChanged`：会话标题、状态（`idle` / `running` / `waitingApproval` / `crashed`）、`latestSeq` 变更；
+   - `x-relativity/permission.requested`：任意会话产生工具审批请求时立刻强推送；
+   - `x-relativity/permission.resolved`：任意一端完成审批后立刻广播关闭弹窗。
 2. **会话级全量订阅（按需开启）**：
-   仅当用户打开某个会话详情页时，客户端发送 `x-remote/session.subscribe { sessionId, afterSeq? }`：
+   仅当用户打开某个会话详情页时，客户端发送 `x-relativity/session.subscribe { sessionId, afterSeq? }`：
    - 若 `afterSeq` 落在 SQLite 保留窗口内，Daemon 先按序补发 `seq > afterSeq` 的历史 `session/update`，再接入实时广播流；
    - 若已超出保留窗口或无有效游标，返回 `{ subscribed: true, resyncRequired: true, latestSeq }`，客户端随即发起 `session/load` 全量重建时间线。
-   - 用户退出会话页面时（可做 10 秒防抖），发送 `x-remote/session.unsubscribe { sessionId }` 释放高频流订阅。
+   - 用户退出会话页面时（可做 10 秒防抖），发送 `x-relativity/session.unsubscribe { sessionId }` 释放高频流订阅。
 
-### 3.4 `x-remote/*` 扩展方法与通知清单
+### 3.4 `x-relativity/*` 扩展方法与通知清单
 
 | 方向 | 方法 | 请求 / 载荷关键字段 | 职责 |
 | :--- | :--- | :--- | :--- |
-| C → D | `x-remote/auth` | `{ token }` | 首帧鉴权（当无法通过 WS Header 传 Token 时） |
-| C → D | `x-remote/host.info` | `{}` | 返回 `hostId`, `hostName`, `os`, `arch`, `daemonVersion`, `harnesses[]`, `workspaceRoots[]`, `scratchDir` |
-| C → D | `x-remote/workspaces.browse` | `{ path? }` | 安全浏览主机目录树，返回各目录的 `isGitRepo` 与 `currentBranch` 标记（供新建/编辑 Workspace 选目录） |
-| C → D | `x-remote/sessions.list` | `{ includeClosed? }` | 返回本机 SQLite 全部会话摘要（含 `sessionKind`, `harnessId`, `workspaceId`, `executionMode`, `cwd`, `sourceRepoPath`, `worktreeBranch`, `runState`, `latestSeq`, `pendingApprovals`） |
-| C → D | `x-remote/session.subscribe` | `{ sessionId, afterSeq? }` | 订阅单会话全量流并按 `afterSeq` 增量补发 |
-| C → D | `x-remote/session.unsubscribe` | `{ sessionId }` | 退订单会话全量流 |
-| C → D | `x-remote/permission.respond` | `{ approvalId, sessionId, optionId }` | 提交权限审批选择（经原子仲裁器处理） |
-| C → D | `x-remote/workspace.gitDiff` | `{ cwd }` | 返回工作区 `git status --porcelain` 与 unified diff |
-| C → D | `x-remote/workspace.readFile` | `{ cwd, path, startLine?, endLine? }` | 工作区边界内只读读取文件片段（防路径穿越） |
-| C → D | `x-remote/worktree.list` | `{ workspaceId?, sourceRepoPath? }` | 列出受管 `git worktree` 及其关联会话、分支、脏状态与磁盘占用 |
-| C → D | `x-remote/worktree.cleanup` | `{ sessionId, deleteBranch?, force? }` | 清理对应会话的受管 worktree；默认先检查未提交改动，存在脏改动且未传 `force` 时拒绝删除 |
-| C → D | `x-remote/admin.inventory` | `{}` | 返回本机原生 MCP、Plugins 与 Skills（`~/.agents/skills` / `~/.gemini/`）只读及开关状态清单 |
-| C → D | `x-remote/admin.toggle` | `{ kind: "mcp" \| "plugin", name, enabled }` | 一键启用或禁用本机指定 MCP Server 或 Plugin（底层调用 `agy mcp/plugin`） |
-| D → C | `x-remote/session.summaryChanged` | `{ session }` | 全局轻推送：会话摘要与 `runState` 变更 |
-| D → C | `x-remote/permission.requested` | `{ approvalId, sessionId, toolCall, options, createdAt }` | 全局强推送：待审批请求（带工具参数与 diff 摘要） |
-| D → C | `x-remote/permission.resolved` | `{ approvalId, sessionId, optionId, resolvedBy }` | 全局强推送：审批已裁决，关闭各端弹窗 |
+| C → D | `x-relativity/auth` | `{ token }` | 首帧鉴权（当无法通过 WS Header 传 Token 时） |
+| C → D | `x-relativity/host.info` | `{}` | 返回 `hostId`, `hostName`, `os`, `arch`, `daemonVersion`, `harnesses[]`, `workspaceRoots[]`, `scratchDir` |
+| C → D | `x-relativity/workspaces.browse` | `{ path? }` | 安全浏览主机目录树，返回各目录的 `isGitRepo` 与 `currentBranch` 标记（供新建/编辑 Workspace 选目录） |
+| C → D | `x-relativity/sessions.list` | `{ includeClosed? }` | 返回本机 SQLite 全部会话摘要（含 `sessionKind`, `harnessId`, `workspaceId`, `executionMode`, `cwd`, `sourceRepoPath`, `worktreeBranch`, `runState`, `latestSeq`, `pendingApprovals`） |
+| C → D | `x-relativity/session.subscribe` | `{ sessionId, afterSeq? }` | 订阅单会话全量流并按 `afterSeq` 增量补发 |
+| C → D | `x-relativity/session.unsubscribe` | `{ sessionId }` | 退订单会话全量流 |
+| C → D | `x-relativity/permission.respond` | `{ approvalId, sessionId, optionId }` | 提交权限审批选择（经原子仲裁器处理） |
+| C → D | `x-relativity/workspace.gitDiff` | `{ cwd }` | 返回工作区 `git status --porcelain` 与 unified diff |
+| C → D | `x-relativity/workspace.readFile` | `{ cwd, path, startLine?, endLine? }` | 工作区边界内只读读取文件片段（防路径穿越） |
+| C → D | `x-relativity/worktree.list` | `{ workspaceId?, sourceRepoPath? }` | 列出受管 `git worktree` 及其关联会话、分支、脏状态与磁盘占用 |
+| C → D | `x-relativity/worktree.cleanup` | `{ sessionId, deleteBranch?, force? }` | 清理对应会话的受管 worktree；默认先检查未提交改动，存在脏改动且未传 `force` 时拒绝删除 |
+| C → D | `x-relativity/admin.inventory` | `{}` | 返回本机原生 MCP、Plugins 与 Skills（`~/.agents/skills` / `~/.gemini/`）只读及开关状态清单 |
+| C → D | `x-relativity/admin.toggle` | `{ kind: "mcp" \| "plugin", name, enabled }` | 一键启用或禁用本机指定 MCP Server 或 Plugin（底层调用 `agy mcp/plugin`） |
+| D → C | `x-relativity/session.summaryChanged` | `{ session }` | 全局轻推送：会话摘要与 `runState` 变更 |
+| D → C | `x-relativity/permission.requested` | `{ approvalId, sessionId, toolCall, options, createdAt }` | 全局强推送：待审批请求（带工具参数与 diff 摘要） |
+| D → C | `x-relativity/permission.resolved` | `{ approvalId, sessionId, optionId, resolvedBy }` | 全局强推送：审批已裁决，关闭各端弹窗 |
 
 ### 3.5 标准 ACP v1 透传方法
 以下请求经 Daemon 校验与状态追踪后直接路由至对应会话的 Harness 进程：
 - `session/new`：支持扩展 `params._meta = { harnessId, sessionKind, workspaceId?, executionMode?, sourceRepoPath?, baseRef? }`，由 Daemon 按以下三条路由路径准备执行环境后再发给下游 ACP：
-  1. **`sessionKind == "chat"`（纯对话）**：`cwd = ~/.local/share/remote-agy/scratch`，`additionalDirectories = []`。
+  1. **`sessionKind == "chat"`（纯对话）**：`cwd = ~/.local/share/relativity/scratch`，`additionalDirectories = []`。
   2. **`sessionKind == "workspace"` + `executionMode == "local"`（全目录直连）**：`cwd = directories[0]`，`additionalDirectories = directories[1..]`（支持访问该 Workspace 下全部目录）。
-  3. **`sessionKind == "workspace"` + `executionMode == "worktree"`（单仓库隔离）**：校验 `sourceRepoPath` 为合法 Git 仓库 → Daemon 在 `~/.local/share/remote-agy/worktrees/<repo_slug>/<short_id>` 执行 `git worktree add -b remote-agy/<slug> <wt_path> <base_ref>` → `cwd = <wt_path>`，`additionalDirectories = []`（严格绑定该 worktree）。
+  3. **`sessionKind == "workspace"` + `executionMode == "worktree"`（单仓库隔离）**：校验 `sourceRepoPath` 为合法 Git 仓库 → Daemon 在 `~/.local/share/relativity/worktrees/<repo_slug>/<short_id>` 执行 `git worktree add -b relativity/<slug> <wt_path> <base_ref>` → `cwd = <wt_path>`，`additionalDirectories = []`（严格绑定该 worktree）。
 - `session/list`、`session/load`、`session/resume`、`session/close`、`session/fork`
 - `session/prompt`（支持文本、图片 Base64、嵌入文件上下文；支持在 `running` 状态下直接发送实现 Steering 插话）
 - `session/cancel`（中止当前 turn 并同步清理未决审批状态）
@@ -223,25 +223,25 @@ Phase 0 已在本机完成 `agy 1.5.25`（`Antigravity ACP Server 1.5.25`）真�
 ```mermaid
 sequenceDiagram
     participant Agy as agy acp (stdio)
-    participant Daemon as remote-agy-daemon
+    participant Daemon as relativityd
     participant Mac as macOS Client
     participant Phone as iOS Client
 
     Agy->>Daemon: RPC Request (id="jetski-acp-front:3"): session/request_permission
     Daemon->>Daemon: 生成 approvalId=ap_42, 写 SQLite (status=pending)
     par 全局强推送到所有已连接客户端
-        Daemon->>Mac: Notify: x-remote/permission.requested (ap_42)
-        Daemon->>Phone: Notify: x-remote/permission.requested (ap_42)
+        Daemon->>Mac: Notify: x-relativity/permission.requested (ap_42)
+        Daemon->>Phone: Notify: x-relativity/permission.requested (ap_42)
     end
-    Phone->>Daemon: RPC: x-remote/permission.respond (ap_42, optionId="allow")
+    Phone->>Daemon: RPC: x-relativity/permission.respond (ap_42, optionId="allow")
     Daemon->>Daemon: 原子 CAS: pending -> resolved (winner=iOS)
     Daemon->>Agy: RPC Response (id="jetski-acp-front:3"): { outcome: { outcome: "selected", optionId: "allow" } }
     par 广播关闭所有端审批卡片
-        Daemon->>Mac: Notify: x-remote/permission.resolved (ap_42, allow)
-        Daemon->>Phone: Notify: x-remote/permission.resolved (ap_42, allow)
+        Daemon->>Mac: Notify: x-relativity/permission.resolved (ap_42, allow)
+        Daemon->>Phone: Notify: x-relativity/permission.resolved (ap_42, allow)
     end
     opt 若 Mac 同时慢一步提交了 deny
-        Mac->>Daemon: RPC: x-remote/permission.respond (ap_42, optionId="deny")
+        Mac->>Daemon: RPC: x-relativity/permission.respond (ap_42, optionId="deny")
         Daemon-->>Mac: Response: { applied: false, reason: "alreadyResolved" }
     end
 ```
@@ -251,11 +251,11 @@ sequenceDiagram
 ## 4. Rust Daemon 详细设计（`daemon/`）
 
 ### 4.1 原地目录演进与 Crate 选型
-将现有 `bridge/` 原地重构为 `daemon/`（Cargo package 名 `remote-agy-daemon`），删除 `agy-plugin/` 及旧监听代码：
+将现有 `bridge/` 原地重构为 `daemon/`（Cargo package 名 `relativityd`），删除 `agy-plugin/` 及旧监听代码：
 - **保留复用**：`axum` (`ws`, `macros`)、`tokio`、`serde`、`serde_json`、`clap`、`tracing`、`qrcode`、`uuid`、`chrono`、`tower-http`、`tempfile`、`tower`。
 - **核心新增**：
   - `rusqlite`（启用 `bundled` feature，单二进制零系统库依赖，开启 WAL 模式）；
-  - `toml`（可选读取 `~/.config/remote-agy/daemon.toml`，零配置时全走合理默认值）。
+  - `toml`（可选读取 `~/.config/relativity/daemon.toml`，零配置时全走合理默认值）。
 - **ACP 编解码策略（宽松反序列化）**：
   自建轻量的 `acp/codec.rs` 配合 JSON-RPC 2.0 透传（或仅引用 schema 的关键枚举并用 `#[serde(flatten)] extra: Map<String, Value>` 保留未知扩展字段），确保 `RpcId::Int(i64) | RpcId::Str(String)` 与 `agy acp` 特有字段（如 `_meta.antigravity`、`usage_update` 等）不会被严格 Schema 拒收。
 
@@ -289,7 +289,7 @@ daemon/src/
     └── ws.rs            # Axum HTTP + WS + /api/v2/admin/* + /admin、Bearer 鉴权、15s Ping/Pong 心跳
 ```
 
-### 4.3 SQLite Schema（`~/.local/share/remote-agy/state.db`）
+### 4.3 SQLite Schema（`~/.local/share/relativity/state.db`）
 
 ```sql
 PRAGMA journal_mode = WAL;
@@ -347,13 +347,13 @@ CREATE INDEX IF NOT EXISTS idx_approvals_pending ON pending_approvals(status, se
 **核心运行机制**：
 - 每个活跃会话写入 `session_events` 时递增 `sessions.latest_seq`；定期清理超过保留窗口（例如单会话保留最近 5,000 条）的旧事件行，控制磁盘占用。
 - 客户端发送 `session/new` 时，Daemon 解析 `params._meta`（`harnessId`、`sessionKind`、`workspaceId`、`executionMode`、`sourceRepoPath`、`baseRef`），按第 3.5 节的三条路由规则准备 `cwd`、`additionalDirectories` 与受管 `git worktree`，并将全部关联字段持久化到 `sessions` 表。
-- **防 worktree 孤儿会话与安全清理**：因为 `worktree` 模式下物理 `cwd` 位于 `~/.local/share/remote-agy/worktrees/...`，保留 `workspace_id` 与 `source_repo_path` 可保证该会话始终稳稳归回原 Workspace，不会变成孤儿会话；清理时 `worktree.cleanup` 先执行 `git status --porcelain` 检查，避免误删未提交代码。
+- **防 worktree 孤儿会话与安全清理**：因为 `worktree` 模式下物理 `cwd` 位于 `~/.local/share/relativity/worktrees/...`，保留 `workspace_id` 与 `source_repo_path` 可保证该会话始终稳稳归回原 Workspace，不会变成孤儿会话；清理时 `worktree.cleanup` 先执行 `git status --porcelain` 检查，避免误删未提交代码。
 - Daemon 重启后，所有历史会话从 SQLite 恢复为 `idle`（未决旧审批自动标为 `canceled`）；当用户再次向某历史会话发消息时，Supervisor 按 `harness_id` 拉起下游进程并自动先执行 `session/resume` 再转发 `session/prompt`。
 - 首次启动或用户打开主机视图时，Daemon 可后台触发一次 `session/list` 同步尚未登记在 SQLite 中的旧 `agy` CLI 历史会话，标记为 `session_kind = 'workspace'`、`execution_mode = 'local'`。
 
 ### 4.4 部署与系统级保活
-- **macOS**：`remote-agy-daemon service install` 生成 `~/Library/LaunchAgents/com.remoteagy.daemon.plist`（设置 `KeepAlive = true`、`RunAtLoad = true`）。
-- **Linux SSH 服务器**：生成 `~/.config/systemd/user/remote-agy-daemon.service`（`Restart=always`），并提示用户执行 `loginctl enable-linger $USER` 确保 SSH 退出后进程常驻。
+- **macOS**：`relativityd service install` 生成 `~/Library/LaunchAgents/com.relativity.daemon.plist`（设置 `KeepAlive = true`、`RunAtLoad = true`）。
+- **Linux SSH 服务器**：生成 `~/.config/systemd/user/relativityd.service`（`Restart=always`），并提示用户执行 `loginctl enable-linger $USER` 确保 SSH 退出后进程常驻。
 - **Tailscale 自动 WSS**：启动时调用 `tailscale status --json` 解析本机 `DNSName`，若可用则在终端 Banner 展示 `wss://<DNSName>` 地址并提示执行 `tailscale serve --bg http://127.0.0.1:9420`。
 
 ---
@@ -361,12 +361,12 @@ CREATE INDEX IF NOT EXISTS idx_approvals_pending ON pending_approvals(status, se
 ## 5. 多机配对、Workspace 拓扑与 iCloud 同步设计
 
 ### 5.1 幂等配对协议
-每台 Daemon 首次启动生成持久化 `host_id`（UUID v4，保存于 `~/.config/remote-agy/host_id`），输出标准配对 URI 与终端二维码：
+每台 Daemon 首次启动生成持久化 `host_id`（UUID v4，保存于 `~/.config/relativity/host_id`），输出标准配对 URI 与终端二维码：
 ```text
-remoteagy://pair?v=2&id=<host_id>&name=<url_encoded_hostname>&url=<url_encoded_ws_url>&token=<token>
+relativity://pair?v=2&id=<host_id>&name=<url_encoded_hostname>&url=<url_encoded_ws_url>&token=<token>
 ```
 - **幂等覆盖**：客户端收到相同 `host_id` 时直接覆盖更新 `endpointURL` 与 `token`（支持 `rotate-token` 后无痛刷新，不产生重复主机）。
-- **配对入口**：iPhone/iPad 扫码或剪贴板自动识别；macOS 注册 `remoteagy://` URL Scheme、支持 `Cmd+V` 粘贴 URI 或手动填写表单。
+- **配对入口**：iPhone/iPad 扫码或剪贴板自动识别；macOS 注册 `relativity://` URL Scheme、支持 `Cmd+V` 粘贴 URI 或手动填写表单。
 
 ### 5.2 iCloud 双层同步方案
 1. **iCloud Keychain（`HostKeychainStore`）**：
@@ -408,13 +408,13 @@ remoteagy://pair?v=2&id=<host_id>&name=<url_encoded_hostname>&url=<url_encoded_w
 
 ---
 
-## 6. Apple 全平台核心层设计（`apple/RemoteAgyCore`）
+## 6. Apple 全平台核心层设计（`apple/RelativityCore`）
 
-现有 `ios/RemoteAgyCore/Package.swift` 迁移为 `apple/RemoteAgyCore/Package.swift`，目标平台保持 `.macOS(.v14)`、`.iOS(.v17)`（同时覆盖 iPadOS 17+），基于 Swift Concurrency 与 `@Observable` 编写，零第三方网络库依赖。
+现有 `ios/RelativityCore/Package.swift` 迁移为 `apple/RelativityCore/Package.swift`，目标平台保持 `.macOS(.v14)`、`.iOS(.v17)`（同时覆盖 iPadOS 17+），基于 Swift Concurrency 与 `@Observable` 编写，零第三方网络库依赖。
 
 ### 6.1 模块结构
 ```text
-apple/RemoteAgyCore/Sources/RemoteAgyCore/
+apple/RelativityCore/Sources/RelativityCore/
 ├── Models/
 │   ├── HostProfile.swift            # 主机配置、在线状态、RTT、可用 Harness 列表
 │   ├── WorkspaceRecord.swift        # iCloud Workspace 多目录拓扑 (WorkspaceDirectory)
@@ -444,23 +444,23 @@ apple/RemoteAgyCore/Sources/RemoteAgyCore/
   - `pendingApprovals: [ApprovalItem]`（全局实时待审批队列）
 - **两级订阅与 iOS 前后台**：
   - 前台启动并行连接所有启用主机，默认仅消费连接级轻推送。
-  - 打开具体会话时，按本地缓存的 `lastAppliedSeq` 发送 `x-remote/session.subscribe`；关闭会话延迟 10 秒 `unsubscribe`。
+  - 打开具体会话时，按本地缓存的 `lastAppliedSeq` 发送 `x-relativity/session.subscribe`；关闭会话延迟 10 秒 `unsubscribe`。
   - iOS 进入后台（`scenePhase == .background`）主动落盘 `lastAppliedSeq` 与时间线缓存并优雅休眠 WS；回到前台（`.active`）立即并发重连并仅对当前可见会话做增量补齐。
 
 ---
 
 ## 7. Apple 三端 UI 交互架构（macOS / iPadOS / iOS）
 
-采用单个 Xcode Multiplatform App Target（`apple/RemoteAgy/`），底层组件完全共享，仅导航外壳按平台习惯适配。
+采用单个 Xcode Multiplatform App Target（`apple/Relativity/`），底层组件完全共享，仅导航外壳按平台习惯适配。
 
 ### 7.1 三端共享核心组件
 - `ConversationCanvasView`：统一渲染 Markdown 回复、折叠式 Thinking 块、ToolCall 状态胶囊（`pending` / `in_progress` / `completed` / `failed`）、内联文件编辑 Diff、Plan 步骤清单；会话列表卡片与头部清晰展示 `local` 或 `⎇ worktree · branch` 徽章，关闭/归档 worktree 会话时提供受控清理确认弹窗。
 - `ComposerBarView`：自适应多行输入框、`/` 命令与 Skill 自动补全、图片/文件附加、动态配置胶囊条（`Model / Thinking Level / Mode` 直连 `configOptions`）、发送（运行中自动变为 Steering 插话）与中断（`session/cancel`）。
 - `GlobalApprovalBanner` & `ApprovalDetailSheet`：任意主机触发审批时顶部滑入非侵入式横幅（显示 `[● 主机名] 工具命令` + 允许/拒绝快捷键）。
 - `NewSessionSheet`：区分「在 Workspace 中新建」与「新建纯对话」。在 Workspace 内新建时提供 **`Local（全目录）` / `Worktree（单 Git 仓库隔离）`** 切换：选 `Worktree` 仅列出 `isGitRepo == true` 的目录供单选并可选 `baseRef`（无 Git 仓库时置灰禁用）；多 Harness 可用时展示分段选择器，单 Harness 时自动隐藏。
-- `AddWorkspaceSheet` / `EditWorkspaceSheet`：选择在线 Host → 调用 `x-remote/workspaces.browse` 浏览远端目录 → 支持单 Workspace 内**多目录增删排序**并展示 Git 仓库徽章 → 确认后写入 `WorkspaceTopologyStore` 同步全端。
+- `AddWorkspaceSheet` / `EditWorkspaceSheet`：选择在线 Host → 调用 `x-relativity/workspaces.browse` 浏览远端目录 → 支持单 Workspace 内**多目录增删排序**并展示 Git 仓库徽章 → 确认后写入 `WorkspaceTopologyStore` 同步全端。
 - `HostDetailView`：原生展示主机连接状态、Worktree 占用列表（支持快捷清理），以及本机 MCP / Plugins（带一键 Toggle 开关）与 Skills 只读列表；底部提供「打开高级管理台」按钮，App 内免登打开 Daemon `GET /admin`。
-- `DiffInspectorView`：按需拉取 `x-remote/workspace.gitDiff` 与 `workspace.readFile` 展示工作区实时代码改动。
+- `DiffInspectorView`：按需拉取 `x-relativity/workspace.gitDiff` 与 `workspace.readFile` 展示工作区实时代码改动。
 
 ### 7.2 三端外壳差异对照
 
@@ -469,7 +469,7 @@ apple/RemoteAgyCore/Sources/RemoteAgyCore/
 | **窗口与导航** | `WindowGroup(id: "host", for: HostID.self)` **支持一主机一独立窗口** + 可选「全局工作台」窗口 | `NavigationSplitView` 两栏/三栏布局 + 支持 Stage Manager 多窗口 | 双 Tab 极简结构：`工作台` / `主机` |
 | **侧边栏结构** | 窗口内按当前 Host 展示：Attention → 纯对话 → Workspaces（全局窗口展示全网聚合） | 左栏顶部 Host 过滤胶囊 + Attention → 纯对话 → Workspaces 项目树 | `工作台` 顶部 **Attention 置顶区** → **纯对话（Chats）** → **Workspaces 树**（Host 离线灰显折叠） |
 | **Diff / 工具详情** | 窗口右侧原生 `.inspector` 面板 | 右侧滑出 `.inspector` 面板 | 底部 `.sheet` 弹出查看 |
-| **快捷操作** | `MenuBarExtra` 常驻菜单栏（显示在线主机与全局待审批红点）；`Cmd+K` 全局跳会话、`Cmd+.` 中断 | 支持外接键盘 `Cmd+K` / `Cmd+Enter` / `Cmd+.` | 扫码配对、剪贴板自动识别 `remoteagy://pair`、全局顶部审批浮层 |
+| **快捷操作** | `MenuBarExtra` 常驻菜单栏（显示在线主机与全局待审批红点）；`Cmd+K` 全局跳会话、`Cmd+.` 中断 | 支持外接键盘 `Cmd+K` / `Cmd+Enter` / `Cmd+.` | 扫码配对、剪贴板自动识别 `relativity://pair`、全局顶部审批浮层 |
 
 ---
 
@@ -489,7 +489,7 @@ apple/RemoteAgyCore/Sources/RemoteAgyCore/
 | 阶段 | 目标 | 核心交付物 | 验收标准 |
 | :--- | :--- | :--- | :--- |
 | **Phase 0（已完成）** | 消除协议盲区 | `agy 1.5.25` 实测报告与协议基线（见第 2 章） | 已完成 `initialize`、`session/*`、权限请求、动态 `configOptions` 真实报文验证 |
-| **Phase 1：Rust Daemon** | 单机全能力闭环 | `daemon/` 完整工程（移除 `agy-plugin/`、ACP 进程池含 `additionalDirectories`、受管 `git worktree` 生命周期、SQLite WAL、WS 多路复用、审批仲裁、`x-remote/*` 含 `admin.inventory`/`toggle`） | `cargo test` 全绿；通过双并发 WS 客户端实测流式对话、断线 `afterSeq` 补发、worktree 创建与安全清理、双端审批 CAS 与重启 `session/resume` |
-| **Phase 2：Swift Core** | 多机并发与同步 | `apple/RemoteAgyCore`（`ACPCodec`、`HostConnection`、`MultiHostManager`、iCloud Keychain & 多目录 KVS、四级会话归组、本地缓存、`DiffParser`） | `swift test` 全绿；Mock/本地双 Daemon 实例验证多机隔离、两级订阅、多目录/worktree 归组与增量补发 |
-| **Phase 3：Apple 三端 UI** | 日常可用 MVP | `apple/RemoteAgy` Multiplatform Xcode 工程（macOS 多窗口 + MenuBar、iPadOS SplitView、iOS 工作台 + 扫码配对、`Local/Worktree` 切换、`HostDetailView` 开关） | macOS 与 iPhone 实机通过 Tailscale 同时直连 Mac + Linux 主机，流畅完成多目录新建、`local`/`worktree` 对话、切模型、审批与中断 |
+| **Phase 1：Rust Daemon** | 单机全能力闭环 | `daemon/` 完整工程（移除 `agy-plugin/`、ACP 进程池含 `additionalDirectories`、受管 `git worktree` 生命周期、SQLite WAL、WS 多路复用、审批仲裁、`x-relativity/*` 含 `admin.inventory`/`toggle`） | `cargo test` 全绿；通过双并发 WS 客户端实测流式对话、断线 `afterSeq` 补发、worktree 创建与安全清理、双端审批 CAS 与重启 `session/resume` |
+| **Phase 2：Swift Core** | 多机并发与同步 | `apple/RelativityCore`（`ACPCodec`、`HostConnection`、`MultiHostManager`、iCloud Keychain & 多目录 KVS、四级会话归组、本地缓存、`DiffParser`） | `swift test` 全绿；Mock/本地双 Daemon 实例验证多机隔离、两级订阅、多目录/worktree 归组与增量补发 |
+| **Phase 3：Apple 三端 UI** | 日常可用 MVP | `apple/Relativity` Multiplatform Xcode 工程（macOS 多窗口 + MenuBar、iPadOS SplitView、iOS 工作台 + 扫码配对、`Local/Worktree` 切换、`HostDetailView` 开关） | macOS 与 iPhone 实机通过 Tailscale 同时直连 Mac + Linux 主机，流畅完成多目录新建、`local`/`worktree` 对话、切模型、审批与中断 |
 | **Phase 4：生产打磨** | 替代主力工作流 | Daemon 内嵌单文件 Web Admin Console（`GET /admin`）、Linux 静态/交叉编译脚本、`systemd --user` / `launchd` 安装命令、Git Diff 查看器、可选审批推送及后续 `codex`/`claude` Harness 接入 | 彻底脱离官方 Desktop SSH 窗口与网页版稳定作为日常主力工具使用 |

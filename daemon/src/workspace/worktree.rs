@@ -67,7 +67,7 @@ pub fn create_worktree(
         .unwrap_or_else(|| "repo".to_string());
 
     let short_id = &Uuid::new_v4().simple().to_string()[..8];
-    let branch = format!("remote-agy/{short_id}");
+    let branch = format!("relativity/{short_id}");
     let base_ref = base_ref_opt
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -256,7 +256,7 @@ mod tests {
         let wt_root = dir.path().join("worktrees");
         let created = create_worktree(&wt_root, repo.to_str().unwrap(), None).unwrap();
         assert!(created.worktree_path.is_dir());
-        assert!(created.branch.starts_with("remote-agy/"));
+        assert!(created.branch.starts_with("relativity/"));
 
         let store = SqliteStore::open(&dir.path().join("state.db")).unwrap();
         store

@@ -341,7 +341,7 @@ impl AcpSupervisor {
                 json!({
                     "protocolVersion": 1,
                     "clientInfo": {
-                        "name": "RemoteAgy",
+                        "name": "Relativity",
                         "version": env!("CARGO_PKG_VERSION")
                     },
                     "clientCapabilities": {

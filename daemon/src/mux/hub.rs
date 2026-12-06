@@ -321,7 +321,7 @@ impl Hub {
                         .entry("_meta".to_string())
                         .or_insert_with(|| Value::Object(serde_json::Map::new()));
                     if let Some(meta_obj) = meta.as_object_mut() {
-                        meta_obj.insert("remoteAgySeq".to_string(), Value::from(seq));
+                        meta_obj.insert("relativitySeq".to_string(), Value::from(seq));
                         meta_obj.insert("ts".to_string(), Value::from(ts));
                     }
                 }
@@ -351,7 +351,7 @@ impl Hub {
                     .update_session_run_state(&session_id, "waitingApproval");
                 self.broadcast_session_summary(&session_id).await;
                 self.broadcast_all(
-                    "x-remote/permission.requested",
+                    "x-relativity/permission.requested",
                     json!({
                         "approvalId": rec.approval_id,
                         "sessionId": rec.session_id,
@@ -384,7 +384,7 @@ impl Hub {
                 let canceled = self.arbiter.cancel_for_session(&s.session_id).unwrap_or_default();
                 for ap in canceled {
                     self.broadcast_all(
-                        "x-remote/permission.resolved",
+                        "x-relativity/permission.resolved",
                         json!({
                             "approvalId": ap.approval_id,
                             "sessionId": ap.session_id,
@@ -404,7 +404,7 @@ impl Hub {
     async fn broadcast_session_summary(&self, session_id: &str) {
         if let Ok(Some(summary)) = self.store.get_session(session_id) {
             self.broadcast_all(
-                "x-remote/session.summaryChanged",
+                "x-relativity/session.summaryChanged",
                 json!({ "session": summary }),
             )
             .await;
@@ -419,26 +419,26 @@ impl Hub {
         params: Value,
     ) -> JsonRpcResponse {
         let res = match method {
-            "x-remote/host.info" => Ok(json!(self.snapshot().await)),
-            "x-remote/workspaces.browse" => self.rpc_workspaces_browse(params),
-            "x-remote/sessions.list" => self.rpc_sessions_list(params),
-            "x-remote/session.subscribe" => self.rpc_session_subscribe(client_id, params).await,
-            "x-remote/session.unsubscribe" => {
+            "x-relativity/host.info" => Ok(json!(self.snapshot().await)),
+            "x-relativity/workspaces.browse" => self.rpc_workspaces_browse(params),
+            "x-relativity/sessions.list" => self.rpc_sessions_list(params),
+            "x-relativity/session.subscribe" => self.rpc_session_subscribe(client_id, params).await,
+            "x-relativity/session.unsubscribe" => {
                 self.rpc_session_unsubscribe(client_id, params).await
             }
-            "x-remote/permission.respond" => self.rpc_permission_respond(client_id, params).await,
-            "x-remote/workspace.gitDiff" => self.rpc_workspace_git_diff(params),
-            "x-remote/workspace.readFile" => self.rpc_workspace_read_file(params),
-            "x-remote/worktree.list" => self.rpc_worktree_list(params),
-            "x-remote/worktree.cleanup" => self.rpc_worktree_cleanup(params),
-            "x-remote/admin.inventory" => Ok(json!(agy_cli::get_inventory(&self.registry.agy_command()))),
-            "x-remote/admin.toggle" => self.rpc_admin_toggle(params),
+            "x-relativity/permission.respond" => self.rpc_permission_respond(client_id, params).await,
+            "x-relativity/workspace.gitDiff" => self.rpc_workspace_git_diff(params),
+            "x-relativity/workspace.readFile" => self.rpc_workspace_read_file(params),
+            "x-relativity/worktree.list" => self.rpc_worktree_list(params),
+            "x-relativity/worktree.cleanup" => self.rpc_worktree_cleanup(params),
+            "x-relativity/admin.inventory" => Ok(json!(agy_cli::get_inventory(&self.registry.agy_command()))),
+            "x-relativity/admin.toggle" => self.rpc_admin_toggle(params),
 
             // Standard ACP v1 methods routed through Daemon
             "initialize" => Ok(json!({
                 "protocolVersion": 1,
                 "agentInfo": {
-                    "name": "RemoteAgy Daemon",
+                    "name": "Relativity Daemon (relativityd)",
                     "version": env!("CARGO_PKG_VERSION")
                 },
                 "agentCapabilities": {
@@ -609,7 +609,7 @@ impl Hub {
                     .update_session_run_state(&rec.session_id, "running");
                 self.broadcast_session_summary(&rec.session_id).await;
                 self.broadcast_all(
-                    "x-remote/permission.resolved",
+                    "x-relativity/permission.resolved",
                     json!({
                         "approvalId": rec.approval_id,
                         "sessionId": rec.session_id,
@@ -852,7 +852,7 @@ impl Hub {
             .ok_or_else(|| RpcError::new(-32603, "session disappeared after upsert"))?;
 
         self.broadcast_all(
-            "x-remote/session.summaryChanged",
+            "x-relativity/session.summaryChanged",
             json!({ "session": summary }),
         )
         .await;
@@ -1132,7 +1132,7 @@ impl Hub {
             ) {
                 let mut enriched = user_update;
                 if let Some(obj) = enriched.as_object_mut() {
-                    obj.insert("_meta".into(), json!({ "remoteAgySeq": seq, "ts": ts }));
+                    obj.insert("_meta".into(), json!({ "relativitySeq": seq, "ts": ts }));
                 }
                 self.broadcast_session_subscribers(&session_id, "session/update", enriched)
                     .await;
@@ -1175,7 +1175,7 @@ impl Hub {
                     .await;
             }
             self.broadcast_all(
-                "x-remote/permission.resolved",
+                "x-relativity/permission.resolved",
                 json!({
                     "approvalId": ap.approval_id,
                     "sessionId": ap.session_id,

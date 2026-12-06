@@ -14,9 +14,9 @@ pub const DEFAULT_MAX_EVENTS_PER_SESSION: usize = 5000;
 
 #[derive(Debug, Clone, Parser)]
 #[command(
-    name = "remote-agy-daemon",
+    name = "relativityd",
     version,
-    about = "Peer-to-peer ACP daemon for RemoteAgy"
+    about = "Peer-to-peer ACP daemon for Relativity"
 )]
 pub struct Cli {
     #[command(flatten)]
@@ -29,23 +29,23 @@ pub struct Cli {
 #[derive(Debug, Clone, Args)]
 pub struct CommonArgs {
     /// Listen host (use 0.0.0.0 for Tailscale IPv4 or 127.0.0.1 with tailscale serve)
-    #[arg(long, global = true, env = "REMOTE_AGY_HOST")]
+    #[arg(long, global = true, env = "RELATIVITY_HOST")]
     pub host: Option<String>,
 
     /// Listen port
-    #[arg(long, global = true, env = "REMOTE_AGY_PORT")]
+    #[arg(long, global = true, env = "RELATIVITY_PORT")]
     pub port: Option<u16>,
 
-    /// Override config directory (defaults to ~/.config/remote-agy)
-    #[arg(long, global = true, env = "REMOTE_AGY_CONFIG_DIR")]
+    /// Override config directory (defaults to ~/.config/relativity)
+    #[arg(long, global = true, env = "RELATIVITY_CONFIG_DIR")]
     pub config_dir: Option<PathBuf>,
 
-    /// Override data directory (defaults to ~/.local/share/remote-agy)
-    #[arg(long, global = true, env = "REMOTE_AGY_DATA_DIR")]
+    /// Override data directory (defaults to ~/.local/share/relativity)
+    #[arg(long, global = true, env = "RELATIVITY_DATA_DIR")]
     pub data_dir: Option<PathBuf>,
 
     /// Explicit API bearer token (overrides persisted token for this run)
-    #[arg(long, global = true, env = "REMOTE_AGY_TOKEN")]
+    #[arg(long, global = true, env = "RELATIVITY_TOKEN")]
     pub token: Option<String>,
 
     /// Rotate API bearer token on startup
@@ -112,10 +112,10 @@ impl DaemonConfig {
         let home = home_dir();
         let config_dir = args
             .config_dir
-            .unwrap_or_else(|| home.join(".config").join("remote-agy"));
+            .unwrap_or_else(|| home.join(".config").join("relativity"));
         let data_dir = args
             .data_dir
-            .unwrap_or_else(|| home.join(".local").join("share").join("remote-agy"));
+            .unwrap_or_else(|| home.join(".local").join("share").join("relativity"));
 
         fs::create_dir_all(&config_dir)?;
         fs::create_dir_all(&data_dir)?;
@@ -212,7 +212,7 @@ impl DaemonConfig {
         let ws_url = self.preferred_ws_url();
         let encoded_url = utf8_percent_encode(&ws_url, NON_ALPHANUMERIC).to_string();
         format!(
-            "remoteagy://pair?v=2&id={}&name={}&url={}&token={}",
+            "relativity://pair?v=2&id={}&name={}&url={}&token={}",
             self.host_id, encoded_name, encoded_url, self.api_token
         )
     }
@@ -223,7 +223,7 @@ impl DaemonConfig {
 
         println!();
         println!("================================================================");
-        println!("  RemoteAgy Daemon v{} ready on {}:{}", env!("CARGO_PKG_VERSION"), self.host, self.port);
+        println!("  Relativity Daemon (relativityd) v{} ready on {}:{}", env!("CARGO_PKG_VERSION"), self.host, self.port);
         println!("  Host ID    : {}", self.host_id);
         println!("  Host Name  : {}", self.host_name);
         println!("  Data Dir   : {}", self.data_dir.display());
@@ -258,16 +258,16 @@ pub fn install_service(config: &DaemonConfig) -> Result<(), std::io::Error> {
     if cfg!(target_os = "macos") {
         let agents_dir = home.join("Library").join("LaunchAgents");
         fs::create_dir_all(&agents_dir)?;
-        let plist_path = agents_dir.join("com.remoteagy.daemon.plist");
-        let log_out = config.data_dir.join("daemon.stdout.log");
-        let log_err = config.data_dir.join("daemon.stderr.log");
+        let plist_path = agents_dir.join("com.relativity.daemon.plist");
+        let log_out = config.data_dir.join("relativityd.stdout.log");
+        let log_err = config.data_dir.join("relativityd.stderr.log");
         let plist = format!(
             r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>com.remoteagy.daemon</string>
+    <string>com.relativity.daemon</string>
     <key>ProgramArguments</key>
     <array>
         <string>{}</string>
@@ -318,10 +318,10 @@ pub fn install_service(config: &DaemonConfig) -> Result<(), std::io::Error> {
     } else if cfg!(target_os = "linux") {
         let unit_dir = home.join(".config").join("systemd").join("user");
         fs::create_dir_all(&unit_dir)?;
-        let unit_path = unit_dir.join("remote-agy-daemon.service");
+        let unit_path = unit_dir.join("relativityd.service");
         let unit = format!(
             r#"[Unit]
-Description=RemoteAgy Peer ACP Daemon
+Description=Relativity Peer ACP Daemon
 After=network-online.target
 
 [Service]
@@ -343,7 +343,7 @@ WantedBy=default.target
             .args(["--user", "daemon-reload"])
             .status();
         let _ = std::process::Command::new("systemctl")
-            .args(["--user", "enable", "--now", "remote-agy-daemon.service"])
+            .args(["--user", "enable", "--now", "relativityd.service"])
             .status();
         println!("Installed systemd user unit at {}", unit_path.display());
         println!("Tip for SSH servers: run `loginctl enable-linger $USER` so it stays alive after logout.");
@@ -362,7 +362,7 @@ pub fn uninstall_service() -> Result<(), std::io::Error> {
         let plist_path = home
             .join("Library")
             .join("LaunchAgents")
-            .join("com.remoteagy.daemon.plist");
+            .join("com.relativity.daemon.plist");
         if plist_path.exists() {
             let _ = std::process::Command::new("launchctl")
                 .args(["unload", "-w"])
@@ -379,10 +379,10 @@ pub fn uninstall_service() -> Result<(), std::io::Error> {
             .join(".config")
             .join("systemd")
             .join("user")
-            .join("remote-agy-daemon.service");
+            .join("relativityd.service");
         if unit_path.exists() {
             let _ = std::process::Command::new("systemctl")
-                .args(["--user", "disable", "--now", "remote-agy-daemon.service"])
+                .args(["--user", "disable", "--now", "relativityd.service"])
                 .status();
             fs::remove_file(&unit_path)?;
             let _ = std::process::Command::new("systemctl")
@@ -480,7 +480,7 @@ fn detect_host_name() -> String {
             }
         }
     }
-    "RemoteAgy-Host".to_string()
+    "Relativity-Host".to_string()
 }
 
 pub fn detect_tailscale_info() -> TailscaleInfo {
@@ -634,7 +634,7 @@ mod tests {
         assert_eq!(c1.api_token, c2.api_token);
 
         let uri = c2.pairing_uri();
-        assert!(uri.starts_with("remoteagy://pair?v=2&id="));
+        assert!(uri.starts_with("relativity://pair?v=2&id="));
         assert!(uri.contains(&c2.host_id));
         assert!(uri.contains(&c2.api_token));
     }
