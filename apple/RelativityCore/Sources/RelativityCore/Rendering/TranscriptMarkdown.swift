@@ -1,7 +1,104 @@
 import MarkdownUI
 import SwiftUI
 
-public struct TranscriptMarkdown: View {
+private struct TranscriptCopyCodeKey: EnvironmentKey {
+    static let defaultValue: (String) -> Void = { _ in }
+}
+
+private extension EnvironmentValues {
+    var transcriptCopyCode: (String) -> Void {
+        get { self[TranscriptCopyCodeKey.self] }
+        set { self[TranscriptCopyCodeKey.self] = newValue }
+    }
+}
+
+private final class CacheBox<Value> {
+    let value: Value
+    init(_ value: Value) { self.value = value }
+}
+
+@MainActor
+private enum MarkdownContentCache {
+    private static let cache: NSCache<NSString, CacheBox<MarkdownContent>> = {
+        let c = NSCache<NSString, CacheBox<MarkdownContent>>()
+        c.countLimit = 256
+        return c
+    }()
+
+    static func content(for text: String) -> MarkdownContent {
+        let key = text as NSString
+        if let hit = cache.object(forKey: key) {
+            return hit.value
+        }
+        let parsed = MarkdownContent(text)
+        cache.setObject(CacheBox(parsed), forKey: key)
+        return parsed
+    }
+}
+
+@MainActor
+private enum ParsedGFMTableCache {
+    private static let cache: NSCache<NSString, CacheBox<ParsedGFMTable?>> = {
+        let c = NSCache<NSString, CacheBox<ParsedGFMTable?>>()
+        c.countLimit = 128
+        return c
+    }()
+
+    static func table(for markdown: String) -> ParsedGFMTable? {
+        let key = markdown as NSString
+        if let hit = cache.object(forKey: key) {
+            return hit.value
+        }
+        let parsed = GFMTableParser.parse(markdown)
+        cache.setObject(CacheBox(parsed), forKey: key)
+        return parsed
+    }
+}
+
+@MainActor
+private enum InlineCellTextCache {
+    private static let cache: NSCache<NSString, CacheBox<AttributedString>> = {
+        let c = NSCache<NSString, CacheBox<AttributedString>>()
+        c.countLimit = 1024
+        return c
+    }()
+
+    static func attributedString(for raw: String, isHeader: Bool) -> AttributedString {
+        let trimmed = raw.isEmpty ? " " : raw
+        let key = "\(isHeader ? "H:" : "B:")\(trimmed)" as NSString
+        if let hit = cache.object(forKey: key) {
+            return hit.value
+        }
+
+        let built: AttributedString
+        if var parsed = try? AttributedString(
+            markdown: trimmed,
+            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        ) {
+            for run in parsed.runs {
+                if run.inlinePresentationIntent?.contains(.code) == true {
+                    #if os(macOS)
+                    parsed[run.range].font = .system(size: 12.5, design: .monospaced)
+                    #else
+                    parsed[run.range].font = .callout.monospaced()
+                    #endif
+                    parsed[run.range].backgroundColor = Color.primary.opacity(0.06)
+                }
+                if run.link != nil {
+                    parsed[run.range].foregroundColor = .accentColor
+                }
+            }
+            built = parsed
+        } else {
+            built = AttributedString(trimmed)
+        }
+
+        cache.setObject(CacheBox(built), forKey: key)
+        return built
+    }
+}
+
+public struct TranscriptMarkdown: View, Equatable {
     public let text: String
     public let onCopyCode: (String) -> Void
 
@@ -10,13 +107,18 @@ public struct TranscriptMarkdown: View {
         self.onCopyCode = onCopyCode
     }
 
+    public static func == (lhs: TranscriptMarkdown, rhs: TranscriptMarkdown) -> Bool {
+        lhs.text == rhs.text
+    }
+
     public var body: some View {
-        Markdown(text)
-            .markdownTheme(Self.makeTheme(onCopyCode: onCopyCode))
+        Markdown(MarkdownContentCache.content(for: text))
+            .markdownTheme(Self.sharedTheme)
+            .environment(\.transcriptCopyCode, onCopyCode)
             .textSelection(.enabled)
     }
 
-    private static func makeTheme(onCopyCode: @escaping (String) -> Void) -> Theme {
+    private static let sharedTheme: Theme = {
         #if os(macOS)
         let proseFontSize: CGFloat = 15
         #endif
@@ -116,7 +218,7 @@ public struct TranscriptMarkdown: View {
                     .markdownMargin(top: 4, bottom: 0)
             }
             .codeBlock { configuration in
-                RelativityCodeBlockView(configuration: configuration, onCopy: onCopyCode)
+                RelativityCodeBlockView(configuration: configuration)
                     .markdownMargin(top: 4, bottom: 12)
             }
             .table { configuration in
@@ -130,7 +232,7 @@ public struct TranscriptMarkdown: View {
                 Divider()
                     .markdownMargin(top: 14, bottom: 14)
             }
-    }
+    }()
 }
 
 struct ParsedGFMTable: Equatable {
@@ -259,28 +361,28 @@ private struct RelativityGFMTableView: View {
     }
 
     private var parsedTable: ParsedGFMTable? {
-        GFMTableParser.parse(markdown)
+        ParsedGFMTableCache.table(for: markdown)
     }
 
     var body: some View {
         if let table = parsedTable, table.columnCount > 0, table.rowCount > 0 {
-            ViewThatFits(in: .horizontal) {
-                decoratedTable(table: table, scrollable: false)
-
-                ScrollView(.horizontal, showsIndicators: true) {
-                    decoratedTable(table: table, scrollable: true)
-                }
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(Color.primary.opacity(0.14), lineWidth: hairlineWidth)
-                )
+            ScrollView(.horizontal, showsIndicators: true) {
+                decoratedTable(table: table, scrollable: true)
             }
+            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+            .fixedSize(horizontal: false, vertical: true)
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.14), lineWidth: hairlineWidth)
+            )
         } else {
             ScrollView(.horizontal, showsIndicators: true) {
                 fallbackLabel
                     .fixedSize(horizontal: false, vertical: true)
             }
+            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+            .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -349,48 +451,24 @@ private struct TableCellContentView: View {
         }
     }
 
+    private var cellFont: Font {
+        #if os(macOS)
+        return .system(size: 14, weight: isHeader ? .semibold : .regular)
+        #else
+        return isHeader ? .callout.weight(.semibold) : .callout
+        #endif
+    }
+
     var body: some View {
-        Markdown(text.isEmpty ? " " : text)
-            .markdownTheme(cellTheme)
+        Text(InlineCellTextCache.attributedString(for: text, isHeader: isHeader))
+            .font(cellFont)
+            .foregroundStyle(.primary)
+            .lineSpacing(3)
             .multilineTextAlignment(textAlignment)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             .textSelection(.enabled)
-    }
-
-    private var cellTheme: Theme {
-        Theme()
-            .text {
-                ForegroundColor(.primary)
-                BackgroundColor(nil)
-                if isHeader {
-                    FontWeight(.semibold)
-                }
-                #if os(macOS)
-                FontSize(14)
-                #else
-                FontSize(.em(0.94))
-                #endif
-            }
-            .code {
-                FontFamilyVariant(.monospaced)
-                FontSize(.em(0.90))
-                ForegroundColor(.primary)
-                BackgroundColor(Color.primary.opacity(0.06))
-            }
-            .strong {
-                FontWeight(.semibold)
-            }
-            .link {
-                ForegroundColor(.accentColor)
-            }
-            .paragraph { configuration in
-                configuration.label
-                    .fixedSize(horizontal: false, vertical: true)
-                    .relativeLineSpacing(.em(0.22))
-                    .markdownMargin(top: 0, bottom: 0)
-            }
     }
 }
 
@@ -401,19 +479,37 @@ private struct ExplicitTableLayout: Layout {
     let borderWidth: CGFloat
     let scrollable: Bool
 
-    private struct TableMetrics {
+    struct TableMetrics {
         let columnWidths: [CGFloat]
         let rowHeights: [CGFloat]
         let totalWidth: CGFloat
         let totalHeight: CGFloat
     }
 
+    struct Cache {
+        var naturalWidths: [CGFloat] = []
+        var lastProposedWidth: CGFloat? = nil
+        var lastMetrics: TableMetrics? = nil
+    }
+
+    func makeCache(subviews: Subviews) -> Cache {
+        Cache(naturalWidths: computeNaturalWidths(subviews: subviews))
+    }
+
+    func updateCache(_ cache: inout Cache, subviews: Subviews) {
+        if cache.naturalWidths.count != columnCount {
+            cache.naturalWidths = computeNaturalWidths(subviews: subviews)
+        }
+        cache.lastProposedWidth = nil
+        cache.lastMetrics = nil
+    }
+
     func sizeThatFits(
         proposal: ProposedViewSize,
         subviews: Subviews,
-        cache: inout ()
+        cache: inout Cache
     ) -> CGSize {
-        let metrics = computeMetrics(proposedWidth: proposal.width, subviews: subviews)
+        let metrics = cachedMetrics(proposedWidth: proposal.width, subviews: subviews, cache: &cache)
         return CGSize(width: metrics.totalWidth, height: metrics.totalHeight)
     }
 
@@ -421,9 +517,9 @@ private struct ExplicitTableLayout: Layout {
         in bounds: CGRect,
         proposal: ProposedViewSize,
         subviews: Subviews,
-        cache: inout ()
+        cache: inout Cache
     ) {
-        let metrics = computeMetrics(proposedWidth: bounds.width, subviews: subviews)
+        let metrics = cachedMetrics(proposedWidth: bounds.width, subviews: subviews, cache: &cache)
         let rowDividerStart = rowCount + rowCount * columnCount
         let colDividerStart = rowDividerStart + max(0, rowCount - 1)
 
@@ -493,21 +589,14 @@ private struct ExplicitTableLayout: Layout {
         }
     }
 
-    private func computeMetrics(proposedWidth: CGFloat?, subviews: Subviews) -> TableMetrics {
-        guard rowCount > 0, columnCount > 0 else {
-            return TableMetrics(columnWidths: [], rowHeights: [], totalWidth: 0, totalHeight: 0)
-        }
-
+    private func computeNaturalWidths(subviews: Subviews) -> [CGFloat] {
+        guard rowCount > 0, columnCount > 0 else { return [] }
         #if os(macOS)
         let minColWidth: CGFloat = 88
-        let minFloorCap: CGFloat = 144
         let maxNaturalColWidth: CGFloat = 380
-        let scrollableMaxColWidth: CGFloat = 280
         #else
         let minColWidth: CGFloat = 78
-        let minFloorCap: CGFloat = 116
         let maxNaturalColWidth: CGFloat = 260
-        let scrollableMaxColWidth: CGFloat = 220
         #endif
 
         var natural = Array(repeating: minColWidth, count: columnCount)
@@ -519,6 +608,46 @@ private struct ExplicitTableLayout: Layout {
                 natural[col] = max(natural[col], min(intrinsic, maxNaturalColWidth))
             }
         }
+        return natural
+    }
+
+    private func cachedMetrics(
+        proposedWidth: CGFloat?,
+        subviews: Subviews,
+        cache: inout Cache
+    ) -> TableMetrics {
+        if cache.naturalWidths.count != columnCount {
+            cache.naturalWidths = computeNaturalWidths(subviews: subviews)
+        }
+        if let existing = cache.lastMetrics, cache.lastProposedWidth == proposedWidth {
+            return existing
+        }
+        let metrics = computeMetrics(
+            proposedWidth: proposedWidth,
+            subviews: subviews,
+            natural: cache.naturalWidths
+        )
+        cache.lastProposedWidth = proposedWidth
+        cache.lastMetrics = metrics
+        return metrics
+    }
+
+    private func computeMetrics(
+        proposedWidth: CGFloat?,
+        subviews: Subviews,
+        natural: [CGFloat]
+    ) -> TableMetrics {
+        guard rowCount > 0, columnCount > 0 else {
+            return TableMetrics(columnWidths: [], rowHeights: [], totalWidth: 0, totalHeight: 0)
+        }
+
+        #if os(macOS)
+        let minFloorCap: CGFloat = 144
+        let scrollableMaxColWidth: CGFloat = 280
+        #else
+        let minFloorCap: CGFloat = 116
+        let scrollableMaxColWidth: CGFloat = 220
+        #endif
 
         let floorWidths = natural.map { min($0, minFloorCap) }
         let borderTotal = CGFloat(columnCount + 1) * borderWidth
@@ -596,8 +725,8 @@ private struct ExplicitTableLayout: Layout {
 
 private struct RelativityCodeBlockView: View {
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.transcriptCopyCode) private var onCopy
     let configuration: CodeBlockConfiguration
-    let onCopy: (String) -> Void
     @State private var copied = false
 
     private var hairlineWidth: CGFloat {

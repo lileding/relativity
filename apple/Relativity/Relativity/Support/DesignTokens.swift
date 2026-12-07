@@ -85,6 +85,14 @@ enum RelativityLayout {
         return 10
         #endif
     }
+
+    static var maxUserBubbleWidth: CGFloat {
+        #if os(macOS)
+        return 560
+        #else
+        return 320
+        #endif
+    }
 }
 
 enum PlatformClipboard {
@@ -341,6 +349,20 @@ extension View {
             toolbarBackground(.hidden, for: .navigationBar)
         }
         #endif
+    }
+
+    @ViewBuilder
+    func relativityBottomPinDetector(onNearBottomChanged: @escaping (Bool) -> Void) -> some View {
+        if #available(iOS 18.0, macOS 15.0, *) {
+            onScrollGeometryChange(for: Bool.self) { geo in
+                let maxVisibleY = geo.contentOffset.y + geo.visibleRect.height
+                return geo.contentSize.height - maxVisibleY <= 48
+            } action: { _, nearBottom in
+                onNearBottomChanged(nearBottom)
+            }
+        } else {
+            self
+        }
     }
 }
 

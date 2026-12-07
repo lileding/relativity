@@ -61,7 +61,7 @@ struct NewSessionSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                if preselectedWorkspace == nil {
+                if preselectedWorkspace == nil && initialKind != .chat {
                     Picker("Kind", selection: $sessionKind) {
                         Text("Workspace").tag(SessionKind.workspace)
                         Text("Global Chat").tag(SessionKind.chat)
@@ -169,7 +169,7 @@ struct NewSessionSheet: View {
             }
         }
         #if os(macOS)
-        .frame(minWidth: 440, minHeight: 340)
+        .frame(minWidth: 400, minHeight: sessionKind == .chat ? 210 : 340)
         #endif
     }
 

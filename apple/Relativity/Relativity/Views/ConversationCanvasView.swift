@@ -18,9 +18,6 @@ struct ConversationCanvasView: View {
     @State private var expandedRunIds: Set<String> = []
     @State private var expandedStepIds: Set<String> = []
     @State private var isPinnedToBottom: Bool = true
-    @State private var viewportHeight: CGFloat = 0
-    @State private var composerInsetHeight: CGFloat = 0
-    @State private var readingColumnWidth: CGFloat = 0
     @State private var lastProgrammaticScrollAt: Date = .distantPast
 
     private var summary: SessionSummary? {
@@ -83,48 +80,35 @@ struct ConversationCanvasView: View {
                         }
                     }
 
-                    GeometryReader { anchorGeo in
-                        Color.clear.preference(
-                            key: TranscriptBottomMaxYKey.self,
-                            value: anchorGeo.frame(in: .named("transcriptScroll")).maxY
-                        )
-                    }
-                    .frame(height: 16)
-                    .id("BOTTOM_ANCHOR")
+                    Color.clear
+                        .frame(height: 16)
+                        .id("BOTTOM_ANCHOR")
+                        .onAppear {
+                            isPinnedToBottom = true
+                        }
+                        .onDisappear {
+                            if #unavailable(iOS 18.0, macOS 15.0) {
+                                if Date().timeIntervalSince(lastProgrammaticScrollAt) > 0.35 {
+                                    isPinnedToBottom = false
+                                }
+                            }
+                        }
                 }
                 .frame(maxWidth: RelativityLayout.transcriptMaxWidth, alignment: .leading)
-                .background(
-                    GeometryReader { colGeo in
-                        Color.clear
-                            .onAppear { readingColumnWidth = colGeo.size.width }
-                            .onChange(of: colGeo.size.width) { _, newWidth in
-                                readingColumnWidth = newWidth
-                            }
-                    }
-                )
                 .padding(.horizontal, RelativityLayout.transcriptHorizontalPadding)
                 .padding(.top, 16)
                 .frame(maxWidth: .infinity, alignment: .center)
             }
-            .coordinateSpace(name: "transcriptScroll")
             .relativitySoftScrollEdges(.all)
-            .background(
-                GeometryReader { scrollGeo in
-                    Color.clear
-                        .onAppear { viewportHeight = scrollGeo.size.height }
-                        .onChange(of: scrollGeo.size.height) { _, newHeight in
-                            viewportHeight = newHeight
-                        }
-                }
-            )
-            .onPreferenceChange(TranscriptBottomMaxYKey.self) { maxY in
-                guard viewportHeight > 0 else { return }
-                let visibleBottom = max(viewportHeight - composerInsetHeight, 1)
-                let overshoot = maxY - visibleBottom
-                if overshoot <= 32 {
-                    isPinnedToBottom = true
+            .relativityBottomPinDetector { nearBottom in
+                if nearBottom {
+                    if !isPinnedToBottom {
+                        isPinnedToBottom = true
+                    }
                 } else if Date().timeIntervalSince(lastProgrammaticScrollAt) > 0.35 {
-                    isPinnedToBottom = false
+                    if isPinnedToBottom {
+                        isPinnedToBottom = false
+                    }
                 }
             }
             .onChange(of: scrollFollowToken) { _, _ in
@@ -193,16 +177,11 @@ struct ConversationCanvasView: View {
                 .padding(.top, 6)
                 .padding(.bottom, RelativityLayout.floatingComposerBottomPadding)
                 .frame(maxWidth: .infinity, alignment: .center)
-                .background(
-                    GeometryReader { insetGeo in
-                        Color.clear
-                            .onAppear { composerInsetHeight = insetGeo.size.height }
-                            .onChange(of: insetGeo.size.height) { _, newHeight in
-                                composerInsetHeight = newHeight
-                            }
-                    }
-                )
             }
+        }
+        .overlay(alignment: .top) {
+            TopTitleBarBlurBackdrop()
+                .allowsHitTesting(false)
         }
         .background {
             canvasBackgroundColor
@@ -215,39 +194,6 @@ struct ConversationCanvasView: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .toolbar {
-            ToolbarItem(placement: .principal) {
-                HStack(spacing: 7) {
-                    if let summary {
-                        if summary.pendingApprovalCount > 0 || summary.runState == .waitingApproval {
-                            Circle()
-                                .fill(Color.orange)
-                                .frame(width: 7, height: 7)
-                        } else if summary.runState == .running {
-                            ProgressView()
-                                .controlSize(.mini)
-                        }
-                    }
-                    Text(summary?.title ?? "Conversation")
-                        #if os(macOS)
-                        .font(.system(size: 13, weight: .semibold))
-                        #else
-                        .font(.subheadline.weight(.semibold))
-                        #endif
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 6)
-                #if os(macOS)
-                .frame(maxWidth: 360)
-                #else
-                .frame(maxWidth: 240)
-                #endif
-                .relativityGlassCard(cornerRadius: 18, interactive: true)
-                .shadow(color: .black.opacity(0.10), radius: 12, x: 0, y: 3)
-            }
-            .relativityHideSharedBackground()
-
             ToolbarItemGroup(placement: .primaryAction) {
                 if let summary, summary.sessionKind == .workspace, let onToggleDiff {
                     Button(action: onToggleDiff) {
@@ -321,10 +267,8 @@ struct ConversationCanvasView: View {
     private func entryView(_ entry: ConversationTimelineEntry, isTrailingRun: Bool) -> some View {
         switch entry {
         case .message(let item):
-            MessageEntryRow(
-                item: item,
-                readingColumnWidth: readingColumnWidth
-            )
+            MessageEntryRow(item: item)
+                .equatable()
         case .activityRun(let run):
             ActivityRunView(
                 run: run,
@@ -352,27 +296,38 @@ struct ConversationCanvasView: View {
     }
 }
 
-private struct TranscriptBottomMaxYKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = nextValue()
+private struct TopTitleBarBlurBackdrop: View {
+    var body: some View {
+        Rectangle()
+            .fill(.ultraThinMaterial)
+            .mask(
+                LinearGradient(
+                    stops: [
+                        .init(color: .black, location: 0.0),
+                        .init(color: .black, location: 0.72),
+                        .init(color: .black.opacity(0.55), location: 0.88),
+                        .init(color: .clear, location: 1.0)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
+            #if os(macOS)
+            .frame(height: 66)
+            #else
+            .frame(height: 96)
+            #endif
+            .ignoresSafeArea(.container, edges: .top)
     }
 }
 
-private struct MessageEntryRow: View {
+private struct MessageEntryRow: View, Equatable {
     let item: TimelineItem
-    let readingColumnWidth: CGFloat
 
-    private var maxBubbleWidth: CGFloat {
-        #if os(macOS)
-        let ratio: CGFloat = 0.78
-        let fallback: CGFloat = 560
-        #else
-        let ratio: CGFloat = 0.88
-        let fallback: CGFloat = 320
-        #endif
-        return readingColumnWidth > 40 ? readingColumnWidth * ratio : fallback
+    static func == (lhs: MessageEntryRow, rhs: MessageEntryRow) -> Bool {
+        lhs.item.id == rhs.item.id
+            && lhs.item.role == rhs.item.role
+            && lhs.item.text == rhs.item.text
     }
 
     var body: some View {
@@ -390,7 +345,7 @@ private struct MessageEntryRow: View {
                     .textSelection(.enabled)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
-                    .frame(maxWidth: maxBubbleWidth, alignment: .leading)
+                    .frame(maxWidth: RelativityLayout.maxUserBubbleWidth, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
                     .background(
                         Color.accentColor.opacity(0.12),
