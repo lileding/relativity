@@ -81,11 +81,14 @@ struct SidebarView: View {
                 }
                 #if os(macOS)
                 .listStyle(.sidebar)
+                .scrollContentBackground(.hidden)
                 #endif
+                .relativitySoftScrollEdges(.all)
             } else {
                 List {
                     listSections(grouping: currentGrouping, duplicateKeys: duplicateKeys)
                 }
+                .relativitySoftScrollEdges(.all)
                 .modifier(ConditionalSearchableModifier(enabled: scope != .all, text: $searchText, prompt: searchPrompt))
             }
         }

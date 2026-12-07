@@ -77,6 +77,14 @@ enum RelativityLayout {
         return 16
         #endif
     }
+
+    static var floatingComposerBottomPadding: CGFloat {
+        #if os(macOS)
+        return 14
+        #else
+        return 10
+        #endif
+    }
 }
 
 enum PlatformClipboard {
@@ -297,6 +305,52 @@ extension View {
             } else {
                 buttonStyle(.bordered)
             }
+        }
+    }
+
+    @ViewBuilder
+    func relativitySoftScrollEdges(_ edges: Edge.Set = .all) -> some View {
+        if #available(iOS 26.0, macOS 26.0, *) {
+            scrollEdgeEffectStyle(.soft, for: edges)
+        } else {
+            self
+        }
+    }
+
+    @ViewBuilder
+    func relativityBackgroundExtension() -> some View {
+        if #available(iOS 26.0, macOS 26.0, *) {
+            backgroundExtensionEffect()
+        } else {
+            self
+        }
+    }
+
+    @ViewBuilder
+    func relativityFloatingToolbar() -> some View {
+        #if os(macOS)
+        if #available(macOS 15.0, *) {
+            toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+        } else {
+            toolbarBackground(.hidden, for: .windowToolbar)
+        }
+        #else
+        if #available(iOS 18.0, *) {
+            toolbarBackgroundVisibility(.hidden, for: .navigationBar)
+        } else {
+            toolbarBackground(.hidden, for: .navigationBar)
+        }
+        #endif
+    }
+}
+
+extension ToolbarContent {
+    @ToolbarContentBuilder
+    func relativityHideSharedBackground() -> some ToolbarContent {
+        if #available(iOS 26.0, macOS 26.0, *) {
+            sharedBackgroundVisibility(.hidden)
+        } else {
+            self
         }
     }
 }

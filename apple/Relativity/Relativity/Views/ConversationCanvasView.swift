@@ -19,6 +19,7 @@ struct ConversationCanvasView: View {
     @State private var expandedStepIds: Set<String> = []
     @State private var isPinnedToBottom: Bool = true
     @State private var viewportHeight: CGFloat = 0
+    @State private var composerInsetHeight: CGFloat = 0
     @State private var readingColumnWidth: CGFloat = 0
     @State private var lastProgrammaticScrollAt: Date = .distantPast
 
@@ -58,96 +59,98 @@ struct ConversationCanvasView: View {
     var body: some View {
         let entries = projectedEntries
 
-        VStack(spacing: 0) {
-            if !isHostOnline {
-                HStack(spacing: 8) {
-                    Image(systemName: "wifi.slash")
-                    Text("\(host?.displayName ?? "Host") is offline — showing cached transcript")
-                        .font(.caption)
-                    Spacer()
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 7)
-                .background(Color.orange.opacity(0.14))
-                .foregroundStyle(.orange)
-            }
-
-            ScrollViewReader { proxy in
-                ZStack(alignment: .bottom) {
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 0) {
-                            if entries.isEmpty {
-                                ContentUnavailableView(
-                                    "Ready",
-                                    systemImage: "sparkles",
-                                    description: Text(summary?.cwd ?? "Start a turn below.")
-                                )
-                                .frame(maxWidth: .infinity)
-                                .padding(.top, 48)
-                            } else {
-                                ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
-                                    let topGap = topSpacing(at: index, in: entries)
-                                    let isTrailingRun = index == entries.count - 1
-
-                                    entryView(
-                                        entry,
-                                        isTrailingRun: isTrailingRun
-                                    )
-                                    .padding(.top, topGap)
-                                }
-                            }
-
-                            GeometryReader { anchorGeo in
-                                Color.clear.preference(
-                                    key: TranscriptBottomMaxYKey.self,
-                                    value: anchorGeo.frame(in: .named("transcriptScroll")).maxY
-                                )
-                            }
-                            .frame(height: 16)
-                            .id("BOTTOM_ANCHOR")
-                        }
-                        .frame(maxWidth: RelativityLayout.transcriptMaxWidth, alignment: .leading)
-                        .background(
-                            GeometryReader { colGeo in
-                                Color.clear
-                                    .onAppear { readingColumnWidth = colGeo.size.width }
-                                    .onChange(of: colGeo.size.width) { _, newWidth in
-                                        readingColumnWidth = newWidth
-                                    }
-                            }
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    if entries.isEmpty {
+                        ContentUnavailableView(
+                            "Ready",
+                            systemImage: "sparkles",
+                            description: Text(summary?.cwd ?? "Start a turn below.")
                         )
-                        .padding(.horizontal, RelativityLayout.transcriptHorizontalPadding)
-                        .padding(.top, 16)
-                        .frame(maxWidth: .infinity, alignment: .center)
-                    }
-                    .coordinateSpace(name: "transcriptScroll")
-                    .clipped()
-                    .background(
-                        GeometryReader { scrollGeo in
-                            Color.clear
-                                .onAppear { viewportHeight = scrollGeo.size.height }
-                                .onChange(of: scrollGeo.size.height) { _, newHeight in
-                                    viewportHeight = newHeight
-                                }
-                        }
-                    )
-                    .onPreferenceChange(TranscriptBottomMaxYKey.self) { maxY in
-                        guard viewportHeight > 0 else { return }
-                        let overshoot = maxY - viewportHeight
-                        if overshoot <= 32 {
-                            isPinnedToBottom = true
-                        } else if Date().timeIntervalSince(lastProgrammaticScrollAt) > 0.35 {
-                            isPinnedToBottom = false
-                        }
-                    }
-                    .onChange(of: scrollFollowToken) { _, _ in
-                        guard isPinnedToBottom else { return }
-                        lastProgrammaticScrollAt = Date()
-                        withAnimation(.easeOut(duration: 0.15)) {
-                            proxy.scrollTo("BOTTOM_ANCHOR", anchor: .bottom)
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 48)
+                    } else {
+                        ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+                            let topGap = topSpacing(at: index, in: entries)
+                            let isTrailingRun = index == entries.count - 1
+
+                            entryView(
+                                entry,
+                                isTrailingRun: isTrailingRun
+                            )
+                            .padding(.top, topGap)
                         }
                     }
 
+                    GeometryReader { anchorGeo in
+                        Color.clear.preference(
+                            key: TranscriptBottomMaxYKey.self,
+                            value: anchorGeo.frame(in: .named("transcriptScroll")).maxY
+                        )
+                    }
+                    .frame(height: 16)
+                    .id("BOTTOM_ANCHOR")
+                }
+                .frame(maxWidth: RelativityLayout.transcriptMaxWidth, alignment: .leading)
+                .background(
+                    GeometryReader { colGeo in
+                        Color.clear
+                            .onAppear { readingColumnWidth = colGeo.size.width }
+                            .onChange(of: colGeo.size.width) { _, newWidth in
+                                readingColumnWidth = newWidth
+                            }
+                    }
+                )
+                .padding(.horizontal, RelativityLayout.transcriptHorizontalPadding)
+                .padding(.top, 16)
+                .frame(maxWidth: .infinity, alignment: .center)
+            }
+            .coordinateSpace(name: "transcriptScroll")
+            .relativitySoftScrollEdges(.all)
+            .background(
+                GeometryReader { scrollGeo in
+                    Color.clear
+                        .onAppear { viewportHeight = scrollGeo.size.height }
+                        .onChange(of: scrollGeo.size.height) { _, newHeight in
+                            viewportHeight = newHeight
+                        }
+                }
+            )
+            .onPreferenceChange(TranscriptBottomMaxYKey.self) { maxY in
+                guard viewportHeight > 0 else { return }
+                let visibleBottom = max(viewportHeight - composerInsetHeight, 1)
+                let overshoot = maxY - visibleBottom
+                if overshoot <= 32 {
+                    isPinnedToBottom = true
+                } else if Date().timeIntervalSince(lastProgrammaticScrollAt) > 0.35 {
+                    isPinnedToBottom = false
+                }
+            }
+            .onChange(of: scrollFollowToken) { _, _ in
+                guard isPinnedToBottom else { return }
+                lastProgrammaticScrollAt = Date()
+                withAnimation(.easeOut(duration: 0.15)) {
+                    proxy.scrollTo("BOTTOM_ANCHOR", anchor: .bottom)
+                }
+            }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if !isHostOnline {
+                    HStack(spacing: 8) {
+                        Image(systemName: "wifi.slash")
+                        Text("\(host?.displayName ?? "Host") is offline — showing cached transcript")
+                            .font(.caption)
+                    }
+                    .foregroundStyle(.orange)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
+                    .relativityGlassCard(cornerRadius: 16, tint: .orange.opacity(0.18))
+                    .padding(.top, 8)
+                    .padding(.horizontal, RelativityLayout.transcriptHorizontalPadding)
+                }
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                VStack(spacing: 8) {
                     if !isPinnedToBottom && !entries.isEmpty {
                         HStack {
                             Spacer()
@@ -169,41 +172,82 @@ struct ConversationCanvasView: View {
                             }
                             .buttonStyle(.plain)
                             .relativityGlassCard(cornerRadius: 16, interactive: true)
-                            .padding(.trailing, RelativityLayout.transcriptHorizontalPadding)
-                            .padding(.bottom, 10)
+                            .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
                         }
-                        .frame(maxWidth: RelativityLayout.transcriptMaxWidth + RelativityLayout.transcriptHorizontalPadding * 2)
                         .transition(.opacity.combined(with: .move(edge: .bottom)))
                     }
-                }
-            }
 
-            VStack(spacing: 0) {
-                Divider()
-                    .opacity(0.45)
-
-                VStack(spacing: 6) {
                     if let actionError {
                         Text(actionError)
                             .font(.caption)
                             .foregroundStyle(.red)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .relativityGlassCard(cornerRadius: 12, tint: .red.opacity(0.15))
                     }
 
                     ComposerBarView(manager: manager, scopedId: scopedId, summary: summary)
                 }
                 .frame(maxWidth: RelativityLayout.transcriptMaxWidth)
                 .padding(.horizontal, RelativityLayout.transcriptHorizontalPadding)
-                .padding(.vertical, 8)
+                .padding(.top, 6)
+                .padding(.bottom, RelativityLayout.floatingComposerBottomPadding)
                 .frame(maxWidth: .infinity, alignment: .center)
+                .background(
+                    GeometryReader { insetGeo in
+                        Color.clear
+                            .onAppear { composerInsetHeight = insetGeo.size.height }
+                            .onChange(of: insetGeo.size.height) { _, newHeight in
+                                composerInsetHeight = newHeight
+                            }
+                    }
+                )
             }
-            .background(canvasBackgroundColor)
         }
-        .background(canvasBackgroundColor)
+        .background {
+            canvasBackgroundColor
+                .ignoresSafeArea()
+                .relativityBackgroundExtension()
+        }
+        .relativityFloatingToolbar()
         .navigationTitle(summary?.title ?? "Conversation")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .toolbar {
+            ToolbarItem(placement: .principal) {
+                HStack(spacing: 7) {
+                    if let summary {
+                        if summary.pendingApprovalCount > 0 || summary.runState == .waitingApproval {
+                            Circle()
+                                .fill(Color.orange)
+                                .frame(width: 7, height: 7)
+                        } else if summary.runState == .running {
+                            ProgressView()
+                                .controlSize(.mini)
+                        }
+                    }
+                    Text(summary?.title ?? "Conversation")
+                        #if os(macOS)
+                        .font(.system(size: 13, weight: .semibold))
+                        #else
+                        .font(.subheadline.weight(.semibold))
+                        #endif
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+                #if os(macOS)
+                .frame(maxWidth: 360)
+                #else
+                .frame(maxWidth: 240)
+                #endif
+                .relativityGlassCard(cornerRadius: 18, interactive: true)
+                .shadow(color: .black.opacity(0.10), radius: 12, x: 0, y: 3)
+            }
+            .relativityHideSharedBackground()
+
             ToolbarItemGroup(placement: .primaryAction) {
                 if let summary, summary.sessionKind == .workspace, let onToggleDiff {
                     Button(action: onToggleDiff) {

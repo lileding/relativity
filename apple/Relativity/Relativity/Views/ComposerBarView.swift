@@ -194,8 +194,8 @@ struct ComposerBarView: View {
             .padding(.horizontal, 16)
             .padding(.top, 12)
             .padding(.bottom, 10)
-            .relativityGlassCard(cornerRadius: 24)
-            .shadow(color: .black.opacity(0.12), radius: 14, y: 5)
+            .relativityGlassCard(cornerRadius: 26, interactive: true)
+            .shadow(color: .black.opacity(0.16), radius: 22, x: 0, y: 8)
         }
         .photosPicker(
             isPresented: $showPhotoPicker,
