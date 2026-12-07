@@ -34,7 +34,6 @@ struct RelativityApp: App {
                 .keyboardShortcut("k", modifiers: .command)
             }
         }
-        .windowToolbarStyle(.unified(showsTitle: false))
 
         WindowGroup("Host", id: "host", for: String.self) { $hostId in
             if let hostId {
@@ -43,7 +42,6 @@ struct RelativityApp: App {
                 ContentUnavailableView("Select a Host", systemImage: "server.rack")
             }
         }
-        .windowToolbarStyle(.unified(showsTitle: false))
 
         MenuBarExtra {
             MenuBarContentView(manager: manager)
