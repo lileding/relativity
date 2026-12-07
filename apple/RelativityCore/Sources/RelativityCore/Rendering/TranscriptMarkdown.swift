@@ -5,10 +5,19 @@ private struct TranscriptCopyCodeKey: EnvironmentKey {
     static let defaultValue: (String) -> Void = { _ in }
 }
 
+private struct TranscriptFontScaleKey: EnvironmentKey {
+    static let defaultValue: CGFloat = 1.0
+}
+
 private extension EnvironmentValues {
     var transcriptCopyCode: (String) -> Void {
         get { self[TranscriptCopyCodeKey.self] }
         set { self[TranscriptCopyCodeKey.self] = newValue }
+    }
+
+    var transcriptFontScale: CGFloat {
+        get { self[TranscriptFontScaleKey.self] }
+        set { self[TranscriptFontScaleKey.self] = newValue }
     }
 }
 
@@ -63,9 +72,10 @@ private enum InlineCellTextCache {
         return c
     }()
 
-    static func attributedString(for raw: String, isHeader: Bool) -> AttributedString {
+    static func attributedString(for raw: String, isHeader: Bool, fontScale: CGFloat) -> AttributedString {
         let trimmed = raw.isEmpty ? " " : raw
-        let key = "\(isHeader ? "H:" : "B:")\(trimmed)" as NSString
+        let scalePct = Int((fontScale * 100).rounded())
+        let key = "\(isHeader ? "H" : "B"):\(scalePct):\(trimmed)" as NSString
         if let hit = cache.object(forKey: key) {
             return hit.value
         }
@@ -78,7 +88,7 @@ private enum InlineCellTextCache {
             for run in parsed.runs {
                 if run.inlinePresentationIntent?.contains(.code) == true {
                     #if os(macOS)
-                    parsed[run.range].font = .system(size: 12.5, design: .monospaced)
+                    parsed[run.range].font = .system(size: 12.5 * fontScale, design: .monospaced)
                     #else
                     parsed[run.range].font = .callout.monospaced()
                     #endif
@@ -98,29 +108,23 @@ private enum InlineCellTextCache {
     }
 }
 
-public struct TranscriptMarkdown: View, Equatable {
-    public let text: String
-    public let onCopyCode: (String) -> Void
+@MainActor
+private enum TranscriptThemeCache {
+    private static var themes: [Int: Theme] = [:]
 
-    public init(text: String, onCopyCode: @escaping (String) -> Void) {
-        self.text = text
-        self.onCopyCode = onCopyCode
+    static func theme(forScale scale: CGFloat) -> Theme {
+        let key = Int((scale * 100).rounded())
+        if let cached = themes[key] {
+            return cached
+        }
+        let built = makeTheme(scale: scale)
+        themes[key] = built
+        return built
     }
 
-    public static func == (lhs: TranscriptMarkdown, rhs: TranscriptMarkdown) -> Bool {
-        lhs.text == rhs.text
-    }
-
-    public var body: some View {
-        Markdown(MarkdownContentCache.content(for: text))
-            .markdownTheme(Self.sharedTheme)
-            .environment(\.transcriptCopyCode, onCopyCode)
-            .textSelection(.enabled)
-    }
-
-    private static let sharedTheme: Theme = {
+    private static func makeTheme(scale: CGFloat) -> Theme {
         #if os(macOS)
-        let proseFontSize: CGFloat = 15
+        let proseFontSize: CGFloat = 15 * scale
         #endif
 
         return Theme()
@@ -150,7 +154,7 @@ public struct TranscriptMarkdown: View, Equatable {
                     .markdownTextStyle {
                         FontWeight(.semibold)
                         #if os(macOS)
-                        FontSize(23)
+                        FontSize(23 * scale)
                         #else
                         FontSize(.em(1.45))
                         #endif
@@ -163,7 +167,7 @@ public struct TranscriptMarkdown: View, Equatable {
                     .markdownTextStyle {
                         FontWeight(.semibold)
                         #if os(macOS)
-                        FontSize(19)
+                        FontSize(19 * scale)
                         #else
                         FontSize(.em(1.25))
                         #endif
@@ -176,7 +180,7 @@ public struct TranscriptMarkdown: View, Equatable {
                     .markdownTextStyle {
                         FontWeight(.semibold)
                         #if os(macOS)
-                        FontSize(16)
+                        FontSize(16 * scale)
                         #else
                         FontSize(.em(1.1))
                         #endif
@@ -189,7 +193,7 @@ public struct TranscriptMarkdown: View, Equatable {
                     .markdownTextStyle {
                         FontWeight(.semibold)
                         #if os(macOS)
-                        FontSize(15)
+                        FontSize(15 * scale)
                         #endif
                     }
             }
@@ -232,7 +236,33 @@ public struct TranscriptMarkdown: View, Equatable {
                 Divider()
                     .markdownMargin(top: 14, bottom: 14)
             }
-    }()
+    }
+}
+
+public struct TranscriptMarkdown: View, Equatable {
+    public let text: String
+    public let fontScale: CGFloat
+    public let onCopyCode: (String) -> Void
+
+    public init(text: String, fontScale: CGFloat = 1.0, onCopyCode: @escaping (String) -> Void) {
+        self.text = text
+        self.fontScale = fontScale
+        self.onCopyCode = onCopyCode
+    }
+
+    public static func == (lhs: TranscriptMarkdown, rhs: TranscriptMarkdown) -> Bool {
+        lhs.text == rhs.text
+            && Int((lhs.fontScale * 100).rounded()) == Int((rhs.fontScale * 100).rounded())
+    }
+
+    public var body: some View {
+        let clampedScale = min(max(fontScale, 0.75), 1.75)
+        Markdown(MarkdownContentCache.content(for: text))
+            .markdownTheme(TranscriptThemeCache.theme(forScale: clampedScale))
+            .environment(\.transcriptCopyCode, onCopyCode)
+            .environment(\.transcriptFontScale, clampedScale)
+            .textSelection(.enabled)
+    }
 }
 
 struct ParsedGFMTable: Equatable {
@@ -352,6 +382,7 @@ enum GFMTableParser {
 
 private struct RelativityGFMTableView: View {
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.transcriptFontScale) private var fontScale
 
     let markdown: String
     let fallbackLabel: BlockConfiguration.Label
@@ -392,7 +423,8 @@ private struct RelativityGFMTableView: View {
             columnCount: table.columnCount,
             alignments: table.alignments,
             borderWidth: hairlineWidth,
-            scrollable: scrollable
+            scrollable: scrollable,
+            fontScale: fontScale
         ) {
             ForEach(0..<table.rowCount, id: \.self) { row in
                 Rectangle()
@@ -404,7 +436,8 @@ private struct RelativityGFMTableView: View {
                     TableCellContentView(
                         text: table.rows[row][col],
                         isHeader: row == 0,
-                        alignment: table.alignments[col]
+                        alignment: table.alignments[col],
+                        fontScale: fontScale
                     )
                 }
             }
@@ -442,6 +475,7 @@ private struct TableCellContentView: View {
     let text: String
     let isHeader: Bool
     let alignment: HorizontalAlignment
+    let fontScale: CGFloat
 
     private var textAlignment: TextAlignment {
         switch alignment {
@@ -453,14 +487,14 @@ private struct TableCellContentView: View {
 
     private var cellFont: Font {
         #if os(macOS)
-        return .system(size: 14, weight: isHeader ? .semibold : .regular)
+        return .system(size: 14 * fontScale, weight: isHeader ? .semibold : .regular)
         #else
         return isHeader ? .callout.weight(.semibold) : .callout
         #endif
     }
 
     var body: some View {
-        Text(InlineCellTextCache.attributedString(for: text, isHeader: isHeader))
+        Text(InlineCellTextCache.attributedString(for: text, isHeader: isHeader, fontScale: fontScale))
             .font(cellFont)
             .foregroundStyle(.primary)
             .lineSpacing(3)
@@ -478,6 +512,7 @@ private struct ExplicitTableLayout: Layout {
     let alignments: [HorizontalAlignment]
     let borderWidth: CGFloat
     let scrollable: Bool
+    let fontScale: CGFloat
 
     struct TableMetrics {
         let columnWidths: [CGFloat]
@@ -490,15 +525,20 @@ private struct ExplicitTableLayout: Layout {
         var naturalWidths: [CGFloat] = []
         var lastProposedWidth: CGFloat? = nil
         var lastMetrics: TableMetrics? = nil
+        var lastFontScale: CGFloat = 1.0
     }
 
     func makeCache(subviews: Subviews) -> Cache {
-        Cache(naturalWidths: computeNaturalWidths(subviews: subviews))
+        Cache(
+            naturalWidths: computeNaturalWidths(subviews: subviews),
+            lastFontScale: fontScale
+        )
     }
 
     func updateCache(_ cache: inout Cache, subviews: Subviews) {
-        if cache.naturalWidths.count != columnCount {
+        if cache.naturalWidths.count != columnCount || abs(cache.lastFontScale - fontScale) > 0.001 {
             cache.naturalWidths = computeNaturalWidths(subviews: subviews)
+            cache.lastFontScale = fontScale
         }
         cache.lastProposedWidth = nil
         cache.lastMetrics = nil
@@ -726,6 +766,7 @@ private struct ExplicitTableLayout: Layout {
 private struct RelativityCodeBlockView: View {
     @Environment(\.displayScale) private var displayScale
     @Environment(\.transcriptCopyCode) private var onCopy
+    @Environment(\.transcriptFontScale) private var fontScale
     let configuration: CodeBlockConfiguration
     @State private var copied = false
 
@@ -742,7 +783,11 @@ private struct RelativityCodeBlockView: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(languageLabel)
+                    #if os(macOS)
+                    .font(.system(size: 11 * fontScale, weight: .medium, design: .monospaced))
+                    #else
                     .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    #endif
                     .foregroundStyle(.secondary)
                 Spacer()
                 Button {
@@ -754,7 +799,11 @@ private struct RelativityCodeBlockView: View {
                     }
                 } label: {
                     Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
+                        #if os(macOS)
+                        .font(.system(size: 11 * fontScale, weight: .medium))
+                        #else
                         .font(.system(size: 11, weight: .medium))
+                        #endif
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
@@ -773,7 +822,7 @@ private struct RelativityCodeBlockView: View {
                     .markdownTextStyle {
                         FontFamilyVariant(.monospaced)
                         #if os(macOS)
-                        FontSize(13)
+                        FontSize(13 * fontScale)
                         #else
                         FontSize(.em(0.88))
                         #endif

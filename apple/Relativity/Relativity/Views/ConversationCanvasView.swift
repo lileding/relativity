@@ -14,6 +14,11 @@ struct ConversationCanvasView: View {
     var onRenameSession: (() -> Void)? = nil
     var onDeleteSession: (() -> Void)? = nil
 
+    @Environment(\.relativityFontScale) private var fontScale
+    #if os(macOS)
+    @AppStorage(RelativityFontScale.storageKey) private var storedFontScale: Double = RelativityFontScale.defaultScale
+    #endif
+
     @State private var actionError: String?
     @State private var expandedRunIds: Set<String> = []
     @State private var expandedStepIds: Set<String> = []
@@ -222,6 +227,25 @@ struct ConversationCanvasView: View {
                         }
                     }
                     Divider()
+                    #if os(macOS)
+                    Menu("Text Size (\(RelativityFontScale.percentageLabel(storedFontScale)))") {
+                        Button("Zoom In") {
+                            storedFontScale = RelativityFontScale.zoomIn(storedFontScale)
+                        }
+                        .disabled(RelativityFontScale.clamped(storedFontScale) >= RelativityFontScale.maxScale)
+
+                        Button("Zoom Out") {
+                            storedFontScale = RelativityFontScale.zoomOut(storedFontScale)
+                        }
+                        .disabled(RelativityFontScale.clamped(storedFontScale) <= RelativityFontScale.minScale)
+
+                        Button("Reset to 100%") {
+                            storedFontScale = RelativityFontScale.defaultScale
+                        }
+                        .disabled(RelativityFontScale.isDefault(storedFontScale))
+                    }
+                    Divider()
+                    #endif
                     if let onRenameSession {
                         Button {
                             onRenameSession()
@@ -267,7 +291,7 @@ struct ConversationCanvasView: View {
     private func entryView(_ entry: ConversationTimelineEntry, isTrailingRun: Bool) -> some View {
         switch entry {
         case .message(let item):
-            MessageEntryRow(item: item)
+            MessageEntryRow(item: item, fontScale: fontScale)
                 .equatable()
         case .activityRun(let run):
             ActivityRunView(
@@ -331,11 +355,13 @@ private struct TopTitleBarBlurBackdrop: View {
 
 private struct MessageEntryRow: View, Equatable {
     let item: TimelineItem
+    let fontScale: CGFloat
 
     static func == (lhs: MessageEntryRow, rhs: MessageEntryRow) -> Bool {
         lhs.item.id == rhs.item.id
             && lhs.item.role == rhs.item.role
             && lhs.item.text == rhs.item.text
+            && Int((lhs.fontScale * 100).rounded()) == Int((rhs.fontScale * 100).rounded())
     }
 
     var body: some View {
@@ -345,8 +371,8 @@ private struct MessageEntryRow: View, Equatable {
                 Spacer(minLength: 0)
                 Text(item.text)
                     #if os(macOS)
-                    .font(.system(size: 15))
-                    .lineSpacing(3)
+                    .font(.system(size: 15 * fontScale))
+                    .lineSpacing(3 * fontScale)
                     #else
                     .font(.body)
                     #endif
@@ -365,12 +391,17 @@ private struct MessageEntryRow: View, Equatable {
             }
 
         case .assistant:
-            MarkdownContentView(text: item.text)
+            MarkdownContentView(text: item.text, fontScale: fontScale)
+                .equatable()
                 .frame(maxWidth: .infinity, alignment: .leading)
 
         case .system:
             Text(item.text)
+                #if os(macOS)
+                .font(.system(size: 12 * fontScale))
+                #else
                 .font(.caption)
+                #endif
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .center)
                 .padding(.vertical, 4)
@@ -383,6 +414,7 @@ private struct MessageEntryRow: View, Equatable {
 
 private struct ActivityRunView: View {
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.relativityFontScale) private var fontScale
 
     let run: ActivityRun
     let isTrailingRun: Bool
@@ -482,7 +514,7 @@ private struct ActivityRunView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(primarySummaryText)
                             #if os(macOS)
-                            .font(.system(size: 13, weight: isLiveWorking || isWaitingApproval ? .medium : .regular))
+                            .font(.system(size: 13 * fontScale, weight: isLiveWorking || isWaitingApproval ? .medium : .regular))
                             #else
                             .font(.subheadline.weight(isLiveWorking || isWaitingApproval ? .medium : .regular))
                             #endif
@@ -492,7 +524,7 @@ private struct ActivityRunView: View {
                         if let subtitle = activeSubtitleText {
                             Text(subtitle)
                                 #if os(macOS)
-                                .font(.system(size: 11))
+                                .font(.system(size: 11 * fontScale))
                                 #else
                                 .font(.caption)
                                 #endif
@@ -601,6 +633,7 @@ private struct LiveElapsedView: View {
 
 private struct ActivityStepView: View {
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.relativityFontScale) private var fontScale
 
     let item: TimelineItem
     let isLiveSession: Bool
@@ -665,7 +698,7 @@ private struct ActivityStepView: View {
                             HStack(spacing: 5) {
                                 Text(stepInfo.title)
                                     #if os(macOS)
-                                    .font(.system(size: 13, weight: .medium))
+                                    .font(.system(size: 13 * fontScale, weight: .medium))
                                     #else
                                     .font(.callout.weight(.medium))
                                     #endif
@@ -690,7 +723,7 @@ private struct ActivityStepView: View {
                     if let detail = stepInfo.detail, !detail.isEmpty {
                         Text(detail)
                             #if os(macOS)
-                            .font(.system(size: 12, design: .monospaced))
+                            .font(.system(size: 12 * fontScale, design: .monospaced))
                             #else
                             .font(.caption.monospaced())
                             #endif
@@ -750,7 +783,7 @@ private struct ActivityStepView: View {
             if item.role == .thought {
                 Text(item.text)
                     #if os(macOS)
-                    .font(.system(size: 13))
+                    .font(.system(size: 13 * fontScale))
                     .lineSpacing(2)
                     #else
                     .font(.callout)
@@ -787,7 +820,7 @@ private struct ActivityStepView: View {
             ScrollView(.horizontal, showsIndicators: true) {
                 Text(text)
                     #if os(macOS)
-                    .font(.system(size: 12, design: .monospaced))
+                    .font(.system(size: 12 * fontScale, design: .monospaced))
                     .lineSpacing(2)
                     #else
                     .font(.caption.monospaced())
@@ -799,6 +832,8 @@ private struct ActivityStepView: View {
 }
 
 private struct AskQuestionCardView: View {
+    @Environment(\.relativityFontScale) private var fontScale
+
     let prompt: AskQuestionPrompt
     let isHostOnline: Bool
     let onSubmit: (String) async throws -> Void
@@ -939,8 +974,8 @@ private struct AskQuestionCardView: View {
 
             Text(q.question)
                 #if os(macOS)
-                .font(.system(size: 15, weight: .semibold))
-                .lineSpacing(3)
+                .font(.system(size: 15 * fontScale, weight: .semibold))
+                .lineSpacing(3 * fontScale)
                 #else
                 .font(.headline)
                 #endif
@@ -975,8 +1010,8 @@ private struct AskQuestionCardView: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(opt.displayText)
                                     #if os(macOS)
-                                    .font(.system(size: 13.5))
-                                    .lineSpacing(2)
+                                    .font(.system(size: 13.5 * fontScale))
+                                    .lineSpacing(2 * fontScale)
                                     #else
                                     .font(.subheadline)
                                     #endif

@@ -95,6 +95,46 @@ enum RelativityLayout {
     }
 }
 
+enum RelativityFontScale {
+    static let storageKey = "relativity.macFontScale"
+    static let defaultScale: Double = 1.0
+    static let minScale: Double = 0.75
+    static let maxScale: Double = 1.75
+    static let step: Double = 0.10
+
+    static func clamped(_ value: Double) -> Double {
+        let bounded = min(max(value, minScale), maxScale)
+        return (bounded * 100).rounded() / 100
+    }
+
+    static func zoomIn(_ current: Double) -> Double {
+        clamped(current + step)
+    }
+
+    static func zoomOut(_ current: Double) -> Double {
+        clamped(current - step)
+    }
+
+    static func isDefault(_ value: Double) -> Bool {
+        abs(clamped(value) - defaultScale) < 0.001
+    }
+
+    static func percentageLabel(_ value: Double) -> String {
+        "\(Int((clamped(value) * 100).rounded()))%"
+    }
+}
+
+private struct RelativityFontScaleKey: EnvironmentKey {
+    static let defaultValue: CGFloat = 1.0
+}
+
+extension EnvironmentValues {
+    var relativityFontScale: CGFloat {
+        get { self[RelativityFontScaleKey.self] }
+        set { self[RelativityFontScaleKey.self] = newValue }
+    }
+}
+
 enum PlatformClipboard {
     static func copy(_ text: String) {
         #if os(macOS)

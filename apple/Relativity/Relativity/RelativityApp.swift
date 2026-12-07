@@ -5,6 +5,9 @@ import SwiftUI
 struct RelativityApp: App {
     @Environment(\.scenePhase) private var scenePhase
     @State private var manager: MultiHostManager
+    #if os(macOS)
+    @AppStorage(RelativityFontScale.storageKey) private var macFontScale: Double = RelativityFontScale.defaultScale
+    #endif
 
     init() {
         #if os(macOS)
@@ -21,6 +24,7 @@ struct RelativityApp: App {
         #if os(macOS)
         WindowGroup("Relativity", id: "overview") {
             OverviewWorkspaceView(manager: manager, fixedHostId: nil)
+                .environment(\.relativityFontScale, CGFloat(RelativityFontScale.clamped(macFontScale)))
                 .task { await manager.startAll() }
                 .onOpenURL { url in
                     Task { _ = try? await manager.pair(uriString: url.absoluteString) }
@@ -33,11 +37,31 @@ struct RelativityApp: App {
                 }
                 .keyboardShortcut("k", modifiers: .command)
             }
+            CommandGroup(after: .toolbar) {
+                Button("Zoom In") {
+                    macFontScale = RelativityFontScale.zoomIn(macFontScale)
+                }
+                .keyboardShortcut("+", modifiers: .command)
+                .disabled(RelativityFontScale.clamped(macFontScale) >= RelativityFontScale.maxScale)
+
+                Button("Zoom Out") {
+                    macFontScale = RelativityFontScale.zoomOut(macFontScale)
+                }
+                .keyboardShortcut("-", modifiers: .command)
+                .disabled(RelativityFontScale.clamped(macFontScale) <= RelativityFontScale.minScale)
+
+                Button("Actual Size") {
+                    macFontScale = RelativityFontScale.defaultScale
+                }
+                .keyboardShortcut("0", modifiers: .command)
+                .disabled(RelativityFontScale.isDefault(macFontScale))
+            }
         }
 
         WindowGroup("Host", id: "host", for: String.self) { $hostId in
             if let hostId {
                 OverviewWorkspaceView(manager: manager, fixedHostId: hostId)
+                    .environment(\.relativityFontScale, CGFloat(RelativityFontScale.clamped(macFontScale)))
             } else {
                 ContentUnavailableView("Select a Host", systemImage: "server.rack")
             }

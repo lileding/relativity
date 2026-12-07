@@ -17,6 +17,7 @@ struct ComposerBarView: View {
     let scopedId: ScopedSessionID
     let summary: SessionSummary?
 
+    @Environment(\.relativityFontScale) private var fontScale
     @State private var draftText: String = ""
     @State private var macEditorHeight: CGFloat = 24
     @State private var attachments: [PromptAttachment] = []
@@ -240,6 +241,7 @@ struct ComposerBarView: View {
             text: $draftText,
             measuredHeight: $macEditorHeight,
             placeholder: placeholderText,
+            fontSize: 14 * fontScale,
             isEditable: isHostOnline,
             onSubmit: sendPrompt
         )
@@ -864,6 +866,7 @@ private struct AutoGrowingMacTextView: NSViewRepresentable {
     @Binding var text: String
     @Binding var measuredHeight: CGFloat
     let placeholder: String
+    let fontSize: CGFloat
     let isEditable: Bool
     let onSubmit: () -> Void
 
@@ -891,7 +894,7 @@ private struct AutoGrowingMacTextView: NSViewRepresentable {
         textView.isRichText = false
         textView.importsGraphics = false
         textView.allowsUndo = true
-        textView.font = .systemFont(ofSize: 14)
+        textView.font = .systemFont(ofSize: fontSize)
         textView.textColor = .labelColor
         textView.insertionPointColor = .labelColor
         textView.placeholderText = placeholder
@@ -923,6 +926,10 @@ private struct AutoGrowingMacTextView: NSViewRepresentable {
         }
         if textView.placeholderText != placeholder {
             textView.placeholderText = placeholder
+        }
+        if abs((textView.font?.pointSize ?? 14) - fontSize) > 0.1 {
+            textView.font = .systemFont(ofSize: fontSize)
+            textView.needsDisplay = true
         }
         if textView.string != text && !textView.hasMarkedText() {
             textView.string = text

@@ -561,14 +561,19 @@ private struct SidebarRowActionButton: View {
 }
 
 private struct AttentionShortcutRow: View {
+    @Environment(\.relativityFontScale) private var rawFontScale
     let item: ScopedSession
+
+    #if os(macOS)
+    private var sidebarScale: CGFloat { min(max(rawFontScale, 0.85), 1.35) }
+    #endif
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(item.summary.title)
                     #if os(macOS)
-                    .font(.system(size: 13, weight: .medium))
+                    .font(.system(size: 13 * sidebarScale, weight: .medium))
                     #else
                     .font(.body)
                     #endif
@@ -578,7 +583,7 @@ private struct AttentionShortcutRow: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Text(item.summary.runState == .waitingApproval || item.summary.pendingApprovalCount > 0 ? "Approval needed" : "Running")
                     #if os(macOS)
-                    .font(.system(size: 11))
+                    .font(.system(size: 11 * sidebarScale))
                     #else
                     .font(.footnote)
                     #endif
@@ -598,9 +603,14 @@ private struct AttentionShortcutRow: View {
 }
 
 private struct ChatSidebarRow: View {
+    @Environment(\.relativityFontScale) private var rawFontScale
     let manager: MultiHostManager
     let item: ScopedSession
     let showHostSubtitle: Bool
+
+    #if os(macOS)
+    private var sidebarScale: CGFloat { min(max(rawFontScale, 0.85), 1.35) }
+    #endif
 
     private var hostName: String? {
         guard showHostSubtitle else { return nil }
@@ -612,7 +622,7 @@ private struct ChatSidebarRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(item.summary.title)
                     #if os(macOS)
-                    .font(.system(size: 13, weight: .medium))
+                    .font(.system(size: 13 * sidebarScale, weight: .medium))
                     #else
                     .font(.body)
                     #endif
@@ -623,7 +633,7 @@ private struct ChatSidebarRow: View {
                 if let hostName {
                     Text(hostName)
                         #if os(macOS)
-                        .font(.system(size: 11))
+                        .font(.system(size: 11 * sidebarScale))
                         #else
                         .font(.footnote)
                         #endif
@@ -643,14 +653,19 @@ private struct ChatSidebarRow: View {
 }
 
 private struct ProjectChildSessionRow: View {
+    @Environment(\.relativityFontScale) private var rawFontScale
     let item: ScopedSession
     var leadingIndent: CGFloat = 0
+
+    #if os(macOS)
+    private var sidebarScale: CGFloat { min(max(rawFontScale, 0.85), 1.35) }
+    #endif
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(item.summary.title)
                 #if os(macOS)
-                .font(.system(size: 13, weight: .medium))
+                .font(.system(size: 13 * sidebarScale, weight: .medium))
                 #else
                 .font(.body)
                 #endif
@@ -693,6 +708,7 @@ private struct SessionStatusGlyph: View {
 }
 
 private struct WorkspaceHeaderRow: View {
+    @Environment(\.relativityFontScale) private var rawFontScale
     let manager: MultiHostManager
     let group: GroupedWorkspace
     @Binding var isExpanded: Bool
@@ -702,6 +718,10 @@ private struct WorkspaceHeaderRow: View {
     var onOpenHostWindow: ((String) -> Void)?
 
     @State private var isHovered = false
+
+    #if os(macOS)
+    private var sidebarScale: CGFloat { min(max(rawFontScale, 0.85), 1.35) }
+    #endif
 
     private var host: HostProfile? {
         manager.host(for: group.workspace.hostId)
@@ -734,7 +754,7 @@ private struct WorkspaceHeaderRow: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(group.workspace.displayName)
                             #if os(macOS)
-                            .font(.system(size: 13, weight: .medium))
+                            .font(.system(size: 13 * sidebarScale, weight: .medium))
                             #else
                             .font(.subheadline.weight(.medium))
                             #endif
@@ -746,7 +766,7 @@ private struct WorkspaceHeaderRow: View {
                         if showHostSubtitle, let host {
                             Text(host.displayName)
                                 #if os(macOS)
-                                .font(.system(size: 11))
+                                .font(.system(size: 11 * sidebarScale))
                                 #else
                                 .font(.caption)
                                 #endif
@@ -837,6 +857,7 @@ private struct WorkspaceHeaderRow: View {
 }
 
 private struct DiscoveredProjectHeaderRow: View {
+    @Environment(\.relativityFontScale) private var rawFontScale
     let manager: MultiHostManager
     let project: DiscoveredProject
     let title: String
@@ -846,6 +867,10 @@ private struct DiscoveredProjectHeaderRow: View {
     let onPinAndEdit: () -> Void
 
     @State private var isHovered = false
+
+    #if os(macOS)
+    private var sidebarScale: CGFloat { min(max(rawFontScale, 0.85), 1.35) }
+    #endif
 
     private var host: HostProfile? {
         manager.host(for: project.hostId)
@@ -874,7 +899,7 @@ private struct DiscoveredProjectHeaderRow: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(title)
                             #if os(macOS)
-                            .font(.system(size: 13, weight: .medium))
+                            .font(.system(size: 13 * sidebarScale, weight: .medium))
                             #else
                             .font(.subheadline.weight(.medium))
                             #endif
@@ -885,7 +910,7 @@ private struct DiscoveredProjectHeaderRow: View {
                         if showHostSubtitle, let host {
                             Text(host.displayName)
                                 #if os(macOS)
-                                .font(.system(size: 11))
+                                .font(.system(size: 11 * sidebarScale))
                                 #else
                                 .font(.caption)
                                 #endif

@@ -365,4 +365,33 @@ final class RenderingTests: XCTestCase {
             """
         )
     }
+
+    @MainActor
+    func testTranscriptMarkdownEquatableRespectsFontScaleAndScalesHeight() {
+        let md = """
+        ## Scaling Verification
+
+        | Column A | Column B |
+        | :--- | :--- |
+        | First item with enough text to wrap cleanly | Second column details for sizing checks |
+        """
+        let baseView = TranscriptMarkdown(text: md, fontScale: 1.0) { _ in }
+        let sameScale = TranscriptMarkdown(text: md, fontScale: 1.0) { _ in }
+        let largerView = TranscriptMarkdown(text: md, fontScale: 1.4) { _ in }
+
+        XCTAssertEqual(baseView, sameScale)
+        XCTAssertNotEqual(baseView, largerView)
+
+        #if os(macOS)
+        let baseHost = NSHostingView(rootView: baseView.frame(width: 712, alignment: .leading))
+        baseHost.frame = NSRect(x: 0, y: 0, width: 712, height: 800)
+        baseHost.layoutSubtreeIfNeeded()
+
+        let largerHost = NSHostingView(rootView: largerView.frame(width: 712, alignment: .leading))
+        largerHost.frame = NSRect(x: 0, y: 0, width: 712, height: 800)
+        largerHost.layoutSubtreeIfNeeded()
+
+        XCTAssertGreaterThan(largerHost.fittingSize.height, baseHost.fittingSize.height)
+        #endif
+    }
 }
