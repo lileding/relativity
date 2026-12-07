@@ -11,6 +11,11 @@ private enum SidebarLayout {
     static let workspaceIconSize: CGFloat = 22
     static let workspaceIconSpacing: CGFloat = 8
     static var workspaceTitleLeadingIndent: CGFloat { workspaceIconSize + workspaceIconSpacing }
+    #if os(iOS)
+    static let iOSSessionRowInsets = EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16)
+    static let iOSChildSessionRowInsets = EdgeInsets(top: 7, leading: 16, bottom: 7, trailing: 16)
+    static let iOSHeaderRowInsets = EdgeInsets(top: 7, leading: 16, bottom: 7, trailing: 12)
+    #endif
 }
 
 struct SidebarView: View {
@@ -82,12 +87,19 @@ struct SidebarView: View {
                 #if os(macOS)
                 .listStyle(.sidebar)
                 .scrollContentBackground(.hidden)
+                #else
+                .listSectionSpacing(10)
+                .environment(\.defaultMinListRowHeight, 36)
                 #endif
                 .relativitySoftScrollEdges(.all)
             } else {
                 List {
                     listSections(grouping: currentGrouping, duplicateKeys: duplicateKeys)
                 }
+                #if os(iOS)
+                .listSectionSpacing(10)
+                .environment(\.defaultMinListRowHeight, 36)
+                #endif
                 .relativitySoftScrollEdges(.all)
                 .modifier(ConditionalSearchableModifier(enabled: scope != .all, text: $searchText, prompt: searchPrompt))
             }
@@ -126,6 +138,9 @@ struct SidebarView: View {
                         onRename: onRenameSession,
                         onDelete: onDeleteSession
                     ))
+                    #if os(iOS)
+                    .listRowInsets(SidebarLayout.iOSSessionRowInsets)
+                    #endif
                 }
             } header: {
                 SidebarSectionHeader(title: "Attention")
@@ -163,11 +178,17 @@ struct SidebarView: View {
                         onRename: onRenameSession,
                         onDelete: onDeleteSession
                     ))
+                    #if os(iOS)
+                    .listRowInsets(SidebarLayout.iOSSessionRowInsets)
+                    #endif
                 }
                 if grouping.chatSessions.isEmpty {
                     Text("No active chats")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                        #if os(iOS)
+                        .listRowInsets(SidebarLayout.iOSSessionRowInsets)
+                        #endif
                 }
             } header: {
                 SidebarSectionHeader(
@@ -195,6 +216,9 @@ struct SidebarView: View {
                             .foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
+                    #if os(iOS)
+                    .listRowInsets(SidebarLayout.iOSSessionRowInsets)
+                    #endif
                 } else {
                     ForEach(grouping.groupedWorkspaces) { group in
                         let expandedBinding = workspaceBinding(for: group.id)
@@ -207,6 +231,9 @@ struct SidebarView: View {
                             onEditWorkspace: onEditWorkspace.map { cb in { cb(group.workspace) } },
                             onOpenHostWindow: onOpenHostWindow
                         )
+                        #if os(iOS)
+                        .listRowInsets(SidebarLayout.iOSHeaderRowInsets)
+                        #endif
                         if expandedBinding.wrappedValue {
                             childSessionRows(sessions: group.sessions)
                             if group.sessions.isEmpty {
@@ -218,6 +245,9 @@ struct SidebarView: View {
                                 .foregroundStyle(.secondary)
                                 .padding(.leading, SidebarLayout.workspaceTitleLeadingIndent)
                                 .disabled(!isHostOnline)
+                                #if os(iOS)
+                                .listRowInsets(SidebarLayout.iOSSessionRowInsets)
+                                #endif
                             }
                         }
                     }
@@ -251,6 +281,9 @@ struct SidebarView: View {
                             onPin: { pinProject(project) },
                             onPinAndEdit: { pinProject(project, openEditor: true) }
                         )
+                        #if os(iOS)
+                        .listRowInsets(SidebarLayout.iOSHeaderRowInsets)
+                        #endif
                         if expandedBinding.wrappedValue {
                             childSessionRows(sessions: project.sessions)
                         }
@@ -291,6 +324,9 @@ struct SidebarView: View {
                 onRename: onRenameSession,
                 onDelete: onDeleteSession
             ))
+            #if os(iOS)
+            .listRowInsets(SidebarLayout.iOSChildSessionRowInsets)
+            #endif
         }
     }
 
@@ -474,7 +510,11 @@ private struct SidebarSectionHeader: View {
                 )
             }
         }
+        #if os(macOS)
         .padding(.top, 8)
+        #else
+        .padding(.top, 2)
+        #endif
     }
 }
 
@@ -505,7 +545,7 @@ private struct SectionHeaderButton: View {
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(isHovered ? .primary : .secondary)
                 #if os(iOS)
-                .frame(width: 44, height: 44)
+                .frame(width: 30, height: 28)
                 #else
                 .frame(width: 24, height: 24)
                 #endif
@@ -540,7 +580,7 @@ private struct SidebarRowActionButton: View {
                 .frame(width: 28, height: 28)
                 #else
                 .font(.system(size: 15, weight: .medium))
-                .frame(width: 32, height: 32)
+                .frame(width: 30, height: 30)
                 #endif
                 .foregroundStyle(isHovered && !isDisabled ? .primary : .secondary)
                 .background(
@@ -570,7 +610,7 @@ private struct AttentionShortcutRow: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(item.summary.title)
                     #if os(macOS)
                     .font(.system(size: 13 * sidebarScale, weight: .medium))
@@ -596,7 +636,7 @@ private struct AttentionShortcutRow: View {
         #if os(macOS)
         .frame(minHeight: 38)
         #else
-        .frame(minHeight: 48)
+        .frame(minHeight: 34)
         #endif
         .contentShape(Rectangle())
     }
@@ -619,7 +659,7 @@ private struct ChatSidebarRow: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(item.summary.title)
                     #if os(macOS)
                     .font(.system(size: 13 * sidebarScale, weight: .medium))
@@ -647,7 +687,7 @@ private struct ChatSidebarRow: View {
         #if os(macOS)
         .frame(minHeight: hostName == nil ? 30 : 38)
         #else
-        .frame(minHeight: 44)
+        .frame(minHeight: hostName == nil ? 24 : 34)
         #endif
     }
 }
@@ -680,7 +720,7 @@ private struct ProjectChildSessionRow: View {
         #if os(macOS)
         .frame(minHeight: 28)
         #else
-        .frame(minHeight: 44)
+        .frame(minHeight: 24)
         #endif
     }
 }
@@ -822,7 +862,9 @@ private struct WorkspaceHeaderRow: View {
             }
             #endif
         }
+        #if os(macOS)
         .padding(.vertical, 2)
+        #endif
         .contentShape(Rectangle())
         #if os(macOS)
         .onHover { isHovered = $0 }
@@ -954,7 +996,9 @@ private struct DiscoveredProjectHeaderRow: View {
             }
             #endif
         }
+        #if os(macOS)
         .padding(.vertical, 2)
+        #endif
         .contentShape(Rectangle())
         #if os(macOS)
         .onHover { isHovered = $0 }
