@@ -24,6 +24,7 @@ struct SidebarView: View {
     var fixedHostId: String? = nil
     var externalHostFilterId: Binding<String?>? = nil
     var scope: SidebarScope = .all
+    var showInlineSearch: Bool = true
     var onNewChat: () -> Void
     var onNewWorkspaceSession: (WorkspaceRecord) -> Void
     var onAddWorkspace: (String?) -> Void
@@ -106,7 +107,7 @@ struct SidebarView: View {
                 #else
                 .relativitySoftScrollEdges(.all)
                 #endif
-                .modifier(ConditionalSearchableModifier(enabled: scope != .all, text: $searchText, prompt: searchPrompt))
+                .modifier(ConditionalSearchableModifier(enabled: showInlineSearch && scope != .all, text: $searchText, prompt: searchPrompt))
             }
         }
         .onAppear {
@@ -196,6 +197,15 @@ struct SidebarView: View {
                         #endif
                 }
             } header: {
+                #if os(iOS)
+                SidebarSectionHeader(
+                    title: "Chats",
+                    actionSymbol: scope == .all ? "plus" : nil,
+                    actionLabel: "New Chat",
+                    actionHelp: "New Global Chat",
+                    onAction: scope == .all ? onNewChat : nil
+                )
+                #else
                 SidebarSectionHeader(
                     title: "Chats",
                     actionSymbol: "plus",
@@ -203,6 +213,7 @@ struct SidebarView: View {
                     actionHelp: "New Global Chat",
                     onAction: onNewChat
                 )
+                #endif
             }
         }
 
@@ -258,6 +269,15 @@ struct SidebarView: View {
                     }
                 }
             } header: {
+                #if os(iOS)
+                SidebarSectionHeader(
+                    title: "Workspaces",
+                    actionSymbol: (scope == .all && !grouping.groupedWorkspaces.isEmpty) ? "folder.badge.plus" : nil,
+                    actionLabel: "Add Workspace",
+                    actionHelp: "Add Workspace",
+                    onAction: (scope == .all && !grouping.groupedWorkspaces.isEmpty) ? { onAddWorkspace(effectiveHostFilter) } : nil
+                )
+                #else
                 SidebarSectionHeader(
                     title: "Workspaces",
                     actionSymbol: grouping.groupedWorkspaces.isEmpty ? nil : "folder.badge.plus",
@@ -265,6 +285,7 @@ struct SidebarView: View {
                     actionHelp: "Add Workspace",
                     onAction: grouping.groupedWorkspaces.isEmpty ? nil : { onAddWorkspace(effectiveHostFilter) }
                 )
+                #endif
             }
 
             if !grouping.discoveredProjects.isEmpty {

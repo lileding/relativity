@@ -45,6 +45,18 @@ struct ConversationCanvasView: View {
         manager.hostStates[scopedId.hostId]?.isConnected == true
     }
 
+    private var conversationSubtitle: String {
+        let hostName = host?.displayName ?? scopedId.hostId
+        guard let summary else { return hostName }
+        if summary.sessionKind == .workspace {
+            let suffix = summary.worktreeBranch ?? URL(fileURLWithPath: summary.cwd).lastPathComponent
+            if !suffix.isEmpty {
+                return "\(hostName) - \(suffix)"
+            }
+        }
+        return hostName
+    }
+
     private var scrollFollowToken: String {
         let last = items.last
         return "\(items.count):\(last?.lastSeq ?? 0):\(last?.text.count ?? 0)"
@@ -185,10 +197,19 @@ struct ConversationCanvasView: View {
                 .frame(maxWidth: .infinity, alignment: .center)
             }
         }
+        #if os(macOS)
         .overlay(alignment: .top) {
             TopTitleBarBlurBackdrop()
                 .allowsHitTesting(false)
         }
+        #else
+        .overlay(alignment: .top) {
+            if #unavailable(iOS 26.0) {
+                TopTitleBarBlurBackdrop()
+                    .allowsHitTesting(false)
+            }
+        }
+        #endif
         .background {
             canvasBackgroundColor
                 .ignoresSafeArea()
@@ -196,6 +217,7 @@ struct ConversationCanvasView: View {
         }
         .relativityFloatingToolbar()
         .navigationTitle(summary?.title ?? "Conversation")
+        .relativityNavigationSubtitle(conversationSubtitle)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif

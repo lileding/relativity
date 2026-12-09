@@ -600,15 +600,18 @@ struct AdaptiveMobileRootView: View {
     @State private var selectedTab: MobileTab = .workspace
     @State private var selectedWorkspaceSession: ScopedSessionID?
     @State private var selectedChatSession: ScopedSessionID?
+    @State private var selectedSearchSession: ScopedSessionID?
+    @State private var searchQuery: String = ""
     @State private var showDiffSheet = false
     @State private var activeModal: ActiveModal?
     @State private var renamingSession: ScopedSession?
     @State private var deletingSession: ScopedSession?
 
-    enum MobileTab {
+    enum MobileTab: Hashable {
         case workspace
         case chat
         case hosts
+        case search
     }
 
     private var activeRunningSession: ScopedSession? {
@@ -622,77 +625,7 @@ struct AdaptiveMobileRootView: View {
             if sizeClass == .regular {
                 OverviewWorkspaceView(manager: manager, fixedHostId: nil)
             } else {
-                TabView(selection: $selectedTab) {
-                    NavigationStack {
-                        SidebarView(
-                            manager: manager,
-                            selection: $selectedWorkspaceSession,
-                            scope: .workspacesOnly,
-                            onNewChat: { activeModal = .newChat },
-                            onNewWorkspaceSession: { ws in activeModal = .newWorkspaceSession(ws) },
-                            onAddWorkspace: { preferred in activeModal = .addWorkspace(preferredHostId: preferred) },
-                            onEditWorkspace: { ws in activeModal = .editWorkspace(ws) },
-                            onRenameSession: { sess in renamingSession = sess },
-                            onDeleteSession: { sess in deletingSession = sess }
-                        )
-                        .navigationTitle("Workspace")
-                        .toolbar {
-                            ToolbarItem(placement: .primaryAction) {
-                                Button {
-                                    activeModal = .addWorkspace(preferredHostId: nil)
-                                } label: {
-                                    Label("Add Workspace", systemImage: "folder.badge.plus")
-                                }
-                            }
-                        }
-                        .navigationDestination(item: $selectedWorkspaceSession) { sid in
-                            conversationDestination(for: sid)
-                        }
-                    }
-                    .tabItem {
-                        Label("Workspace", systemImage: "square.stack.3d.up.fill")
-                    }
-                    .tag(MobileTab.workspace)
-
-                    NavigationStack {
-                        SidebarView(
-                            manager: manager,
-                            selection: $selectedChatSession,
-                            scope: .chatsOnly,
-                            onNewChat: { activeModal = .newChat },
-                            onNewWorkspaceSession: { ws in activeModal = .newWorkspaceSession(ws) },
-                            onAddWorkspace: { preferred in activeModal = .addWorkspace(preferredHostId: preferred) },
-                            onEditWorkspace: { ws in activeModal = .editWorkspace(ws) },
-                            onRenameSession: { sess in renamingSession = sess },
-                            onDeleteSession: { sess in deletingSession = sess }
-                        )
-                        .navigationTitle("Chat")
-                        .toolbar {
-                            ToolbarItem(placement: .primaryAction) {
-                                Button {
-                                    activeModal = .newChat
-                                } label: {
-                                    Label("New Chat", systemImage: "plus")
-                                }
-                            }
-                        }
-                        .navigationDestination(item: $selectedChatSession) { sid in
-                            conversationDestination(for: sid)
-                        }
-                    }
-                    .tabItem {
-                        Label("Chat", systemImage: "bubble.left.and.bubble.right.fill")
-                    }
-                    .tag(MobileTab.chat)
-
-                    NavigationStack {
-                        HostsListView(manager: manager)
-                    }
-                    .tabItem {
-                        Label("Hosts", systemImage: "server.rack")
-                    }
-                    .tag(MobileTab.hosts)
-                }
+                mobileTabView
                 .relativityTabBarMinimizeOnScroll()
                 .relativityTabBottomAccessory(isEnabled: activeRunningSession != nil) {
                     if let active = activeRunningSession {
@@ -741,6 +674,10 @@ struct AdaptiveMobileRootView: View {
                         selectedChatSession = nil
                         showDiffSheet = false
                     }
+                    if let searchSid = selectedSearchSession, !validIds.contains(searchSid) {
+                        selectedSearchSession = nil
+                        showDiffSheet = false
+                    }
                 }
                 .modifier(ConversationActionsPresenter(
                     manager: manager,
@@ -755,7 +692,146 @@ struct AdaptiveMobileRootView: View {
                         selectedChatSession = nil
                         showDiffSheet = false
                     }
+                    if selectedSearchSession == deletedId {
+                        selectedSearchSession = nil
+                        showDiffSheet = false
+                    }
                 })
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var mobileTabView: some View {
+        if #available(iOS 18.0, *) {
+            TabView(selection: $selectedTab) {
+                Tab("Workspace", systemImage: "square.stack.3d.up.fill", value: MobileTab.workspace) {
+                    workspaceTabRoot(showInlineSearch: false)
+                }
+
+                Tab("Chat", systemImage: "bubble.left.and.bubble.right.fill", value: MobileTab.chat) {
+                    chatTabRoot(showInlineSearch: false)
+                }
+
+                Tab("Hosts", systemImage: "server.rack", value: MobileTab.hosts) {
+                    hostsTabRoot
+                }
+
+                Tab("Search", systemImage: "magnifyingglass", value: MobileTab.search, role: .search) {
+                    searchTabRoot
+                }
+            }
+        } else {
+            TabView(selection: $selectedTab) {
+                workspaceTabRoot(showInlineSearch: true)
+                    .tabItem {
+                        Label("Workspace", systemImage: "square.stack.3d.up.fill")
+                    }
+                    .tag(MobileTab.workspace)
+
+                chatTabRoot(showInlineSearch: true)
+                    .tabItem {
+                        Label("Chat", systemImage: "bubble.left.and.bubble.right.fill")
+                    }
+                    .tag(MobileTab.chat)
+
+                hostsTabRoot
+                    .tabItem {
+                        Label("Hosts", systemImage: "server.rack")
+                    }
+                    .tag(MobileTab.hosts)
+            }
+        }
+    }
+
+    private func workspaceTabRoot(showInlineSearch: Bool) -> some View {
+        NavigationStack {
+            SidebarView(
+                manager: manager,
+                selection: $selectedWorkspaceSession,
+                scope: .workspacesOnly,
+                showInlineSearch: showInlineSearch,
+                onNewChat: { activeModal = .newChat },
+                onNewWorkspaceSession: { ws in activeModal = .newWorkspaceSession(ws) },
+                onAddWorkspace: { preferred in activeModal = .addWorkspace(preferredHostId: preferred) },
+                onEditWorkspace: { ws in activeModal = .editWorkspace(ws) },
+                onRenameSession: { sess in renamingSession = sess },
+                onDeleteSession: { sess in deletingSession = sess }
+            )
+            .navigationTitle("Workspace")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        activeModal = .addWorkspace(preferredHostId: nil)
+                    } label: {
+                        Label("Add Workspace", systemImage: "folder.badge.plus")
+                    }
+                }
+            }
+            .navigationDestination(item: $selectedWorkspaceSession) { sid in
+                conversationDestination(for: sid)
+            }
+        }
+    }
+
+    private func chatTabRoot(showInlineSearch: Bool) -> some View {
+        NavigationStack {
+            SidebarView(
+                manager: manager,
+                selection: $selectedChatSession,
+                scope: .chatsOnly,
+                showInlineSearch: showInlineSearch,
+                onNewChat: { activeModal = .newChat },
+                onNewWorkspaceSession: { ws in activeModal = .newWorkspaceSession(ws) },
+                onAddWorkspace: { preferred in activeModal = .addWorkspace(preferredHostId: preferred) },
+                onEditWorkspace: { ws in activeModal = .editWorkspace(ws) },
+                onRenameSession: { sess in renamingSession = sess },
+                onDeleteSession: { sess in deletingSession = sess }
+            )
+            .navigationTitle("Chat")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        activeModal = .newChat
+                    } label: {
+                        Label("New Chat", systemImage: "plus")
+                    }
+                }
+            }
+            .navigationDestination(item: $selectedChatSession) { sid in
+                conversationDestination(for: sid)
+            }
+        }
+    }
+
+    private var hostsTabRoot: some View {
+        NavigationStack {
+            HostsListView(manager: manager)
+                .navigationBarTitleDisplayMode(.inline)
+        }
+    }
+
+    private var searchTabRoot: some View {
+        NavigationStack {
+            MobileGlobalSearchView(
+                manager: manager,
+                query: $searchQuery,
+                onSelectSession: { sid in
+                    selectedSearchSession = sid
+                },
+                onSelectWorkspace: { ws in
+                    activeModal = .editWorkspace(ws)
+                },
+                onSelectHost: {
+                    selectedTab = .hosts
+                }
+            )
+            .navigationTitle("Search")
+            .navigationBarTitleDisplayMode(.inline)
+            .navigationDestination(item: $selectedSearchSession) { sid in
+                conversationDestination(for: sid)
             }
         }
     }
@@ -843,6 +919,115 @@ struct AdaptiveMobileRootView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+}
+
+private struct MobileGlobalSearchView: View {
+    let manager: MultiHostManager
+    @Binding var query: String
+    let onSelectSession: (ScopedSessionID) -> Void
+    let onSelectWorkspace: (WorkspaceRecord) -> Void
+    let onSelectHost: () -> Void
+
+    private var matchingSessions: [ScopedSession] {
+        let all = manager.allScopedSessions
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return Array(all.prefix(12)) }
+        return all.filter {
+            $0.summary.title.lowercased().contains(q)
+                || $0.summary.cwd.lowercased().contains(q)
+                || (manager.host(for: $0.hostId)?.displayName.lowercased().contains(q) ?? false)
+        }
+    }
+
+    private var matchingWorkspaces: [WorkspaceRecord] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return manager.workspaces }
+        return manager.workspaces.filter {
+            $0.displayName.lowercased().contains(q)
+                || ($0.primaryPath?.lowercased().contains(q) ?? false)
+        }
+    }
+
+    private var matchingHosts: [HostProfile] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return manager.hosts }
+        return manager.hosts.filter {
+            $0.displayName.lowercased().contains(q)
+                || $0.endpointURL.lowercased().contains(q)
+        }
+    }
+
+    var body: some View {
+        List {
+            if !matchingSessions.isEmpty {
+                Section("Conversations") {
+                    ForEach(matchingSessions) { item in
+                        Button {
+                            onSelectSession(item.id)
+                        } label: {
+                            SessionRowView(manager: manager, item: item, showHostBadge: true)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            if !matchingWorkspaces.isEmpty {
+                Section("Workspaces") {
+                    ForEach(matchingWorkspaces) { ws in
+                        Button {
+                            onSelectWorkspace(ws)
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: ws.icon)
+                                    .foregroundStyle(ws.accentColor.swiftUIColor)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(ws.displayName)
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundStyle(.primary)
+                                    if let primary = ws.primaryPath {
+                                        Text(primary)
+                                            .font(.caption.monospaced())
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                    }
+                                }
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            if !matchingHosts.isEmpty {
+                Section("Hosts") {
+                    ForEach(matchingHosts) { host in
+                        Button {
+                            onSelectHost()
+                        } label: {
+                            HStack {
+                                HostBadge(
+                                    name: host.displayName,
+                                    color: host.accentColor,
+                                    isOnline: manager.hostStates[host.id]?.isConnected == true
+                                )
+                                Spacer()
+                                Text(host.endpointURL)
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+        .searchable(text: $query, prompt: "Search conversations, workspaces, or hosts...")
+        .relativityAutomaticScrollEdges(.top)
+        .relativitySoftScrollEdges(.bottom)
     }
 }
 #endif

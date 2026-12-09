@@ -432,12 +432,23 @@ extension View {
             toolbarBackground(.hidden, for: .windowToolbar)
         }
         #else
-        if #available(iOS 18.0, *) {
+        if #available(iOS 26.0, *) {
+            self
+        } else if #available(iOS 18.0, *) {
             toolbarBackgroundVisibility(.hidden, for: .navigationBar)
         } else {
             toolbarBackground(.hidden, for: .navigationBar)
         }
         #endif
+    }
+
+    @ViewBuilder
+    func relativityNavigationSubtitle(_ subtitle: String) -> some View {
+        if #available(iOS 26.0, macOS 11.0, *) {
+            navigationSubtitle(subtitle)
+        } else {
+            self
+        }
     }
 
     @ViewBuilder

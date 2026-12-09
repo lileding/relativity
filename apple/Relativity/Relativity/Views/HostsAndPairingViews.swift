@@ -8,8 +8,35 @@ struct HostsListView: View {
     @State private var showPairSheet = false
     @State private var showClusterSheet = false
 
+    private var runningSessionCount: Int {
+        manager.allScopedSessions.filter {
+            $0.summary.runState == .running || $0.summary.runState == .waitingApproval
+        }.count
+    }
+
     var body: some View {
         List {
+            #if os(iOS)
+            if !manager.hosts.isEmpty {
+                Section {
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                        hostsOverviewTile(
+                            title: "Hosts Online",
+                            value: "\(manager.onlineHostIds.count) / \(manager.hosts.count)",
+                            dotColor: manager.onlineHostIds.isEmpty ? .gray : .green
+                        )
+                        hostsOverviewTile(
+                            title: "Active Runs",
+                            value: "\(runningSessionCount) running",
+                            dotColor: runningSessionCount > 0 ? .blue : .secondary
+                        )
+                    }
+                    .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
+                    .listRowBackground(Color.clear)
+                }
+            }
+            #endif
+
             if manager.hosts.isEmpty {
                 ContentUnavailableView(
                     "No Hosts Paired",
@@ -17,43 +44,75 @@ struct HostsListView: View {
                     description: Text("Run `relativityd` on your Mac or Linux server and pair via URI or QR code.")
                 )
             } else {
-                ForEach(manager.hosts) { host in
-                    NavigationLink {
-                        HostDetailView(manager: manager, host: host, onOpenHostWindow: onOpenHostWindow)
-                    } label: {
-                        HStack(spacing: 10) {
-                            Circle()
-                                .fill(manager.hostStates[host.id]?.statusColor ?? .gray)
-                                .frame(width: 9, height: 9)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(host.displayName)
-                                    .font(.headline)
-                                Text(host.endpointURL)
-                                    .font(.caption.monospaced())
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
+                Section("Paired Hosts") {
+                    ForEach(manager.hosts) { host in
+                        let st = manager.hostStates[host.id] ?? .disconnected
+                        let info = manager.hostInfos[host.id]
+                        let readyHarnesses = info?.harnesses.filter(\.available).count ?? 0
+
+                        NavigationLink {
+                            HostDetailView(manager: manager, host: host, onOpenHostWindow: onOpenHostWindow)
+                        } label: {
+                            HStack(spacing: 12) {
+                                ZStack {
+                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                        .fill(host.accentColor.swiftUIColor.opacity(0.16))
+                                        .frame(width: 34, height: 34)
+                                    Image(systemName: "server.rack")
+                                        .font(.system(size: 14, weight: .semibold))
+                                        .foregroundStyle(host.accentColor.swiftUIColor)
+                                }
+
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(host.displayName)
+                                        .font(.headline)
+                                    Text(host.endpointURL)
+                                        .font(.caption.monospaced())
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                    if let info {
+                                        Text("v\(info.daemonVersion) (\(info.os)) - \(readyHarnesses) harnesses")
+                                            .font(.caption2)
+                                            .foregroundStyle(.tertiary)
+                                            .lineLimit(1)
+                                    }
+                                }
+                                Spacer(minLength: 6)
+                                HStack(spacing: 5) {
+                                    Circle()
+                                        .fill(st.statusColor)
+                                        .frame(width: 6, height: 6)
+                                    Text(st.shortLabel)
+                                        .font(.caption2.weight(.semibold))
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(st.statusColor.opacity(0.14), in: Capsule())
+                                .foregroundStyle(st.statusColor)
                             }
-                            Spacer()
-                            Text(manager.hostStates[host.id]?.shortLabel ?? "Offline")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                            .padding(.vertical, 4)
                         }
-                        .padding(.vertical, 4)
-                    }
-                    .contextMenu {
-                        if let onOpenHostWindow {
-                            Button("Open in New Window") {
-                                onOpenHostWindow(host.id)
+                        .contextMenu {
+                            if let onOpenHostWindow {
+                                Button("Open in New Window") {
+                                    onOpenHostWindow(host.id)
+                                }
                             }
-                        }
-                        Button("Delete Host", role: .destructive) {
-                            Task { try? await manager.removeHost(hostId: host.id) }
+                            Button("Delete Host", role: .destructive) {
+                                Task { try? await manager.removeHost(hostId: host.id) }
+                            }
                         }
                     }
                 }
             }
 
-            Section("Cluster Sync & Fallback") {
+            Section("Pairing & Cluster Sync") {
+                Button {
+                    showPairSheet = true
+                } label: {
+                    Label("Pair New Host (QR / URI)", systemImage: "qrcode.viewfinder")
+                }
+
                 Button {
                     showClusterSheet = true
                 } label: {
@@ -61,6 +120,8 @@ struct HostsListView: View {
                 }
             }
         }
+        .relativityAutomaticScrollEdges(.top)
+        .relativitySoftScrollEdges(.bottom)
         .navigationTitle("Hosts")
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
@@ -78,6 +139,28 @@ struct HostsListView: View {
             ClusterBundleSheet(manager: manager)
         }
     }
+
+    #if os(iOS)
+    private func hostsOverviewTile(title: String, value: String, dotColor: Color) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(.secondary)
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(dotColor)
+                    .frame(width: 7, height: 7)
+                Text(value)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+    #endif
 }
 
 struct HostDetailView: View {
