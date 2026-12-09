@@ -91,7 +91,8 @@ struct SidebarView: View {
                 #else
                 .listSectionSpacing(10)
                 .environment(\.defaultMinListRowHeight, 36)
-                .relativitySoftScrollEdges(.all)
+                .relativityAutomaticScrollEdges(.top)
+                .relativitySoftScrollEdges(.bottom)
                 #endif
             } else {
                 List {
@@ -100,8 +101,11 @@ struct SidebarView: View {
                 #if os(iOS)
                 .listSectionSpacing(10)
                 .environment(\.defaultMinListRowHeight, 36)
-                #endif
+                .relativityAutomaticScrollEdges(.top)
+                .relativitySoftScrollEdges(.bottom)
+                #else
                 .relativitySoftScrollEdges(.all)
+                #endif
                 .modifier(ConditionalSearchableModifier(enabled: scope != .all, text: $searchText, prompt: searchPrompt))
             }
         }

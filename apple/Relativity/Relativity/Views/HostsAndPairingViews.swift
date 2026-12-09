@@ -113,8 +113,7 @@ struct HostDetailView: View {
     var body: some View {
         Form {
             Section("Connection") {
-                #if os(macOS)
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 10)], spacing: 10) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 10)], spacing: 10) {
                     hostTelemetryTile(title: "Status", value: state.shortLabel, dotColor: state.statusColor)
                     hostTelemetryTile(title: "Endpoint", value: host.endpointURL, monospaced: true)
                     if let hostInfo {
@@ -122,29 +121,7 @@ struct HostDetailView: View {
                     }
                 }
                 .padding(.vertical, 4)
-                #else
-                LabeledContent("Status") {
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(state.statusColor)
-                            .frame(width: 7, height: 7)
-                        Text(state.shortLabel)
-                            .font(.subheadline.weight(.medium))
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(state.statusColor.opacity(0.14), in: Capsule())
-                }
-                LabeledContent("Endpoint") {
-                    Text(host.endpointURL)
-                        .font(.caption.monospaced())
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
-                }
-                if let hostInfo {
-                    LabeledContent("Daemon", value: "v\(hostInfo.daemonVersion) (\(hostInfo.os)/\(hostInfo.arch))")
-                }
-                #endif
+
                 HStack(spacing: 10) {
                     if let onOpenHostWindow {
                         Button("Open Host Window") {
@@ -161,8 +138,7 @@ struct HostDetailView: View {
 
             if let harnesses = hostInfo?.harnesses, !harnesses.isEmpty {
                 Section("Available Harnesses") {
-                    #if os(macOS)
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 8)], spacing: 8) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 120), spacing: 8)], spacing: 8) {
                         ForEach(harnesses) { harness in
                             VStack(alignment: .leading, spacing: 3) {
                                 HStack {
@@ -191,17 +167,6 @@ struct HostDetailView: View {
                         }
                     }
                     .padding(.vertical, 4)
-                    #else
-                    ForEach(harnesses) { harness in
-                        HStack {
-                            Text(harness.name)
-                            Spacer()
-                            Text(harness.version ?? (harness.available ? "ready" : "unavailable"))
-                                .font(.caption.monospaced())
-                                .foregroundStyle(harness.available ? .green : .secondary)
-                        }
-                    }
-                    #endif
                 }
             }
 
@@ -529,6 +494,8 @@ struct PairHostSheet: View {
         #if os(macOS)
         .frame(width: 480)
         .frame(minHeight: 390, idealHeight: 420)
+        #else
+        .presentationDragIndicator(.visible)
         #endif
     }
 
@@ -744,6 +711,8 @@ struct ClusterBundleSheet: View {
         }
         #if os(macOS)
         .frame(minWidth: 460, minHeight: 360)
+        #else
+        .presentationDragIndicator(.visible)
         #endif
     }
 }

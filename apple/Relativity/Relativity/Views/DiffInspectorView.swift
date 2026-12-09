@@ -107,6 +107,8 @@ struct DiffInspectorView: View {
                     #if os(macOS)
                     .relativityAutomaticScrollEdges(.top)
                     .relativitySoftScrollEdges(.bottom)
+                    #else
+                    .relativityAutomaticScrollEdges(.top)
                     #endif
                 }
             }
@@ -164,7 +166,53 @@ struct DiffInspectorView: View {
         .padding(.vertical, 9)
     }
 
+    @ViewBuilder
     private var fileSelectorStrip: some View {
+        #if os(iOS)
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                Button {
+                    selectedFileId = nil
+                } label: {
+                    Text("All (\(parsedFiles.count))")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(selectedFileId == nil ? Color.white : Color.secondary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(
+                            Capsule()
+                                .fill(selectedFileId == nil ? Color.accentColor : Color.primary.opacity(0.06))
+                        )
+                }
+                .buttonStyle(.plain)
+
+                ForEach(parsedFiles) { file in
+                    let isSelected = selectedFileId == file.id
+                    Button {
+                        selectedFileId = isSelected ? nil : file.id
+                    } label: {
+                        HStack(spacing: 5) {
+                            Text(URL(fileURLWithPath: file.displayPath).lastPathComponent)
+                                .font(.system(size: 12, weight: isSelected ? .semibold : .medium, design: .monospaced))
+                            Text("+\(file.additionsCount)")
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundStyle(isSelected ? Color.white.opacity(0.9) : .green)
+                        }
+                        .foregroundStyle(isSelected ? Color.white : Color.primary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(
+                            Capsule()
+                                .fill(isSelected ? Color.accentColor : Color.primary.opacity(0.06))
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+        }
+        #else
         ScrollView(.vertical, showsIndicators: true) {
             VStack(spacing: 3) {
                 Button {
@@ -216,6 +264,7 @@ struct DiffInspectorView: View {
             .padding(8)
         }
         .frame(maxHeight: 145)
+        #endif
     }
 
     private func refresh() async {

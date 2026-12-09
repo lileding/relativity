@@ -611,6 +611,12 @@ struct AdaptiveMobileRootView: View {
         case hosts
     }
 
+    private var activeRunningSession: ScopedSession? {
+        manager.allScopedSessions.first(where: {
+            $0.summary.runState == .waitingApproval || $0.summary.pendingApprovalCount > 0
+        }) ?? manager.allScopedSessions.first(where: { $0.summary.runState == .running })
+    }
+
     var body: some View {
         Group {
             if sizeClass == .regular {
@@ -630,6 +636,15 @@ struct AdaptiveMobileRootView: View {
                             onDeleteSession: { sess in deletingSession = sess }
                         )
                         .navigationTitle("Workspace")
+                        .toolbar {
+                            ToolbarItem(placement: .primaryAction) {
+                                Button {
+                                    activeModal = .addWorkspace(preferredHostId: nil)
+                                } label: {
+                                    Label("Add Workspace", systemImage: "folder.badge.plus")
+                                }
+                            }
+                        }
                         .navigationDestination(item: $selectedWorkspaceSession) { sid in
                             conversationDestination(for: sid)
                         }
@@ -652,6 +667,15 @@ struct AdaptiveMobileRootView: View {
                             onDeleteSession: { sess in deletingSession = sess }
                         )
                         .navigationTitle("Chat")
+                        .toolbar {
+                            ToolbarItem(placement: .primaryAction) {
+                                Button {
+                                    activeModal = .newChat
+                                } label: {
+                                    Label("New Chat", systemImage: "plus")
+                                }
+                            }
+                        }
                         .navigationDestination(item: $selectedChatSession) { sid in
                             conversationDestination(for: sid)
                         }
@@ -668,6 +692,12 @@ struct AdaptiveMobileRootView: View {
                         Label("Hosts", systemImage: "server.rack")
                     }
                     .tag(MobileTab.hosts)
+                }
+                .relativityTabBarMinimizeOnScroll()
+                .relativityTabBottomAccessory(isEnabled: activeRunningSession != nil) {
+                    if let active = activeRunningSession {
+                        mobileActiveSessionAccessory(active)
+                    }
                 }
                 .overlay(alignment: .top) {
                     if let topApproval = manager.pendingApprovals.first {
@@ -762,8 +792,57 @@ struct AdaptiveMobileRootView: View {
                         }
                     }
                 }
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
             }
         }
+    }
+
+    private func mobileActiveSessionAccessory(_ item: ScopedSession) -> some View {
+        let needsApproval = item.summary.runState == .waitingApproval || item.summary.pendingApprovalCount > 0
+        let hostName = manager.host(for: item.hostId)?.displayName ?? item.hostId
+
+        return Button {
+            if item.summary.sessionKind == .chat {
+                selectedTab = .chat
+                selectedChatSession = item.id
+            } else {
+                selectedTab = .workspace
+                selectedWorkspaceSession = item.id
+            }
+        } label: {
+            HStack(spacing: 8) {
+                if needsApproval {
+                    Image(systemName: "hand.raised.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.orange)
+                } else {
+                    Circle()
+                        .fill(Color.blue)
+                        .frame(width: 7, height: 7)
+                }
+
+                Text(item.summary.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+
+                Text(hostName)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 14)
+            .frame(maxWidth: .infinity, minHeight: 38)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
 #endif

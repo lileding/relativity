@@ -7,11 +7,12 @@ struct QRScannerView: View {
     let onScan: (String) -> Void
     @State private var manualURI: String = ""
     @State private var cameraUnavailableReason: String?
+    @State private var showManualEntry: Bool = false
 
     var body: some View {
         NavigationStack {
             ZStack {
-                if cameraUnavailableReason == nil {
+                if cameraUnavailableReason == nil && !showManualEntry {
                     CameraPreviewRepresentable(
                         onCodeDetected: { code in
                             onScan(code)
@@ -22,26 +23,46 @@ struct QRScannerView: View {
                     )
                     .ignoresSafeArea()
 
-                    VStack {
-                        Spacer()
-                        RoundedRectangle(cornerRadius: 20)
-                            .strokeBorder(.white.opacity(0.85), lineWidth: 2)
-                            .frame(width: 240, height: 240)
-                        Spacer()
-                        Text("Align with the Relativity QR code in your terminal")
+                    VStack(spacing: 20) {
+                        Text("Align relativityd QR code inside frame")
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 16)
-                            .padding(.vertical, 10)
-                            .background(.black.opacity(0.65), in: Capsule())
-                            .padding(.bottom, 32)
+                            .padding(.vertical, 9)
+                            .relativityGlassCapsule()
+                            .padding(.top, 20)
+
+                        Spacer()
+
+                        RoundedRectangle(cornerRadius: 24, style: .continuous)
+                            .strokeBorder(
+                                Color.accentColor.opacity(0.9),
+                                style: StrokeStyle(lineWidth: 2.5, dash: [10, 6])
+                            )
+                            .frame(width: 224, height: 224)
+
+                        Spacer()
+
+                        Button {
+                            showManualEntry = true
+                        } label: {
+                            Label("Paste pairing URI instead", systemImage: "doc.on.clipboard")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 18)
+                                .padding(.vertical, 10)
+                        }
+                        .buttonStyle(.plain)
+                        .relativityGlassCapsule(interactive: true)
+                        .padding(.bottom, 28)
                     }
+                    .padding(.horizontal, 16)
                 } else {
                     VStack(spacing: 16) {
-                        Image(systemName: "camera.metering.unknown")
+                        Image(systemName: cameraUnavailableReason != nil ? "camera.metering.unknown" : "link.badge.plus")
                             .font(.largeTitle)
-                            .foregroundStyle(.secondary)
-                        Text(cameraUnavailableReason ?? "Camera unavailable")
+                            .foregroundStyle(cameraUnavailableReason != nil ? Color.secondary : Color.accentColor)
+                        Text(cameraUnavailableReason ?? "Paste Pairing URI")
                             .font(.headline)
                         Text("Paste the pairing URI printed by relativityd below:")
                             .font(.footnote)
@@ -53,11 +74,20 @@ struct QRScannerView: View {
                             .autocorrectionDisabled()
                             .padding(.horizontal)
 
-                        Button("Pair") {
-                            onScan(manualURI)
+                        HStack(spacing: 12) {
+                            if cameraUnavailableReason == nil {
+                                Button("Use Camera") {
+                                    showManualEntry = false
+                                }
+                                .relativityGlassButton(prominent: false)
+                            }
+
+                            Button("Pair") {
+                                onScan(manualURI)
+                            }
+                            .relativityGlassButton(prominent: true)
+                            .disabled(manualURI.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(manualURI.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                     .padding()
                 }

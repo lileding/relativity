@@ -111,32 +111,8 @@ struct NewSessionSheet: View {
             Divider()
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    if preselectedWorkspace == nil && initialKind != .chat {
-                        Picker("Kind", selection: $sessionKind) {
-                            Text("Workspace").tag(SessionKind.workspace)
-                            Text("Global Chat").tag(SessionKind.chat)
-                        }
-                        .pickerStyle(.segmented)
-                    }
-
-                    if sessionKind == .chat {
-                        macHostSelectionSection
-                    } else {
-                        macWorkspaceSessionSection
-                    }
-
-                    if availableHarnesses.count > 1 {
-                        macHarnessSelectionSection
-                    }
-
-                    if let errorMessage {
-                        Text(errorMessage)
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                    }
-                }
-                .padding(20)
+                sessionFormBody
+                    .padding(20)
             }
 
             Divider()
@@ -163,8 +139,69 @@ struct NewSessionSheet: View {
         .frame(minHeight: sessionKind == .chat ? 250 : 390, maxHeight: 560)
         .relativitySheetSurface(focused: sessionKind != .chat)
     }
+    #endif
 
-    private var macHostSelectionSection: some View {
+    // MARK: - iOS 27 Sheet Presentation (.medium Chat vs .large Workspace)
+
+    #if !os(macOS)
+    private var iosBody: some View {
+        NavigationStack {
+            ScrollView {
+                sessionFormBody
+                    .padding(16)
+            }
+            .scrollContentBackground(.hidden)
+            .relativityAutomaticScrollEdges(.top)
+            .navigationTitle(sessionKind == .chat ? "New Global Chat" : "New Conversation")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(sessionKind == .chat ? "Create" : "Start") {
+                        createSession()
+                    }
+                    .disabled(isCreateDisabled)
+                }
+            }
+        }
+        .presentationDetents(sessionKind == .chat ? [.medium] : [.large])
+        .presentationDragIndicator(.visible)
+    }
+    #endif
+
+    // MARK: - Shared Card Form Body
+
+    private var sessionFormBody: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            if preselectedWorkspace == nil && initialKind != .chat {
+                Picker("Kind", selection: $sessionKind) {
+                    Text("Workspace").tag(SessionKind.workspace)
+                    Text("Global Chat").tag(SessionKind.chat)
+                }
+                .pickerStyle(.segmented)
+            }
+
+            if sessionKind == .chat {
+                hostSelectionSection
+            } else {
+                workspaceSessionSection
+            }
+
+            if availableHarnesses.count > 1 {
+                harnessSelectionSection
+            }
+
+            if let errorMessage {
+                Text(errorMessage)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+        }
+    }
+
+    private var hostSelectionSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Choose Host")
                 .font(.system(size: 12, weight: .medium))
@@ -184,7 +221,7 @@ struct NewSessionSheet: View {
 
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(host.displayName)
-                                    .font(.system(size: 13.5, weight: .medium))
+                                    .font(.system(size: 14, weight: .medium))
                                     .foregroundStyle(.primary)
                                 Text("\(host.endpointURL) - \(hostState.shortLabel)")
                                     .font(.system(size: 11, design: .monospaced))
@@ -194,12 +231,17 @@ struct NewSessionSheet: View {
                             Spacer()
                             if isSelected {
                                 Image(systemName: "checkmark.circle.fill")
-                                    .font(.system(size: 15))
+                                    .font(.system(size: 16))
                                     .foregroundStyle(Color.accentColor)
                             }
                         }
                         .padding(.horizontal, 12)
+                        #if os(iOS)
+                        .padding(.vertical, 12)
+                        .frame(minHeight: 50)
+                        #else
                         .padding(.vertical, 10)
+                        #endif
                         .background(
                             RoundedRectangle(cornerRadius: 12, style: .continuous)
                                 .fill(isSelected ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.04))
@@ -217,7 +259,7 @@ struct NewSessionSheet: View {
     }
 
     @ViewBuilder
-    private var macWorkspaceSessionSection: some View {
+    private var workspaceSessionSection: some View {
         if manager.workspaces.isEmpty {
             Text("No workspaces configured yet. Add a workspace first or switch to Global Chat.")
                 .font(.caption)
@@ -233,7 +275,9 @@ struct NewSessionSheet: View {
                             Text(ws.displayName).tag(Optional(ws.id))
                         }
                     }
+                    #if os(macOS)
                     .labelsHidden()
+                    #endif
                 }
             }
 
@@ -313,7 +357,7 @@ struct NewSessionSheet: View {
 
                                         VStack(alignment: .leading, spacing: 2) {
                                             Text(repo.name)
-                                                .font(.system(size: 12.5, weight: .medium))
+                                                .font(.system(size: 13, weight: .medium))
                                                 .foregroundStyle(.primary)
                                             Text(repo.path)
                                                 .font(.system(size: 11, design: .monospaced))
@@ -330,7 +374,12 @@ struct NewSessionSheet: View {
                                             .background(Color.primary.opacity(0.06), in: Capsule())
                                     }
                                     .padding(.horizontal, 12)
+                                    #if os(iOS)
+                                    .padding(.vertical, 10)
+                                    .frame(minHeight: 48)
+                                    #else
                                     .padding(.vertical, 9)
+                                    #endif
                                     .background(
                                         RoundedRectangle(cornerRadius: 11, style: .continuous)
                                             .fill(isSelected ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.04))
@@ -355,13 +404,13 @@ struct NewSessionSheet: View {
         }
     }
 
-    private var macHarnessSelectionSection: some View {
+    private var harnessSelectionSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Agent Harness")
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(.secondary)
 
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), spacing: 8)], spacing: 8) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 100), spacing: 8)], spacing: 8) {
                 ForEach(availableHarnesses) { h in
                     let isSelected = selectedHarnessId == h.id
                     Button {
@@ -377,7 +426,12 @@ struct NewSessionSheet: View {
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 10)
+                        #if os(iOS)
+                        .padding(.vertical, 10)
+                        .frame(minHeight: 46)
+                        #else
                         .padding(.vertical, 8)
+                        #endif
                         .background(
                             RoundedRectangle(cornerRadius: 11, style: .continuous)
                                 .fill(isSelected ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.04))
@@ -392,116 +446,6 @@ struct NewSessionSheet: View {
             }
         }
     }
-    #endif
-
-    // MARK: - iOS Layout
-
-    #if !os(macOS)
-    private var iosBody: some View {
-        NavigationStack {
-            Form {
-                if preselectedWorkspace == nil && initialKind != .chat {
-                    Picker("Kind", selection: $sessionKind) {
-                        Text("Workspace").tag(SessionKind.workspace)
-                        Text("Global Chat").tag(SessionKind.chat)
-                    }
-                    .pickerStyle(.segmented)
-                }
-
-                if sessionKind == .chat {
-                    Picker("Host", selection: $selectedHostId) {
-                        ForEach(manager.hosts) { host in
-                            HStack {
-                                Text(host.displayName)
-                                if manager.hostStates[host.id]?.isConnected != true {
-                                    Text("(Offline)")
-                                }
-                            }
-                            .tag(host.id)
-                        }
-                    }
-                } else {
-                    if manager.workspaces.isEmpty {
-                        Text("No workspaces configured yet. Add a workspace first or switch to Global Chat.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    } else {
-                        Picker("Workspace", selection: $selectedWorkspaceId) {
-                            ForEach(manager.workspaces) { ws in
-                                Text(ws.displayName).tag(Optional(ws.id))
-                            }
-                        }
-
-                        Picker("Mode", selection: $executionMode) {
-                            Text("Local (All Directories)").tag(ExecutionMode.local)
-                            Text("Worktree (Single Git Repo)").tag(ExecutionMode.worktree)
-                        }
-                        .pickerStyle(.segmented)
-
-                        if executionMode == .local, let ws = activeWorkspace {
-                            Section("Accessible Directories") {
-                                ForEach(ws.directories) { dir in
-                                    Text(dir.normalizedPath)
-                                        .font(.caption.monospaced())
-                                }
-                            }
-                        } else if executionMode == .worktree {
-                            Section("Target Git Repository") {
-                                if isProbingGit {
-                                    ProgressView("Probing Git repositories...")
-                                } else if gitRepos.isEmpty {
-                                    Text("No Git repositories detected in this workspace.")
-                                        .font(.caption)
-                                        .foregroundStyle(.orange)
-                                } else {
-                                    Picker("Repository", selection: $selectedRepoPath) {
-                                        ForEach(gitRepos) { repo in
-                                            Text("\(repo.name) (\(repo.currentBranch ?? "HEAD"))")
-                                                .tag(repo.path)
-                                        }
-                                    }
-                                    if nonGitDirectoryCount > 0 {
-                                        Text("\(nonGitDirectoryCount) non-Git \(nonGitDirectoryCount == 1 ? "directory" : "directories") excluded from Worktree mode.")
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if availableHarnesses.count > 1 {
-                    Picker("Harness", selection: $selectedHarnessId) {
-                        ForEach(availableHarnesses) { h in
-                            Text(h.name).tag(h.id)
-                        }
-                    }
-                }
-
-                if let errorMessage {
-                    Text(errorMessage)
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                }
-            }
-            .formStyle(.grouped)
-            .navigationTitle(sessionKind == .chat ? "New Global Chat" : "New Conversation")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Create") {
-                        createSession()
-                    }
-                    .disabled(isCreateDisabled)
-                }
-            }
-        }
-    }
-    #endif
 
     private var isCreateDisabled: Bool {
         if isCreating { return true }

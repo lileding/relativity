@@ -104,12 +104,8 @@ struct ConversationCanvasView: View {
                 .padding(.top, 16)
                 .frame(maxWidth: .infinity, alignment: .center)
             }
-            #if os(macOS)
             .relativityAutomaticScrollEdges(.top)
             .relativitySoftScrollEdges(.bottom)
-            #else
-            .relativitySoftScrollEdges(.all)
-            #endif
             .relativityBottomPinDetector { nearBottom in
                 if nearBottom {
                     if !isPinnedToBottom {
@@ -204,85 +200,119 @@ struct ConversationCanvasView: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .toolbar {
-            ToolbarItemGroup(placement: .primaryAction) {
+            #if os(iOS)
+            if #available(iOS 27.0, *) {
                 if let summary, summary.sessionKind == .workspace, let onToggleDiff {
-                    Button(action: onToggleDiff) {
-                        Label("Diff", systemImage: "sidebar.right")
-                    }
-                    .help("Toggle Diff Inspector")
-                    .disabled(!isHostOnline)
-                }
-
-                Menu {
-                    if let summary {
-                        Text("Mode: \(summary.executionMode.rawValue)")
-                        if let branch = summary.worktreeBranch {
-                            Text("Branch: \(branch)")
-                        }
-                        Text("Harness: \(summary.harnessId)")
-                        if let hostName = host?.displayName {
-                            Text("Host: \(hostName)")
-                        }
-                        Text("CWD: \(summary.cwd)")
-                        Divider()
-                        Button {
-                            PlatformClipboard.copy(summary.cwd)
-                        } label: {
-                            Label("Copy Working Directory", systemImage: "doc.on.doc")
-                        }
-                    }
-                    Divider()
-                    #if os(macOS)
-                    Menu("Text Size (\(RelativityFontScale.percentageLabel(storedFontScale)))") {
-                        Button("Zoom In") {
-                            storedFontScale = RelativityFontScale.zoomIn(storedFontScale)
-                        }
-                        .disabled(RelativityFontScale.clamped(storedFontScale) >= RelativityFontScale.maxScale)
-
-                        Button("Zoom Out") {
-                            storedFontScale = RelativityFontScale.zoomOut(storedFontScale)
-                        }
-                        .disabled(RelativityFontScale.clamped(storedFontScale) <= RelativityFontScale.minScale)
-
-                        Button("Reset to 100%") {
-                            storedFontScale = RelativityFontScale.defaultScale
-                        }
-                        .disabled(RelativityFontScale.isDefault(storedFontScale))
-                    }
-                    Divider()
-                    #endif
-                    if let onRenameSession {
-                        Button {
-                            onRenameSession()
-                        } label: {
-                            Label("Rename Conversation...", systemImage: "pencil")
+                    ToolbarItem(placement: .topBarPinnedTrailing) {
+                        Button(action: onToggleDiff) {
+                            Label("Diff", systemImage: "sidebar.right")
                         }
                         .disabled(!isHostOnline)
                     }
-                    if let onDeleteSession {
-                        Button(role: .destructive) {
-                            onDeleteSession()
-                        } label: {
-                            Label("Delete Conversation...", systemImage: "trash")
-                        }
-                        .disabled(!isHostOnline)
-                    }
-                } label: {
-                    Image(systemName: "ellipsis.circle")
                 }
-                .menuIndicator(.hidden)
 
-                Button {
-                    Task { await manager.openSession(scopedId) }
-                } label: {
-                    Label("Refresh", systemImage: "arrow.clockwise")
+                ToolbarOverflowMenu {
+                    sessionOverflowMenuContents
                 }
-                .help("Reload Session")
+            } else {
+                legacyToolbarItems
             }
+            #else
+            legacyToolbarItems
+            #endif
         }
         .task(id: scopedId) {
             isPinnedToBottom = true
             await manager.openSession(scopedId)
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var legacyToolbarItems: some ToolbarContent {
+        ToolbarItemGroup(placement: .primaryAction) {
+            if let summary, summary.sessionKind == .workspace, let onToggleDiff {
+                Button(action: onToggleDiff) {
+                    Label("Diff", systemImage: "sidebar.right")
+                }
+                .help("Toggle Diff Inspector")
+                .disabled(!isHostOnline)
+            }
+
+            Menu {
+                sessionOverflowMenuContents
+            } label: {
+                Image(systemName: "ellipsis.circle")
+            }
+            .menuIndicator(.hidden)
+
+            Button {
+                Task { await manager.openSession(scopedId) }
+            } label: {
+                Label("Refresh", systemImage: "arrow.clockwise")
+            }
+            .help("Reload Session")
+        }
+    }
+
+    @ViewBuilder
+    private var sessionOverflowMenuContents: some View {
+        if let summary {
+            Text("Mode: \(summary.executionMode.rawValue)")
+            if let branch = summary.worktreeBranch {
+                Text("Branch: \(branch)")
+            }
+            Text("Harness: \(summary.harnessId)")
+            if let hostName = host?.displayName {
+                Text("Host: \(hostName)")
+            }
+            Text("CWD: \(summary.cwd)")
+            Divider()
+            Button {
+                PlatformClipboard.copy(summary.cwd)
+            } label: {
+                Label("Copy Working Directory", systemImage: "doc.on.doc")
+            }
+        }
+        Button {
+            Task { await manager.openSession(scopedId) }
+        } label: {
+            Label("Reload Session", systemImage: "arrow.clockwise")
+        }
+        Divider()
+        #if os(macOS)
+        Menu("Text Size (\(RelativityFontScale.percentageLabel(storedFontScale)))") {
+            Button("Zoom In") {
+                storedFontScale = RelativityFontScale.zoomIn(storedFontScale)
+            }
+            .disabled(RelativityFontScale.clamped(storedFontScale) >= RelativityFontScale.maxScale)
+
+            Button("Zoom Out") {
+                storedFontScale = RelativityFontScale.zoomOut(storedFontScale)
+            }
+            .disabled(RelativityFontScale.clamped(storedFontScale) <= RelativityFontScale.minScale)
+
+            Button("Reset to 100%") {
+                storedFontScale = RelativityFontScale.defaultScale
+            }
+            .disabled(RelativityFontScale.isDefault(storedFontScale))
+        }
+        Divider()
+        #endif
+        if let onRenameSession {
+            Button {
+                onRenameSession()
+            } label: {
+                Label("Rename Conversation...", systemImage: "pencil")
+            }
+            .disabled(!isHostOnline)
+        }
+        if let onDeleteSession {
+            Button(role: .destructive) {
+                onDeleteSession()
+            } label: {
+                Label("Delete Conversation...", systemImage: "trash")
+            }
+            .disabled(!isHostOnline)
         }
     }
 
@@ -1054,7 +1084,11 @@ private struct AskQuestionCardView: View {
                         }
                         .padding(.horizontal, 12)
                         .padding(.vertical, 10)
+                        #if os(iOS)
+                        .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
+                        #else
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        #endif
                         .background(
                             RoundedRectangle(cornerRadius: 12, style: .continuous)
                                 .fill(isSelected ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.04))

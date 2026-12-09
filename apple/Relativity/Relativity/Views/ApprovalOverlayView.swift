@@ -7,7 +7,19 @@ struct GlobalApprovalBanner: View {
     let onInspect: () -> Void
 
     @State private var isSubmitting = false
+    #if os(macOS)
     @State private var isPreviewExpanded = true
+    #else
+    @State private var isPreviewExpanded = false
+    #endif
+
+    private var bannerCornerRadius: CGFloat {
+        #if os(macOS)
+        return 16
+        #else
+        return 20
+        #endif
+    }
 
     private var hostProfile: HostProfile? {
         manager.host(for: approval.hostId)
@@ -107,12 +119,17 @@ struct GlobalApprovalBanner: View {
             }
 
             HStack(spacing: 8) {
+                #if os(macOS)
                 Spacer()
+                #endif
 
                 if let denyOption {
                     Button("Deny") {
                         submit(optionId: denyOption.optionId)
                     }
+                    #if os(iOS)
+                    .frame(maxWidth: .infinity)
+                    #endif
                     .relativityGlassButton(prominent: false)
                     .tint(.red)
                     .controlSize(.small)
@@ -126,6 +143,9 @@ struct GlobalApprovalBanner: View {
                     Button(allowAlwaysOption.name) {
                         submit(optionId: allowAlwaysOption.optionId)
                     }
+                    #if os(iOS)
+                    .frame(maxWidth: .infinity)
+                    #endif
                     .relativityGlassButton(prominent: false)
                     .controlSize(.small)
                     .disabled(isSubmitting)
@@ -135,6 +155,9 @@ struct GlobalApprovalBanner: View {
                     Button(allowOnceOption.name) {
                         submit(optionId: allowOnceOption.optionId)
                     }
+                    #if os(iOS)
+                    .frame(maxWidth: .infinity)
+                    #endif
                     .relativityGlassButton(prominent: true)
                     .controlSize(.small)
                     .disabled(isSubmitting)
@@ -145,9 +168,9 @@ struct GlobalApprovalBanner: View {
             }
         }
         .padding(14)
-        .relativityGlassCard(cornerRadius: 16, tint: Color.orange.opacity(0.08))
+        .relativityGlassCard(cornerRadius: bannerCornerRadius, tint: Color.orange.opacity(0.08))
         .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
+            RoundedRectangle(cornerRadius: bannerCornerRadius, style: .continuous)
                 .strokeBorder(Color.orange.opacity(0.40), lineWidth: 0.9)
         )
         .shadow(color: .black.opacity(0.14), radius: 12, y: 4)
@@ -273,6 +296,9 @@ struct ApprovalDetailSheet: View {
         #if os(macOS)
         .frame(minWidth: 500, minHeight: 380)
         .relativitySheetSurface(focused: true)
+        #else
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
         #endif
     }
 

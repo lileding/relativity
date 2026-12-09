@@ -121,6 +121,7 @@ struct AddWorkspaceSheet: View {
         #else
         iosContent
             .presentationDetents([.large])
+            .presentationDragIndicator(.visible)
             .task(id: selectedHostId) {
                 let loaded = await loadBrowse(path: initialBrowsePath, clearFilterOnSuccess: false)
                 if !loaded && initialBrowsePath != nil && isSelectedHostOnline {
@@ -223,7 +224,18 @@ struct AddWorkspaceSheet: View {
         NavigationStack {
             VStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 12) {
-                    hostPickerControl
+                    HStack(spacing: 10) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .fill(selectedAccentColor.swiftUIColor.opacity(0.18))
+                                .frame(width: 34, height: 34)
+                            Image(systemName: editingWorkspace?.icon ?? "folder.fill")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(selectedAccentColor.swiftUIColor)
+                        }
+                        hostPickerControl
+                        Spacer(minLength: 0)
+                    }
                     workspaceNameField
                     if isEditing {
                         editableDirectoriesSection
@@ -434,7 +446,6 @@ struct AddWorkspaceSheet: View {
                         }
                     }
 
-                #if os(macOS)
                 HStack(spacing: 6) {
                     ForEach(HostAccentColor.allCases, id: \.self) { color in
                         Button {
@@ -442,7 +453,11 @@ struct AddWorkspaceSheet: View {
                         } label: {
                             Circle()
                                 .fill(color.swiftUIColor)
+                                #if os(iOS)
+                                .frame(width: 20, height: 20)
+                                #else
                                 .frame(width: 16, height: 16)
+                                #endif
                                 .overlay(
                                     Circle()
                                         .strokeBorder(Color.white.opacity(0.9), lineWidth: selectedAccentColor == color ? 2 : 0)
@@ -453,7 +468,6 @@ struct AddWorkspaceSheet: View {
                         .accessibilityLabel(color.rawValue)
                     }
                 }
-                #endif
             }
         }
     }
