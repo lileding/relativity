@@ -93,7 +93,7 @@ struct SidebarView: View {
                 .relativityAutomaticScrollEdges(.top)
                 .relativitySoftScrollEdges(.bottom)
                 #else
-                .listSectionSpacing(10)
+                .listSectionSpacing(14)
                 .environment(\.defaultMinListRowHeight, 36)
                 .relativityAutomaticScrollEdges(.top)
                 .relativitySoftScrollEdges(.bottom)
@@ -103,7 +103,7 @@ struct SidebarView: View {
                     listSections(grouping: currentGrouping, duplicateKeys: duplicateKeys)
                 }
                 #if os(iOS)
-                .listSectionSpacing(10)
+                .listSectionSpacing(14)
                 .environment(\.defaultMinListRowHeight, 36)
                 .relativityAutomaticScrollEdges(.top)
                 .relativitySoftScrollEdges(.bottom)
@@ -258,6 +258,7 @@ struct SidebarView: View {
                         )
                         #if os(iOS)
                         .listRowInsets(SidebarLayout.iOSHeaderRowInsets)
+                        .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
                         #endif
                         if expandedBinding.wrappedValue {
                             childSessionRows(sessions: project.sessions)
@@ -331,6 +332,7 @@ struct SidebarView: View {
         )
         #if os(iOS)
         .listRowInsets(SidebarLayout.iOSHeaderRowInsets)
+        .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
         #endif
         if expandedBinding.wrappedValue {
             childSessionRows(sessions: group.sessions)
@@ -667,25 +669,27 @@ private struct AttentionShortcutRow: View {
     #endif
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
+        let needsApproval = item.summary.runState == .waitingApproval || item.summary.pendingApprovalCount > 0
+        HStack(alignment: .center, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.summary.title)
                     #if os(macOS)
                     .font(.system(size: 13 * sidebarScale, weight: .medium))
                     #else
-                    .font(.body)
+                    .font(.system(size: 15, weight: .medium))
                     #endif
                     .lineLimit(nil)
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Text(item.summary.runState == .waitingApproval || item.summary.pendingApprovalCount > 0 ? "Approval needed" : "Running")
+                Text(needsApproval ? "Approval needed" : "Running")
                     #if os(macOS)
                     .font(.system(size: 11 * sidebarScale))
-                    #else
-                    .font(.footnote)
-                    #endif
                     .foregroundStyle(.secondary)
+                    #else
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(needsApproval ? Color.orange : Color.blue)
+                    #endif
                     .lineLimit(1)
             }
             .layoutPriority(1)
@@ -715,32 +719,54 @@ private struct ChatSidebarRow: View {
         return manager.host(for: item.hostId)?.displayName
     }
 
+    private var hostState: HostConnectionState {
+        manager.hostStates[item.hostId] ?? .disconnected
+    }
+
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
+        HStack(alignment: .center, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.summary.title)
                     #if os(macOS)
                     .font(.system(size: 13 * sidebarScale, weight: .medium))
                     #else
-                    .font(.body)
+                    .font(.system(size: 15, weight: .regular))
                     #endif
                     .lineLimit(nil)
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if let hostName {
+                    #if os(macOS)
                     Text(hostName)
-                        #if os(macOS)
                         .font(.system(size: 11 * sidebarScale))
-                        #else
-                        .font(.footnote)
-                        #endif
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                    #else
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(hostState.statusColor)
+                            .frame(width: 6, height: 6)
+                        Text(hostName)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    #endif
                 }
             }
             .layoutPriority(1)
+            #if os(iOS)
+            if item.summary.runState != .idle || item.summary.pendingApprovalCount > 0 {
+                SessionStatusGlyph(summary: item.summary)
+            } else {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            #else
             SessionStatusGlyph(summary: item.summary)
+            #endif
         }
         #if os(macOS)
         .frame(minHeight: hostName == nil ? 30 : 38)
@@ -955,7 +981,7 @@ private struct WorkspaceHeaderRow: View {
                     )
                 }
                 SidebarRowActionButton(
-                    symbol: "plus.circle",
+                    symbol: "plus",
                     label: "New Conversation",
                     helpText: "New Conversation",
                     isDisabled: !isHostOnline,

@@ -723,7 +723,6 @@ struct AdaptiveMobileRootView: View {
                     searchTabRoot
                 }
             }
-            .searchable(text: $searchQuery, prompt: "Search conversations, workspaces, or hosts...")
             .relativityTabSearchActivation()
         } else {
             TabView(selection: $selectedTab) {
@@ -769,8 +768,10 @@ struct AdaptiveMobileRootView: View {
                     Button {
                         activeModal = .addWorkspace(preferredHostId: nil)
                     } label: {
-                        Label("Add Workspace", systemImage: "folder.badge.plus")
+                        Image(systemName: "folder.badge.plus")
+                            .font(.system(size: 16, weight: .medium))
                     }
+                    .accessibilityLabel("Add Workspace")
                 }
             }
             .navigationDestination(item: $selectedWorkspaceSession) { sid in
@@ -800,8 +801,10 @@ struct AdaptiveMobileRootView: View {
                     Button {
                         activeModal = .newChat
                     } label: {
-                        Label("New Chat", systemImage: "plus")
+                        Image(systemName: "plus")
+                            .font(.system(size: 16, weight: .semibold))
                     }
+                    .accessibilityLabel("New Chat")
                 }
             }
             .navigationDestination(item: $selectedChatSession) { sid in
@@ -834,6 +837,7 @@ struct AdaptiveMobileRootView: View {
             )
             .navigationTitle("Search")
             .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $searchQuery, prompt: "Search conversations, workspaces, or hosts...")
             .navigationDestination(item: $selectedSearchSession) { sid in
                 conversationDestination(for: sid)
             }
@@ -935,6 +939,9 @@ struct AdaptiveMobileRootView: View {
         }
         let dotColor: Color = onlineCount > 0 ? .green : (isAnyConnecting ? .orange : .gray)
         let labelText: String = {
+            if onlineCount == 0 && isAnyConnecting {
+                return "Connecting to hosts..."
+            }
             if totalCount == 1, let only = manager.hosts.first {
                 let st = manager.hostStates[only.id] ?? .disconnected
                 return "\(only.displayName) - \(st.shortLabel)"
