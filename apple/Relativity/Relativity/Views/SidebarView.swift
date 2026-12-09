@@ -14,9 +14,9 @@ private enum SidebarLayout {
     #else
     static let workspaceIconSize: CGFloat = 32
     static let workspaceIconSpacing: CGFloat = 10
-    static let iOSSessionRowInsets = EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16)
-    static let iOSChildSessionRowInsets = EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16)
-    static let iOSHeaderRowInsets = EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 14)
+    static let iOSSessionRowInsets = EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16)
+    static let iOSChildSessionRowInsets = EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16)
+    static let iOSHeaderRowInsets = EdgeInsets(top: 11, leading: 16, bottom: 11, trailing: 14)
     #endif
     static var workspaceTitleLeadingIndent: CGFloat { workspaceIconSize + workspaceIconSpacing }
 }
@@ -94,7 +94,7 @@ struct SidebarView: View {
                 .relativitySoftScrollEdges(.bottom)
                 #else
                 .listSectionSpacing(14)
-                .environment(\.defaultMinListRowHeight, 36)
+                .environment(\.defaultMinListRowHeight, 44)
                 .relativityAutomaticScrollEdges(.top)
                 .relativitySoftScrollEdges(.bottom)
                 #endif
@@ -104,7 +104,7 @@ struct SidebarView: View {
                 }
                 #if os(iOS)
                 .listSectionSpacing(14)
-                .environment(\.defaultMinListRowHeight, 36)
+                .environment(\.defaultMinListRowHeight, 44)
                 .relativityAutomaticScrollEdges(.top)
                 .relativitySoftScrollEdges(.bottom)
                 #else
