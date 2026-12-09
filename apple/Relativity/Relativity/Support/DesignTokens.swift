@@ -486,6 +486,15 @@ extension View {
             self
         }
     }
+
+    @ViewBuilder
+    func relativityTabSearchActivation() -> some View {
+        if #available(iOS 26.0, *) {
+            tabViewSearchActivation(.searchTabSelection)
+        } else {
+            self
+        }
+    }
     #endif
 }
 

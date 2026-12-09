@@ -627,9 +627,11 @@ struct AdaptiveMobileRootView: View {
             } else {
                 mobileTabView
                 .relativityTabBarMinimizeOnScroll()
-                .relativityTabBottomAccessory(isEnabled: activeRunningSession != nil) {
+                .relativityTabBottomAccessory(isEnabled: activeRunningSession != nil || !manager.hosts.isEmpty) {
                     if let active = activeRunningSession {
                         mobileActiveSessionAccessory(active)
+                    } else if !manager.hosts.isEmpty {
+                        mobileClusterStatusAccessory
                     }
                 }
                 .overlay(alignment: .top) {
@@ -717,10 +719,12 @@ struct AdaptiveMobileRootView: View {
                     hostsTabRoot
                 }
 
-                Tab("Search", systemImage: "magnifyingglass", value: MobileTab.search, role: .search) {
+                Tab(value: MobileTab.search, role: .search) {
                     searchTabRoot
                 }
             }
+            .searchable(text: $searchQuery, prompt: "Search conversations, workspaces, or hosts...")
+            .relativityTabSearchActivation()
         } else {
             TabView(selection: $selectedTab) {
                 workspaceTabRoot(showInlineSearch: true)
@@ -920,6 +924,53 @@ struct AdaptiveMobileRootView: View {
         }
         .buttonStyle(.plain)
     }
+
+    private var mobileClusterStatusAccessory: some View {
+        let onlineCount = manager.onlineHostIds.count
+        let totalCount = manager.hosts.count
+        let isAnyConnecting = manager.hosts.contains {
+            if case .connecting = (manager.hostStates[$0.id] ?? .disconnected) { return true }
+            if case .reconnecting = (manager.hostStates[$0.id] ?? .disconnected) { return true }
+            return false
+        }
+        let dotColor: Color = onlineCount > 0 ? .green : (isAnyConnecting ? .orange : .gray)
+        let labelText: String = {
+            if totalCount == 1, let only = manager.hosts.first {
+                let st = manager.hostStates[only.id] ?? .disconnected
+                return "\(only.displayName) - \(st.shortLabel)"
+            }
+            return "\(onlineCount)/\(totalCount) Hosts Online"
+        }()
+
+        return Button {
+            selectedTab = .hosts
+        } label: {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(dotColor)
+                    .frame(width: 7, height: 7)
+
+                Text(labelText)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                Text("Hosts")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 14)
+            .frame(maxWidth: .infinity, minHeight: 38)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
 }
 
 private struct MobileGlobalSearchView: View {
@@ -1025,7 +1076,6 @@ private struct MobileGlobalSearchView: View {
                 }
             }
         }
-        .searchable(text: $query, prompt: "Search conversations, workspaces, or hosts...")
         .relativityAutomaticScrollEdges(.top)
         .relativitySoftScrollEdges(.bottom)
     }
