@@ -86,12 +86,13 @@ struct SidebarView: View {
                 }
                 #if os(macOS)
                 .listStyle(.sidebar)
-                .scrollContentBackground(.hidden)
+                .relativityAutomaticScrollEdges(.top)
+                .relativitySoftScrollEdges(.bottom)
                 #else
                 .listSectionSpacing(10)
                 .environment(\.defaultMinListRowHeight, 36)
-                #endif
                 .relativitySoftScrollEdges(.all)
+                #endif
             } else {
                 List {
                     listSections(grouping: currentGrouping, duplicateKeys: duplicateKeys)

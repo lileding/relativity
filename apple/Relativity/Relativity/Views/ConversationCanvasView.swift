@@ -104,7 +104,12 @@ struct ConversationCanvasView: View {
                 .padding(.top, 16)
                 .frame(maxWidth: .infinity, alignment: .center)
             }
+            #if os(macOS)
+            .relativityAutomaticScrollEdges(.top)
+            .relativitySoftScrollEdges(.bottom)
+            #else
             .relativitySoftScrollEdges(.all)
+            #endif
             .relativityBottomPinDetector { nearBottom in
                 if nearBottom {
                     if !isPinnedToBottom {
@@ -266,6 +271,13 @@ struct ConversationCanvasView: View {
                     Image(systemName: "ellipsis.circle")
                 }
                 .menuIndicator(.hidden)
+
+                Button {
+                    Task { await manager.openSession(scopedId) }
+                } label: {
+                    Label("Refresh", systemImage: "arrow.clockwise")
+                }
+                .help("Reload Session")
             }
         }
         .task(id: scopedId) {
@@ -345,7 +357,13 @@ private struct TopTitleBarBlurBackdrop: View {
                 )
             )
             #if os(macOS)
-            .frame(height: 66)
+            .overlay(alignment: .bottom) {
+                Rectangle()
+                    .fill(Color.primary.opacity(0.06))
+                    .frame(height: 0.5)
+                    .padding(.bottom, 12)
+            }
+            .frame(height: 62)
             #else
             .frame(height: 96)
             #endif
@@ -932,8 +950,23 @@ private struct AskQuestionCardView: View {
         return VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 8) {
                 Text("Question \(safeIndex + 1) of \(prompt.questions.count)")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color.accentColor.opacity(0.14), in: Capsule())
+
+                Label(
+                    q.isMultiSelect ? "Multi-select" : "Single choice",
+                    systemImage: q.isMultiSelect ? "checklist" : "circle.inset.filled"
+                )
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(Color.primary.opacity(0.06), in: Capsule())
+
+                Spacer()
 
                 if prompt.questions.count > 1 {
                     HStack(spacing: 5) {
@@ -941,15 +974,16 @@ private struct AskQuestionCardView: View {
                             let isCurrent = idx == safeIndex
                             let hasAnswer = !(selectionsByQuestion[idx]?.isEmpty ?? true)
                             let isSkipped = skippedQuestions.contains(idx)
-                            Circle()
+                            Capsule()
                                 .fill(
                                     isCurrent
                                         ? Color.accentColor
                                         : (hasAnswer
-                                            ? Color.accentColor.opacity(0.45)
+                                            ? Color.accentColor.opacity(0.50)
                                             : (isSkipped ? Color.orange.opacity(0.55) : Color.primary.opacity(0.18)))
                                 )
-                                .frame(width: isCurrent ? 8 : 6, height: isCurrent ? 8 : 6)
+                                .frame(width: isCurrent ? 18 : 6, height: 6)
+                                .animation(.easeInOut(duration: 0.18), value: safeIndex)
                                 .onTapGesture {
                                     withAnimation(.easeInOut(duration: 0.16)) {
                                         currentIndex = idx
@@ -958,18 +992,6 @@ private struct AskQuestionCardView: View {
                         }
                     }
                 }
-
-                Spacer()
-
-                Label(
-                    q.isMultiSelect ? "Multiple choice" : "Single choice",
-                    systemImage: q.isMultiSelect ? "checklist" : "circle.inset.filled"
-                )
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(Color.primary.opacity(0.06), in: Capsule())
             }
 
             Text(q.question)
@@ -1099,7 +1121,7 @@ private struct AskQuestionCardView: View {
                             ProgressView()
                                 .controlSize(.small)
                         }
-                        Text("Submit")
+                        Text(isLastQuestion ? "Submit All" : "Next")
                             #if os(macOS)
                             .font(.system(size: 12.5, weight: .semibold))
                             #else

@@ -208,12 +208,14 @@ public final class MultiHostManager {
     public func updateWorkspace(
         id: String,
         displayName: String,
-        directories: [WorkspaceDirectory]
+        directories: [WorkspaceDirectory],
+        accentColor: HostAccentColor? = nil
     ) throws -> WorkspaceRecord {
         let updated = try topologyStore.updateWorkspace(
             id: id,
             displayName: displayName,
-            directories: directories
+            directories: directories,
+            accentColor: accentColor
         )
         workspaces = topologyStore.loadActiveWorkspaces()
         pushWorkspaceUpsert(updated)

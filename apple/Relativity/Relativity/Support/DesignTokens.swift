@@ -337,6 +337,24 @@ extension View {
         }
     }
 
+    /// Applies native Apple Liquid Glass in a Capsule on iOS 26 / macOS 26+.
+    @ViewBuilder
+    func relativityGlassCapsule(
+        tint: Color? = nil,
+        interactive: Bool = false
+    ) -> some View {
+        if #available(iOS 26.0, macOS 26.0, *) {
+            let base = tint.map { Glass.regular.tint($0) } ?? Glass.regular
+            let configured = interactive ? base.interactive() : base
+            glassEffect(configured, in: Capsule())
+        } else {
+            background(.ultraThinMaterial, in: Capsule())
+                .overlay(
+                    Capsule().strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.75)
+                )
+        }
+    }
+
     /// Applies native Liquid Glass button styles on iOS 26 / macOS 26+, with
     /// bordered fallbacks on earlier OS versions.
     @ViewBuilder
@@ -363,6 +381,37 @@ extension View {
         } else {
             self
         }
+    }
+
+    @ViewBuilder
+    func relativityAutomaticScrollEdges(_ edges: Edge.Set = .top) -> some View {
+        if #available(iOS 26.0, macOS 26.0, *) {
+            scrollEdgeEffectStyle(.automatic, for: edges)
+        } else {
+            self
+        }
+    }
+
+    @ViewBuilder
+    func relativitySwipeActionsContainer() -> some View {
+        if #available(iOS 27.0, macOS 27.0, *) {
+            swipeActionsContainer()
+        } else {
+            self
+        }
+    }
+
+    @ViewBuilder
+    func relativitySheetSurface(focused: Bool = false) -> some View {
+        #if os(macOS)
+        if #available(macOS 15.0, *) {
+            presentationBackground(focused ? .thickMaterial : .regularMaterial)
+        } else {
+            self
+        }
+        #else
+        self
+        #endif
     }
 
     @ViewBuilder

@@ -177,6 +177,7 @@ public final class WorkspaceTopologyStore: @unchecked Sendable {
         id: String,
         displayName: String,
         directories: [WorkspaceDirectory],
+        accentColor: HostAccentColor? = nil,
         now: Date = Date()
     ) throws -> WorkspaceRecord {
         let trimmedName = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -194,6 +195,9 @@ public final class WorkspaceTopologyStore: @unchecked Sendable {
             var updated = current[idx]
             updated.displayName = trimmedName
             updated.directories = directories
+            if let accentColor {
+                updated.accentColor = accentColor
+            }
             updated.updatedAt = now
             current[idx] = updated
             try writeRecordsLocked(current)

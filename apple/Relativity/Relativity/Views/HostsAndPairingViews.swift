@@ -113,6 +113,16 @@ struct HostDetailView: View {
     var body: some View {
         Form {
             Section("Connection") {
+                #if os(macOS)
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 10)], spacing: 10) {
+                    hostTelemetryTile(title: "Status", value: state.shortLabel, dotColor: state.statusColor)
+                    hostTelemetryTile(title: "Endpoint", value: host.endpointURL, monospaced: true)
+                    if let hostInfo {
+                        hostTelemetryTile(title: "Platform", value: "v\(hostInfo.daemonVersion) (\(hostInfo.os)/\(hostInfo.arch))")
+                    }
+                }
+                .padding(.vertical, 4)
+                #else
                 LabeledContent("Status") {
                     HStack(spacing: 6) {
                         Circle()
@@ -134,6 +144,7 @@ struct HostDetailView: View {
                 if let hostInfo {
                     LabeledContent("Daemon", value: "v\(hostInfo.daemonVersion) (\(hostInfo.os)/\(hostInfo.arch))")
                 }
+                #endif
                 HStack(spacing: 10) {
                     if let onOpenHostWindow {
                         Button("Open Host Window") {
@@ -150,6 +161,37 @@ struct HostDetailView: View {
 
             if let harnesses = hostInfo?.harnesses, !harnesses.isEmpty {
                 Section("Available Harnesses") {
+                    #if os(macOS)
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 8)], spacing: 8) {
+                        ForEach(harnesses) { harness in
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack {
+                                    Text(harness.name)
+                                        .font(.system(size: 12.5, weight: .semibold))
+                                    Spacer()
+                                    Text(harness.available ? "Ready" : "Off")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundStyle(harness.available ? .green : .secondary)
+                                }
+                                Text(harness.version ?? harness.id)
+                                    .font(.system(size: 10.5, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(harness.available ? Color.accentColor.opacity(0.10) : Color.primary.opacity(0.04))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .strokeBorder(harness.available ? Color.accentColor.opacity(0.32) : Color.primary.opacity(0.08), lineWidth: 0.75)
+                            )
+                        }
+                    }
+                    .padding(.vertical, 4)
+                    #else
                     ForEach(harnesses) { harness in
                         HStack {
                             Text(harness.name)
@@ -159,6 +201,7 @@ struct HostDetailView: View {
                                 .foregroundStyle(harness.available ? .green : .secondary)
                         }
                     }
+                    #endif
                 }
             }
 
@@ -183,11 +226,14 @@ struct HostDetailView: View {
                                 Text("dirty")
                                     .font(.caption2)
                                     .foregroundStyle(.orange)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Color.orange.opacity(0.12), in: Capsule())
                             }
-                            Button("Clean") {
+                            Button("Cleanup") {
                                 Task { await cleanupWorktree(wt) }
                             }
-                            .buttonStyle(.bordered)
+                            .relativityGlassButton(prominent: false)
                             .controlSize(.mini)
                         }
                     }
@@ -299,6 +345,39 @@ struct HostDetailView: View {
                 await refresh()
             }
         }
+    }
+
+    private func hostTelemetryTile(
+        title: String,
+        value: String,
+        dotColor: Color? = nil,
+        monospaced: Bool = false
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(.secondary)
+            HStack(spacing: 6) {
+                if let dotColor {
+                    Circle()
+                        .fill(dotColor)
+                        .frame(width: 7, height: 7)
+                }
+                Text(value)
+                    .font(.system(size: 12, weight: .medium, design: monospaced ? .monospaced : .default))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
+        )
     }
 
     private func refresh() async {

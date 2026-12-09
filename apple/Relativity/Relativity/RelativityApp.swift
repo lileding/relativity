@@ -32,12 +32,24 @@ struct RelativityApp: App {
         }
         .commands {
             CommandGroup(after: .newItem) {
+                Button("New Global Chat") {
+                    NotificationCenter.default.post(name: .relativityNewChat, object: nil)
+                }
+                .keyboardShortcut("n", modifiers: .command)
+
                 Button("Quick Switcher") {
                     NotificationCenter.default.post(name: .relativityQuickSwitch, object: nil)
                 }
                 .keyboardShortcut("k", modifiers: .command)
             }
             CommandGroup(after: .toolbar) {
+                Button("Toggle Diff Inspector") {
+                    NotificationCenter.default.post(name: .relativityToggleDiff, object: nil)
+                }
+                .keyboardShortcut("d", modifiers: .command)
+
+                Divider()
+
                 Button("Zoom In") {
                     macFontScale = RelativityFontScale.zoomIn(macFontScale)
                 }
@@ -103,6 +115,8 @@ struct RelativityApp: App {
 
 extension Notification.Name {
     static let relativityQuickSwitch = Notification.Name("relativityQuickSwitch")
+    static let relativityNewChat = Notification.Name("relativityNewChat")
+    static let relativityToggleDiff = Notification.Name("relativityToggleDiff")
 }
 
 private enum ActiveModal: Identifiable {
@@ -272,6 +286,15 @@ struct OverviewWorkspaceView: View {
         .onReceive(NotificationCenter.default.publisher(for: .relativityQuickSwitch)) { _ in
             activeModal = .quickSwitcher
         }
+        .onReceive(NotificationCenter.default.publisher(for: .relativityNewChat)) { _ in
+            activeModal = .newChat
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .relativityToggleDiff)) { _ in
+            if let selectedSession,
+               manager.sessionSummary(for: selectedSession)?.sessionKind == .workspace {
+                showDiffInspector.toggle()
+            }
+        }
         .sheet(item: $activeModal) { modal in
             switch modal {
             case .newChat:
@@ -298,13 +321,24 @@ struct OverviewWorkspaceView: View {
                         }
                 }
                 #if os(macOS)
-                .frame(minWidth: 520, minHeight: 420)
+                .frame(minWidth: 540, minHeight: 440)
                 #endif
+                .relativitySheetSurface(focused: true)
             case .quickSwitcher:
                 QuickSwitcherSheet(
                     manager: manager,
                     onSelectSession: { sid in selectedSession = sid },
-                    onOpenHost: openHostWindowAction
+                    onOpenHost: openHostWindowAction,
+                    onSelectWorkspace: { ws in activeModal = .editWorkspace(ws) },
+                    onNewChat: { activeModal = .newChat },
+                    onAddWorkspace: { activeModal = .addWorkspace(preferredHostId: selectedHostFilterId) },
+                    onToggleDiff: {
+                        if let selectedSession,
+                           manager.sessionSummary(for: selectedSession)?.sessionKind == .workspace {
+                            showDiffInspector.toggle()
+                        }
+                    },
+                    onManageHosts: { activeModal = .hostsManager }
                 )
             case .approvalDetail(let approval):
                 ApprovalDetailSheet(manager: manager, approval: approval)
@@ -469,9 +503,9 @@ struct OverviewWorkspaceView: View {
         }
         .padding(.horizontal, 12)
         .frame(maxWidth: .infinity, minHeight: 36)
-        .relativityGlassCard(cornerRadius: 14, interactive: true)
+        .relativityGlassCapsule(interactive: true)
         .shadow(color: .black.opacity(0.08), radius: 8, x: 0, y: 2)
-        .contentShape(Rectangle())
+        .contentShape(Capsule())
     }
 
     #if os(macOS)

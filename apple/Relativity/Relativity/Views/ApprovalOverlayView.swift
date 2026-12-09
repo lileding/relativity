@@ -7,74 +7,150 @@ struct GlobalApprovalBanner: View {
     let onInspect: () -> Void
 
     @State private var isSubmitting = false
+    @State private var isPreviewExpanded = true
 
     private var hostProfile: HostProfile? {
         manager.host(for: approval.hostId)
     }
 
-    private var allowOption: PermissionOption? {
-        approval.options.first(where: { ($0.kind ?? "").contains("allow") || $0.optionId == "allow" })
+    private var allowOnceOption: PermissionOption? {
+        approval.options.first(where: { ($0.kind ?? "") == "allow_once" || $0.optionId == "allow" })
+            ?? approval.options.first(where: { ($0.kind ?? "").contains("allow") })
             ?? approval.options.first
+    }
+
+    private var allowAlwaysOption: PermissionOption? {
+        approval.options.first(where: {
+            let k = $0.kind ?? ""
+            return k.contains("always") && k.contains("allow") && $0.optionId != allowOnceOption?.optionId
+        })
     }
 
     private var denyOption: PermissionOption? {
         approval.options.first(where: { ($0.kind ?? "").contains("reject") || $0.optionId == "deny" })
     }
 
+    private var commandSummary: String {
+        approval.toolCall["title"]?.stringValue ?? approval.toolCall.singleLineSummary
+    }
+
     var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "hand.raised.fill")
-                .foregroundStyle(.orange)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 10) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color.orange.opacity(0.16))
+                        .frame(width: 32, height: 32)
+                    Image(systemName: "exclamationmark.shield.fill")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.orange)
+                }
 
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    if let hostProfile {
-                        HostBadge(
-                            name: hostProfile.displayName,
-                            color: hostProfile.accentColor,
-                            isOnline: manager.hostStates[hostProfile.id]?.isConnected == true
-                        )
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text("Approval Needed")
+                            .font(.system(size: 13, weight: .semibold))
+                        Text(approval.toolName)
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(.orange)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Color.orange.opacity(0.14), in: Capsule())
+
+                        if let hostProfile {
+                            HostBadge(
+                                name: hostProfile.displayName,
+                                color: hostProfile.accentColor,
+                                isOnline: manager.hostStates[hostProfile.id]?.isConnected == true
+                            )
+                        }
                     }
-                    Text(approval.toolName)
-                        .font(.caption.weight(.semibold))
-                }
-                Text(approval.toolCall["title"]?.stringValue ?? approval.toolCall.singleLineSummary)
-                    .font(.caption2.monospaced())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            .contentShape(Rectangle())
-            .onTapGesture(perform: onInspect)
 
-            Spacer(minLength: 4)
-
-            if let denyOption {
-                Button("Deny") {
-                    submit(optionId: denyOption.optionId)
+                    Text(commandSummary)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
-                .buttonStyle(.bordered)
-                .tint(.red)
+
+                Spacer(minLength: 6)
+
+                Button(isPreviewExpanded ? "Collapse" : "Inspect") {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        isPreviewExpanded.toggle()
+                    }
+                }
+                .relativityGlassButton(prominent: false)
                 .controlSize(.small)
-                .disabled(isSubmitting)
+
+                Button("Details...") {
+                    onInspect()
+                }
+                .relativityGlassButton(prominent: false)
+                .controlSize(.small)
             }
 
-            if let allowOption {
-                Button("Allow") {
-                    submit(optionId: allowOption.optionId)
+            if isPreviewExpanded {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    Text(approval.toolCall.prettyPrinted)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(.primary)
+                        .textSelection(.enabled)
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-                .disabled(isSubmitting)
+                .frame(maxHeight: 96)
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+                )
+            }
+
+            HStack(spacing: 8) {
+                Spacer()
+
+                if let denyOption {
+                    Button("Deny") {
+                        submit(optionId: denyOption.optionId)
+                    }
+                    .relativityGlassButton(prominent: false)
+                    .tint(.red)
+                    .controlSize(.small)
+                    .disabled(isSubmitting)
+                    #if os(macOS)
+                    .keyboardShortcut(.escape, modifiers: [])
+                    #endif
+                }
+
+                if let allowAlwaysOption {
+                    Button(allowAlwaysOption.name) {
+                        submit(optionId: allowAlwaysOption.optionId)
+                    }
+                    .relativityGlassButton(prominent: false)
+                    .controlSize(.small)
+                    .disabled(isSubmitting)
+                }
+
+                if let allowOnceOption {
+                    Button(allowOnceOption.name) {
+                        submit(optionId: allowOnceOption.optionId)
+                    }
+                    .relativityGlassButton(prominent: true)
+                    .controlSize(.small)
+                    .disabled(isSubmitting)
+                    #if os(macOS)
+                    .keyboardShortcut(.return, modifiers: .command)
+                    #endif
+                }
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+        .padding(14)
+        .relativityGlassCard(cornerRadius: 16, tint: Color.orange.opacity(0.08))
         .overlay(
-            RoundedRectangle(cornerRadius: 12)
-                .strokeBorder(Color.orange.opacity(0.5), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(Color.orange.opacity(0.40), lineWidth: 0.9)
         )
-        .shadow(color: .black.opacity(0.15), radius: 8, y: 3)
+        .shadow(color: .black.opacity(0.14), radius: 12, y: 4)
     }
 
     private func submit(optionId: String) {
@@ -93,6 +169,7 @@ struct ApprovalDetailSheet: View {
 
     @State private var isSubmitting = false
     @State private var statusMessage: String?
+    @State private var didCopyPayload = false
 
     var body: some View {
         NavigationStack {
@@ -108,26 +185,55 @@ struct ApprovalDetailSheet: View {
                         }
                     }
 
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(approval.toolName)
-                            .font(.headline)
-                        if let title = approval.toolCall["title"]?.stringValue {
-                            Text(title)
-                                .font(.subheadline.monospaced())
-                                .foregroundStyle(.secondary)
+                    HStack(spacing: 10) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(Color.orange.opacity(0.15))
+                                .frame(width: 34, height: 34)
+                            Image(systemName: "exclamationmark.shield.fill")
+                                .foregroundStyle(.orange)
+                        }
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(approval.toolName)
+                                .font(.headline)
+                            if let title = approval.toolCall["title"]?.stringValue {
+                                Text(title)
+                                    .font(.subheadline.monospaced())
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                     }
 
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("Tool Payload")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
+                        HStack {
+                            Text("Tool Payload")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button {
+                                PlatformClipboard.copy(approval.toolCall.prettyPrinted)
+                                didCopyPayload = true
+                                Task {
+                                    try? await Task.sleep(for: .seconds(1.5))
+                                    didCopyPayload = false
+                                }
+                            } label: {
+                                Label(didCopyPayload ? "Copied" : "Copy", systemImage: didCopyPayload ? "checkmark" : "doc.on.doc")
+                                    .font(.caption2)
+                            }
+                            .relativityGlassButton(prominent: false)
+                            .controlSize(.mini)
+                        }
                         Text(approval.toolCall.prettyPrinted)
                             .font(.system(.caption, design: .monospaced))
                             .textSelection(.enabled)
-                            .padding(10)
+                            .padding(12)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+                            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+                            )
                     }
 
                     if let statusMessage {
@@ -155,7 +261,7 @@ struct ApprovalDetailSheet: View {
                             submit(optionId: option.optionId)
                         }
                         .frame(maxWidth: .infinity)
-                        .buttonStyle(.borderedProminent)
+                        .relativityGlassButton(prominent: !isReject)
                         .tint(isReject ? .red : .accentColor)
                         .disabled(isSubmitting)
                     }
@@ -164,6 +270,10 @@ struct ApprovalDetailSheet: View {
                 .background(.bar)
             }
         }
+        #if os(macOS)
+        .frame(minWidth: 500, minHeight: 380)
+        .relativitySheetSurface(focused: true)
+        #endif
     }
 
     private func submit(optionId: String) {

@@ -9,10 +9,28 @@ struct DiffInspectorView: View {
     @State private var diffResponse: GitDiffResponse?
     @State private var isLoading = false
     @State private var errorMessage: String?
+    @State private var selectedFileId: String? = nil
+    @State private var copiedFileId: String? = nil
 
     private var parsedFiles: [DiffFile] {
         guard let diff = diffResponse?.diff, !diff.isEmpty else { return [] }
         return DiffParser.parse(diff)
+    }
+
+    private var totalAdditions: Int {
+        parsedFiles.reduce(0) { $0 + $1.additionsCount }
+    }
+
+    private var totalDeletions: Int {
+        parsedFiles.reduce(0) { $0 + $1.deletionsCount }
+    }
+
+    private var displayedFiles: [DiffFile] {
+        if let selectedFileId,
+           let match = parsedFiles.first(where: { $0.id == selectedFileId }) {
+            return [match]
+        }
+        return parsedFiles
     }
 
     var body: some View {
@@ -39,28 +57,57 @@ struct DiffInspectorView: View {
                     description: Text("No uncommitted changes in \(cwd)")
                 )
             } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 14) {
-                        if let status = diffResponse?.status,
-                           !status.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text("Git Status")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.secondary)
-                                Text(status.trimmingCharacters(in: .newlines))
-                                    .font(.system(.caption, design: .monospaced))
-                                    .textSelection(.enabled)
-                                    .padding(10)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+                VStack(spacing: 0) {
+                    summaryHeaderBar
+
+                    Divider()
+
+                    if parsedFiles.count > 1 {
+                        fileSelectorStrip
+                        Divider()
+                    }
+
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 14) {
+                            if selectedFileId == nil,
+                               let status = diffResponse?.status,
+                               !status.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text("Git Status")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                    Text(status.trimmingCharacters(in: .newlines))
+                                        .font(.system(.caption, design: .monospaced))
+                                        .textSelection(.enabled)
+                                        .padding(10)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                }
+                            }
+
+                            ForEach(displayedFiles) { file in
+                                DiffFileCard(
+                                    file: file,
+                                    isCopied: copiedFileId == file.id,
+                                    onCopyPath: {
+                                        PlatformClipboard.copy(file.displayPath)
+                                        copiedFileId = file.id
+                                        Task {
+                                            try? await Task.sleep(for: .seconds(1.5))
+                                            if copiedFileId == file.id {
+                                                copiedFileId = nil
+                                            }
+                                        }
+                                    }
+                                )
                             }
                         }
-
-                        ForEach(parsedFiles) { file in
-                            DiffFileCard(file: file)
-                        }
+                        .padding()
                     }
-                    .padding()
+                    #if os(macOS)
+                    .relativityAutomaticScrollEdges(.top)
+                    .relativitySoftScrollEdges(.bottom)
+                    #endif
                 }
             }
         }
@@ -76,8 +123,99 @@ struct DiffInspectorView: View {
             }
         }
         .task(id: scopedSessionId) {
+            selectedFileId = nil
             await refresh()
         }
+    }
+
+    private var summaryHeaderBar: some View {
+        HStack(spacing: 8) {
+            if let branch = diffResponse?.branch, !branch.isEmpty {
+                Label(branch, systemImage: "arrow.triangle.branch")
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color.primary.opacity(0.06), in: Capsule())
+            }
+
+            Spacer()
+
+            Text("+\(totalAdditions)")
+                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                .foregroundStyle(.green)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(Color.green.opacity(0.12), in: Capsule())
+
+            Text("-\(totalDeletions)")
+                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                .foregroundStyle(.red)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(Color.red.opacity(0.12), in: Capsule())
+
+            Text("\(parsedFiles.count) \(parsedFiles.count == 1 ? "file" : "files")")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+    }
+
+    private var fileSelectorStrip: some View {
+        ScrollView(.vertical, showsIndicators: true) {
+            VStack(spacing: 3) {
+                Button {
+                    selectedFileId = nil
+                } label: {
+                    HStack {
+                        Text("All Changed Files (\(parsedFiles.count))")
+                            .font(.system(size: 11.5, weight: selectedFileId == nil ? .semibold : .medium))
+                        Spacer()
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(selectedFileId == nil ? Color.accentColor.opacity(0.13) : Color.clear)
+                    )
+                    .foregroundStyle(selectedFileId == nil ? Color.primary : Color.secondary)
+                }
+                .buttonStyle(.plain)
+
+                ForEach(parsedFiles) { file in
+                    let isSelected = selectedFileId == file.id
+                    Button {
+                        selectedFileId = isSelected ? nil : file.id
+                    } label: {
+                        HStack(spacing: 8) {
+                            Text(URL(fileURLWithPath: file.displayPath).lastPathComponent)
+                                .font(.system(size: 11.5, weight: isSelected ? .semibold : .regular, design: .monospaced))
+                                .lineLimit(1)
+                            Spacer()
+                            Text("+\(file.additionsCount)")
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundStyle(.green)
+                            Text("-\(file.deletionsCount)")
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundStyle(.red)
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(isSelected ? Color.accentColor.opacity(0.13) : Color.clear)
+                        )
+                        .foregroundStyle(isSelected ? Color.primary : Color.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(8)
+        }
+        .frame(maxHeight: 145)
     }
 
     private func refresh() async {
@@ -98,13 +236,16 @@ struct DiffInspectorView: View {
 
 private struct DiffFileCard: View {
     let file: DiffFile
+    let isCopied: Bool
+    let onCopyPath: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
+            HStack(spacing: 8) {
                 Text(file.displayPath)
                     .font(.caption.monospaced().weight(.semibold))
                     .lineLimit(1)
+                    .truncationMode(.middle)
                 Spacer()
                 Text("+\(file.additionsCount)")
                     .font(.caption2.monospaced())
@@ -112,10 +253,16 @@ private struct DiffFileCard: View {
                 Text("-\(file.deletionsCount)")
                     .font(.caption2.monospaced())
                     .foregroundStyle(.red)
+                Button(action: onCopyPath) {
+                    Label(isCopied ? "Copied" : "Path", systemImage: isCopied ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 10.5, weight: .medium))
+                }
+                .relativityGlassButton(prominent: false)
+                .controlSize(.mini)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
-            .background(Color.primary.opacity(0.06))
+            .background(Color.primary.opacity(0.055))
 
             ScrollView(.horizontal, showsIndicators: true) {
                 VStack(alignment: .leading, spacing: 0) {
@@ -142,7 +289,7 @@ private struct DiffFileCard: View {
                             }
                             .font(.system(.caption, design: .monospaced))
                             .padding(.horizontal, 8)
-                            .padding(.vertical, 1)
+                            .padding(.vertical, 1.5)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .background(background(for: line.kind))
                         }
@@ -150,10 +297,10 @@ private struct DiffFileCard: View {
                 }
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.11), lineWidth: 0.75)
         )
     }
 
@@ -176,8 +323,8 @@ private struct DiffFileCard: View {
 
     private func background(for kind: DiffLineKind) -> Color {
         switch kind {
-        case .addition: return .green.opacity(0.1)
-        case .deletion: return .red.opacity(0.1)
+        case .addition: return .green.opacity(0.11)
+        case .deletion: return .red.opacity(0.11)
         case .context, .header: return .clear
         }
     }

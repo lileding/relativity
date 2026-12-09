@@ -8,6 +8,7 @@ struct AddWorkspaceSheet: View {
     let editingWorkspace: WorkspaceRecord?
 
     @State private var selectedHostId: String
+    @State private var selectedAccentColor: HostAccentColor
     @State private var workspaceName: String = ""
     @State private var lastAutoSuggestedName: String = ""
     @State private var hasCustomName: Bool = false
@@ -44,6 +45,7 @@ struct AddWorkspaceSheet: View {
 
         if let editingWorkspace {
             _selectedHostId = State(initialValue: editingWorkspace.hostId)
+            _selectedAccentColor = State(initialValue: editingWorkspace.accentColor)
             _workspaceName = State(initialValue: editingWorkspace.displayName)
             _lastAutoSuggestedName = State(initialValue: editingWorkspace.displayName)
             _hasCustomName = State(initialValue: true)
@@ -64,6 +66,7 @@ struct AddWorkspaceSheet: View {
                 return preferredHostId ?? manager.hosts.first?.id ?? ""
             }()
             _selectedHostId = State(initialValue: initialHost)
+            _selectedAccentColor = State(initialValue: manager.host(for: initialHost)?.accentColor ?? .blue)
         }
     }
 
@@ -107,7 +110,8 @@ struct AddWorkspaceSheet: View {
     var body: some View {
         #if os(macOS)
         macContent
-            .frame(minWidth: 580, idealWidth: 660, minHeight: 520, idealHeight: 620)
+            .frame(minWidth: 600, idealWidth: 660, minHeight: 540, idealHeight: 640)
+            .relativitySheetSurface(focused: true)
             .task(id: selectedHostId) {
                 let loaded = await loadBrowse(path: initialBrowsePath, clearFilterOnSuccess: false)
                 if !loaded && initialBrowsePath != nil && isSelectedHostOnline {
@@ -133,8 +137,22 @@ struct AddWorkspaceSheet: View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(alignment: .center, spacing: 12) {
-                    Text(isEditing ? "Edit Workspace" : "Add Workspace")
-                        .font(.system(size: 20, weight: .semibold))
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(selectedAccentColor.swiftUIColor.opacity(0.18))
+                            .frame(width: 36, height: 36)
+                        Image(systemName: editingWorkspace?.icon ?? "folder.fill")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(selectedAccentColor.swiftUIColor)
+                    }
+
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(isEditing ? "Edit Workspace" : "Add Workspace")
+                            .font(.system(size: 18, weight: .semibold))
+                        Text("Syncs across macOS and iOS via relativityd")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                    }
 
                     Spacer()
 
@@ -143,7 +161,7 @@ struct AddWorkspaceSheet: View {
 
                 workspaceNameField
 
-                if isEditing {
+                if isEditing || !directories.isEmpty {
                     editableDirectoriesSection
                 }
             }
@@ -155,13 +173,7 @@ struct AddWorkspaceSheet: View {
                 .padding(.horizontal, 20)
                 .frame(maxHeight: .infinity)
 
-            if !isEditing {
-                macSelectionStrip
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 12)
-            } else {
-                Spacer().frame(height: 12)
-            }
+            Spacer().frame(height: 12)
 
             if let saveError {
                 errorBanner(saveError)
@@ -389,37 +401,60 @@ struct AddWorkspaceSheet: View {
 
     private var workspaceNameField: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Workspace name")
+            Text("Workspace name & accent")
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(.secondary)
 
-            TextField("Name this workspace", text: $workspaceName)
-                .textFieldStyle(.plain)
-                .font(.system(size: 14))
-                .focused($focusedField, equals: .name)
-                .padding(.horizontal, 12)
-                #if os(iOS)
-                .frame(minHeight: 44)
-                #else
-                .frame(height: 34)
-                #endif
-                .background(
-                    Color.primary.opacity(0.06),
-                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(Color.primary.opacity(0.11), lineWidth: 0.75)
-                )
-                .onChange(of: workspaceName) { _, newValue in
-                    guard !isApplyingAutoName else { return }
-                    let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if trimmed.isEmpty {
-                        hasCustomName = false
-                    } else if newValue != lastAutoSuggestedName {
-                        hasCustomName = true
+            HStack(spacing: 12) {
+                TextField("Name this workspace", text: $workspaceName)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 14))
+                    .focused($focusedField, equals: .name)
+                    .padding(.horizontal, 12)
+                    #if os(iOS)
+                    .frame(minHeight: 44)
+                    #else
+                    .frame(height: 34)
+                    #endif
+                    .background(
+                        Color.primary.opacity(0.06),
+                        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.11), lineWidth: 0.75)
+                    )
+                    .onChange(of: workspaceName) { _, newValue in
+                        guard !isApplyingAutoName else { return }
+                        let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if trimmed.isEmpty {
+                            hasCustomName = false
+                        } else if newValue != lastAutoSuggestedName {
+                            hasCustomName = true
+                        }
+                    }
+
+                #if os(macOS)
+                HStack(spacing: 6) {
+                    ForEach(HostAccentColor.allCases, id: \.self) { color in
+                        Button {
+                            selectedAccentColor = color
+                        } label: {
+                            Circle()
+                                .fill(color.swiftUIColor)
+                                .frame(width: 16, height: 16)
+                                .overlay(
+                                    Circle()
+                                        .strokeBorder(Color.white.opacity(0.9), lineWidth: selectedAccentColor == color ? 2 : 0)
+                                )
+                                .scaleEffect(selectedAccentColor == color ? 1.18 : 1.0)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(color.rawValue)
                     }
                 }
+                #endif
+            }
         }
     }
 
@@ -813,10 +848,22 @@ struct AddWorkspaceSheet: View {
                                 Divider().opacity(0.4)
                             }
                             HStack(spacing: 8) {
-                                Image(systemName: idx == 0 ? "star.fill" : "folder.fill")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(idx == 0 ? Color.accentColor : Color.secondary)
-                                    .frame(width: 14)
+                                #if os(macOS)
+                                Image(systemName: "line.3.horizontal")
+                                    .font(.system(size: 10, weight: .medium))
+                                    .foregroundStyle(.tertiary)
+                                #endif
+
+                                Button {
+                                    promoteDirectoryToPrimary(dir)
+                                } label: {
+                                    Image(systemName: idx == 0 ? "star.fill" : "star")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(idx == 0 ? Color.accentColor : Color.secondary)
+                                        .frame(width: 16, height: 16)
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(idx == 0)
 
                                 VStack(alignment: .leading, spacing: 1) {
                                     HStack(spacing: 6) {
@@ -830,6 +877,14 @@ struct AddWorkspaceSheet: View {
                                                 .padding(.horizontal, 5)
                                                 .padding(.vertical, 1)
                                                 .background(Color.accentColor.opacity(0.14), in: Capsule())
+                                        }
+                                        if dir.normalizedPath.contains(".wt") || dir.normalizedPath.contains("worktree") {
+                                            Text("worktree")
+                                                .font(.system(size: 10, weight: .medium))
+                                                .foregroundStyle(.blue)
+                                                .padding(.horizontal, 5)
+                                                .padding(.vertical, 1)
+                                                .background(Color.blue.opacity(0.12), in: Capsule())
                                         }
                                     }
                                     Text(dir.normalizedPath)
@@ -880,6 +935,21 @@ struct AddWorkspaceSheet: View {
                             }
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
+                            .background(idx == 0 ? Color.accentColor.opacity(0.07) : Color.clear)
+                            .draggable(dir.id)
+                            .dropDestination(for: String.self) { items, _ in
+                                guard let draggedId = items.first,
+                                      let fromIdx = directories.firstIndex(where: { $0.id == draggedId }),
+                                      fromIdx != idx else {
+                                    return false
+                                }
+                                withAnimation(.easeInOut(duration: 0.16)) {
+                                    let moved = directories.remove(at: fromIdx)
+                                    directories.insert(moved, at: idx)
+                                    syncAutoNameIfNeeded()
+                                }
+                                return true
+                            }
                         }
                     }
                 }
@@ -1156,14 +1226,15 @@ struct AddWorkspaceSheet: View {
                 try manager.updateWorkspace(
                     id: existing.id,
                     displayName: finalName,
-                    directories: directories
+                    directories: directories,
+                    accentColor: selectedAccentColor
                 )
             } else {
                 let record = WorkspaceRecord(
                     hostId: selectedHostId,
                     displayName: finalName,
                     directories: directories,
-                    accentColor: selectedHost?.accentColor ?? .blue
+                    accentColor: selectedAccentColor
                 )
                 try manager.upsertWorkspace(record)
             }
