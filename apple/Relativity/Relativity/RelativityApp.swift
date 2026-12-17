@@ -182,27 +182,27 @@ struct OverviewWorkspaceView: View {
 
     var body: some View {
         NavigationSplitView {
-            SidebarView(
-                manager: manager,
-                selection: $selectedSession,
-                fixedHostId: fixedHostId,
-                externalHostFilterId: fixedHostId == nil ? $selectedHostFilterId : nil,
-                onNewChat: { activeModal = .newChat },
-                onNewWorkspaceSession: { ws in activeModal = .newWorkspaceSession(ws) },
-                onAddWorkspace: { preferred in activeModal = .addWorkspace(preferredHostId: preferred) },
-                onEditWorkspace: { ws in activeModal = .editWorkspace(ws) },
-                onRenameSession: { sess in renamingSession = sess },
-                onDeleteSession: { sess in deletingSession = sess },
-                onOpenHostWindow: openHostWindowAction
-            )
+            VStack(spacing: 0) {
+                SidebarView(
+                    manager: manager,
+                    selection: $selectedSession,
+                    fixedHostId: fixedHostId,
+                    externalHostFilterId: fixedHostId == nil ? $selectedHostFilterId : nil,
+                    onNewChat: { activeModal = .newChat },
+                    onNewWorkspaceSession: { ws in activeModal = .newWorkspaceSession(ws) },
+                    onAddWorkspace: { preferred in activeModal = .addWorkspace(preferredHostId: preferred) },
+                    onEditWorkspace: { ws in activeModal = .editWorkspace(ws) },
+                    onRenameSession: { sess in renamingSession = sess },
+                    onDeleteSession: { sess in deletingSession = sess },
+                    onOpenHostWindow: openHostWindowAction
+                )
+                sidebarHostFooter
+            }
             .navigationSplitViewColumnWidth(
                 min: RelativityLayout.sidebarMinWidth,
                 ideal: RelativityLayout.sidebarIdealWidth,
                 max: RelativityLayout.sidebarMaxWidth
             )
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                sidebarHostFooter
-            }
             .toolbar {
                 ToolbarItem(placement: .navigation) {
                     Button {

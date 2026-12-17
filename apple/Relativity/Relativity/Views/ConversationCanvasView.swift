@@ -16,6 +16,7 @@ struct ConversationCanvasView: View {
 
     @Environment(\.relativityFontScale) private var fontScale
     #if os(macOS)
+    @Environment(\.colorScheme) private var colorScheme
     @AppStorage(RelativityFontScale.storageKey) private var storedFontScale: Double = RelativityFontScale.defaultScale
     #endif
 
@@ -143,7 +144,7 @@ struct ConversationCanvasView: View {
 
     private var canvasBackgroundColor: Color {
         #if os(macOS)
-        return Color(nsColor: .windowBackgroundColor)
+        return colorScheme == .dark ? Color(red: 21 / 255, green: 22 / 255, blue: 25 / 255) : .white
         #else
         return Color(uiColor: .systemBackground)
         #endif
@@ -153,7 +154,7 @@ struct ConversationCanvasView: View {
     private var transcript: some View {
         let entries = projectedEntries
 
-        ScrollViewReader { proxy in
+        return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     if entries.isEmpty {

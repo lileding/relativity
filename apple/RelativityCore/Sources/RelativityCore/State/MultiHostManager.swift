@@ -619,12 +619,21 @@ extension MultiHostManager {
             HostProfile(id: "preview-\(index)", displayName: name, endpointURL: "wss://preview.invalid", isEnabled: false)
         }
         manager.hostStates = ["preview-0": .connected, "preview-1": .disconnected]
+        let workspace = WorkspaceRecord(
+            id: "preview-dragonfly", hostId: "preview-0", displayName: "DragonFlyBSD",
+            directories: [WorkspaceDirectory(path: "/src/DragonFlyBSD"), WorkspaceDirectory(path: "/src/DeltaPorts")]
+        )
+        do {
+            try manager.upsertWorkspace(workspace)
+        } catch {
+            preconditionFailure("Invalid preview workspace: \(error)")
+        }
         let titles = ["VM fault review", "Tool activity", "Streaming", "Approval", "Failure", "Large diff"]
         for index in 0..<200 {
             let host = index < 100 ? "preview-0" : "preview-1"
             let session = SessionSummary(
                 sessionId: "sample-\(index)", harnessId: "codex", sessionKind: .workspace,
-                workspaceId: nil, executionMode: .local,
+                workspaceId: index < 6 ? workspace.id : nil, executionMode: .local,
                 cwd: index < 6 ? "/src/DragonFlyBSD" : "/src/Project-\(index / 10)",
                 additionalDirectories: [], sourceRepoPath: nil, worktreeBranch: "main", worktreeBaseRef: nil,
                 title: index < titles.count ? titles[index] : "工作区 \(index) · A very long conversation title",
@@ -671,7 +680,7 @@ extension MultiHostManager {
                 ]
             }
         }
-        manager.activeSessionId = manager.allScopedSessions.first?.id
+        manager.activeSessionId = ScopedSessionID(hostId: "preview-0", sessionId: "sample-0")
         return manager
     }
 }

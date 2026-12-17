@@ -37,9 +37,8 @@ struct SidebarView: View {
     var onOpenHostWindow: ((String) -> Void)? = nil
 
     @State private var searchText: String = ""
-    @State private var expandedWorkspaceIds: Set<String> = []
-    @State private var expandedProjectIds: Set<String> = []
-    @State private var initializedGroupIds: Set<String> = []
+    @State private var collapsedWorkspaceIds: Set<String> = []
+    @State private var collapsedProjectIds: Set<String> = []
     @State private var pinErrorMessage: String? = nil
 
     private var effectiveHostFilter: String? {
@@ -143,15 +142,6 @@ struct SidebarView: View {
                 #endif
                 .modifier(ConditionalSearchableModifier(enabled: showInlineSearch && scope != .all, text: $searchText, prompt: searchPrompt))
             }
-        }
-        .onAppear {
-            syncDefaultExpansion(grouping: currentGrouping)
-        }
-        .onChange(of: currentGrouping.groupedWorkspaces.map(\.id)) { _, _ in
-            syncDefaultExpansion(grouping: currentGrouping)
-        }
-        .onChange(of: currentGrouping.discoveredProjects.map(\.id)) { _, _ in
-            syncDefaultExpansion(grouping: currentGrouping)
         }
     }
 
@@ -429,34 +419,23 @@ struct SidebarView: View {
         }
     }
 
-    private func syncDefaultExpansion(grouping: WorkspaceGroupingResult) {
-        for group in grouping.groupedWorkspaces where !initializedGroupIds.contains(group.id) {
-            initializedGroupIds.insert(group.id)
-            expandedWorkspaceIds.insert(group.id)
-        }
-        for project in grouping.discoveredProjects where !initializedGroupIds.contains(project.id) {
-            initializedGroupIds.insert(project.id)
-            expandedProjectIds.insert(project.id)
-        }
-    }
-
     private func revealAndSelect(_ item: ScopedSession, in grouping: WorkspaceGroupingResult) {
         if let ws = grouping.groupedWorkspaces.first(where: { $0.sessions.contains(where: { $0.id == item.id }) }) {
-            expandedWorkspaceIds.insert(ws.id)
+            collapsedWorkspaceIds.remove(ws.id)
         } else if let proj = grouping.discoveredProjects.first(where: { $0.sessions.contains(where: { $0.id == item.id }) }) {
-            expandedProjectIds.insert(proj.id)
+            collapsedProjectIds.remove(proj.id)
         }
         selection = item.id
     }
 
     private func workspaceBinding(for id: String) -> Binding<Bool> {
         Binding(
-            get: { expandedWorkspaceIds.contains(id) },
+            get: { !collapsedWorkspaceIds.contains(id) },
             set: { isOpen in
                 if isOpen {
-                    expandedWorkspaceIds.insert(id)
+                    collapsedWorkspaceIds.remove(id)
                 } else {
-                    expandedWorkspaceIds.remove(id)
+                    collapsedWorkspaceIds.insert(id)
                 }
             }
         )
@@ -464,12 +443,12 @@ struct SidebarView: View {
 
     private func projectBinding(for id: String) -> Binding<Bool> {
         Binding(
-            get: { expandedProjectIds.contains(id) },
+            get: { !collapsedProjectIds.contains(id) },
             set: { isOpen in
                 if isOpen {
-                    expandedProjectIds.insert(id)
+                    collapsedProjectIds.remove(id)
                 } else {
-                    expandedProjectIds.remove(id)
+                    collapsedProjectIds.insert(id)
                 }
             }
         )
@@ -500,8 +479,7 @@ struct SidebarView: View {
         do {
             let record = try manager.pinDiscoveredProject(project)
             pinErrorMessage = nil
-            initializedGroupIds.insert(record.id)
-            expandedWorkspaceIds.insert(record.id)
+            collapsedWorkspaceIds.remove(record.id)
             if let preservedSelection {
                 selection = preservedSelection
             }
@@ -769,7 +747,12 @@ private struct SessionListRow: View {
                     #else
                     .font(.system(size: 15, weight: .regular))
                     #endif
+                    #if os(macOS)
+                    .lineLimit(1)
+                    .help(item.summary.title)
+                    #else
                     .lineLimit(2)
+                    #endif
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -1172,7 +1155,12 @@ struct SessionRowView: View {
                     #else
                     .font(.body)
                     #endif
+                    #if os(macOS)
+                    .lineLimit(1)
+                    .help(item.summary.title)
+                    #else
                     .lineLimit(2)
+                    #endif
 
                 if showHostBadge {
                     HStack(spacing: 6) {

@@ -110,14 +110,8 @@ struct AddWorkspaceSheet: View {
     var body: some View {
         #if os(macOS)
         macContent
-            .frame(minWidth: 600, idealWidth: 660, minHeight: 540, idealHeight: 640)
+            .frame(minWidth: 560, idealWidth: 610, minHeight: 420, idealHeight: 460)
             .relativitySheetSurface(focused: true)
-            .task(id: selectedHostId) {
-                let loaded = await loadBrowse(path: initialBrowsePath, clearFilterOnSuccess: false)
-                if !loaded && initialBrowsePath != nil && isSelectedHostOnline {
-                    await loadBrowse(path: nil, clearFilterOnSuccess: false)
-                }
-            }
         #else
         iosContent
             .presentationDetents([.large])
@@ -134,47 +128,50 @@ struct AddWorkspaceSheet: View {
     // MARK: - macOS Layout
 
     #if os(macOS)
+    @State private var showingBrowser = false
+
     private var macContent: some View {
         VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .center, spacing: 12) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(selectedAccentColor.swiftUIColor.opacity(0.18))
-                            .frame(width: 36, height: 36)
-                        Image(systemName: editingWorkspace?.icon ?? "folder.fill")
-                            .font(.system(size: 17, weight: .semibold))
-                            .foregroundStyle(selectedAccentColor.swiftUIColor)
-                    }
-
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(isEditing ? "Edit Workspace" : "Add Workspace")
-                            .font(.system(size: 18, weight: .semibold))
-                        Text("Syncs across macOS and iOS via relativityd")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.secondary)
-                    }
-
-                    Spacer()
-
-                    hostPickerControl
+            Form {
+                Section {
+                    LabeledContent("Host") { hostPickerControl }
+                    workspaceNameField
+                } header: {
+                    Text(isEditing ? "Edit Workspace" : "Add Workspace").font(.title3.bold())
                 }
-
-                workspaceNameField
-
-                if isEditing || !directories.isEmpty {
+                Section {
                     editableDirectoriesSection
+                    Button("Add Directory…", systemImage: "folder.badge.plus") {
+                        showingBrowser = true
+                    }
+                    .disabled(!isSelectedHostOnline)
                 }
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 18)
-            .padding(.bottom, 14)
-
-            browserCanvas
-                .padding(.horizontal, 20)
-                .frame(maxHeight: .infinity)
-
-            Spacer().frame(height: 12)
+            .formStyle(.grouped)
+            .sheet(isPresented: $showingBrowser) {
+                VStack(spacing: 12) {
+                    browserCanvas
+                    macSelectionStrip
+                    HStack {
+                        Spacer()
+                        Button("Done") { showingBrowser = false }
+                            .keyboardShortcut(.return, modifiers: .command)
+                    }
+                }
+                .padding(18)
+                .frame(minWidth: 620, minHeight: 510)
+                .task(id: selectedHostId) {
+                    let path = currentBrowse?.currentPath ?? initialBrowsePath
+                    let loaded = await loadBrowse(path: path, clearFilterOnSuccess: false)
+                    if !loaded && path != nil && isSelectedHostOnline && !Task.isCancelled {
+                        await loadBrowse(path: nil, clearFilterOnSuccess: false)
+                    }
+                }
+                .onExitCommand {
+                    if isEditingPath { isEditingPath = false } else { showingBrowser = false }
+                }
+                .onDisappear { isEditingPath = false }
+            }
 
             if let saveError {
                 errorBanner(saveError)
@@ -202,13 +199,7 @@ struct AddWorkspaceSheet: View {
             .padding(.horizontal, 20)
             .frame(height: 56)
         }
-        .onExitCommand {
-            if isEditingPath {
-                isEditingPath = false
-            } else {
-                dismiss()
-            }
-        }
+        .onExitCommand { dismiss() }
         .onChange(of: focusedField) { oldValue, newValue in
             if oldValue == .name && newValue != .name {
                 resumeSuggestedNameIfEmpty()
