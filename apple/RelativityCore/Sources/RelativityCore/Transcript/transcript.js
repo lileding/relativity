@@ -131,7 +131,15 @@ window.addEventListener('scroll', () => {
 
 function anchor() {
     if (pinned) return null
-    const node = document.elementFromPoint(innerWidth/2, 8)?.closest('article')
+    // Search vertically so the anchor also works beside a short bubble or in a gap.
+    let low = 0
+    let high = main.children.length
+    while (low < high) {
+        const middle = Math.floor((low + high) / 2)
+        if (main.children[middle].getBoundingClientRect().bottom <= 0) low = middle + 1
+        else high = middle
+    }
+    const node = main.children[low]
     return node && {node, y:node.getBoundingClientRect().top}
 }
 let lastAnchor

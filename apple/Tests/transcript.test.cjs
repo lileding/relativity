@@ -53,5 +53,25 @@ test('isolated transcript: rendering, incremental updates, scrolling and actions
   await page.setViewportSize({width:375,height:650})
   await apply({reset:true,entries:[first,{...second,text:'a'.repeat(500)}]})
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),true)
+  await apply({reset:true,online:false,entries:[{role:'question',id:'ask:1',text:'Continue?'}]})
+  const answer = page.getByRole('button',{name:'Answer'})
+  assert.equal(await answer.isDisabled(),true)
+  await apply({online:true})
+  await answer.click()
+  assert.equal(await page.evaluate(() => events.some(e => e.action==='answerQuestion' && e.id==='ask:1')),true)
+
+  // Right-aligned bubbles and inter-row gaps can leave the viewport centre empty.
+  const bubbles = Array.from({length:50},(_,i)=>({role:'user', id:'user:'+i, text:'short'}))
+  await apply({reset:true,scale:1,entries:bubbles})
+  await page.evaluate(() => {
+    document.documentElement.style.overflowAnchor = 'none'
+    window.target = document.querySelectorAll('article')[10]
+    window.scrollBy(0,target.getBoundingClientRect().top - 15)
+  })
+  await page.waitForFunction(() => events.at(-1)?.pinned===false)
+  const top = () => page.evaluate(() => target.getBoundingClientRect().top)
+  const before = await top()
+  await apply({entries:[{...bubbles[0],text:'long '.repeat(120)}]})
+  assert.ok(Math.abs(await top()-before)<1, 'upstream edits must preserve the reading position')
   assert.deepEqual(errors,[])
 })
