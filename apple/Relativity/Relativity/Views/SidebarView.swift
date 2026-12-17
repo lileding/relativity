@@ -90,6 +90,37 @@ struct SidebarView: View {
                 }
                 #if os(macOS)
                 .listStyle(.sidebar)
+                .environment(\.defaultMinListRowHeight, 28)
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(spacing: 9) {
+                            Image(nsImage: NSApplication.shared.applicationIconImage)
+                                .resizable().frame(width: 32, height: 32)
+                            Text("Relativity").font(.title3.weight(.semibold))
+                        }
+                        Button(action: onNewChat) {
+                            Label("New Chat", systemImage: "square.and.pencil")
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        HStack {
+                            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                            TextField("Search", text: $searchText)
+                                .textFieldStyle(.plain)
+                            if !searchText.isEmpty {
+                                Button { searchText = "" } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Clear search")
+                            }
+                        }
+                        .padding(.horizontal, 10).frame(height: 30)
+                        .relativityGlassCapsule()
+                    }
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                }
                 .relativityAutomaticScrollEdges(.top)
                 .relativitySoftScrollEdges(.bottom)
                 #else
@@ -162,7 +193,7 @@ struct SidebarView: View {
                     let hostOnline = manager.hostStates[item.hostId]?.isConnected == true
                     Group {
                         if usesNativeSelection {
-                            ChatSidebarRow(
+                            SessionListRow(
                                 manager: manager,
                                 item: item,
                                 showHostSubtitle: showHostSubtitleInAllHosts
@@ -172,7 +203,7 @@ struct SidebarView: View {
                             Button {
                                 selection = item.id
                             } label: {
-                                ChatSidebarRow(
+                                SessionListRow(
                                     manager: manager,
                                     item: item,
                                     showHostSubtitle: showHostSubtitleInAllHosts
@@ -358,7 +389,7 @@ struct SidebarView: View {
             let hostOnline = manager.hostStates[item.hostId]?.isConnected == true
             Group {
                 if usesNativeSelection {
-                    ProjectChildSessionRow(
+                    SessionListRow(manager: manager,
                         item: item,
                         leadingIndent: SidebarLayout.workspaceTitleLeadingIndent
                     )
@@ -367,7 +398,7 @@ struct SidebarView: View {
                     Button {
                         selection = item.id
                     } label: {
-                        ProjectChildSessionRow(
+                        SessionListRow(manager: manager,
                             item: item,
                             leadingIndent: SidebarLayout.workspaceTitleLeadingIndent
                         )
@@ -704,11 +735,12 @@ private struct AttentionShortcutRow: View {
     }
 }
 
-private struct ChatSidebarRow: View {
+private struct SessionListRow: View {
     @Environment(\.relativityFontScale) private var rawFontScale
     let manager: MultiHostManager
     let item: ScopedSession
-    let showHostSubtitle: Bool
+    var showHostSubtitle = false
+    var leadingIndent: CGFloat = 0
 
     #if os(macOS)
     private var sidebarScale: CGFloat { min(max(rawFontScale, 0.85), 1.35) }
@@ -725,6 +757,11 @@ private struct ChatSidebarRow: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: 8) {
+            #if os(macOS)
+            Image(systemName: "bubble.left")
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            #endif
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.summary.title)
                     #if os(macOS)
@@ -732,7 +769,7 @@ private struct ChatSidebarRow: View {
                     #else
                     .font(.system(size: 15, weight: .regular))
                     #endif
-                    .lineLimit(nil)
+                    .lineLimit(2)
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -768,53 +805,11 @@ private struct ChatSidebarRow: View {
             SessionStatusGlyph(summary: item.summary)
             #endif
         }
-        #if os(macOS)
-        .frame(minHeight: hostName == nil ? 30 : 38)
-        #else
-        .frame(minHeight: hostName == nil ? 24 : 34)
-        #endif
-    }
-}
-
-private struct ProjectChildSessionRow: View {
-    @Environment(\.relativityFontScale) private var rawFontScale
-    let item: ScopedSession
-    var leadingIndent: CGFloat = 0
-
-    #if os(macOS)
-    private var sidebarScale: CGFloat { min(max(rawFontScale, 0.85), 1.35) }
-    #endif
-
-    var body: some View {
-        HStack(alignment: .center, spacing: 8) {
-            Text(item.summary.title)
-                #if os(macOS)
-                .font(.system(size: 13 * sidebarScale, weight: .medium))
-                #else
-                .font(.system(size: 15, weight: .regular))
-                #endif
-                .lineLimit(nil)
-                .multilineTextAlignment(.leading)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .layoutPriority(1)
-            #if os(iOS)
-            if item.summary.runState != .idle || item.summary.pendingApprovalCount > 0 {
-                SessionStatusGlyph(summary: item.summary)
-            } else {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.tertiary)
-            }
-            #else
-            SessionStatusGlyph(summary: item.summary)
-            #endif
-        }
         .padding(.leading, leadingIndent)
         #if os(macOS)
-        .frame(minHeight: 28)
+        .frame(minHeight: hostName == nil ? 24 : 36)
         #else
-        .frame(minHeight: 24)
+        .frame(minHeight: hostName == nil ? 24 : 34)
         #endif
     }
 }

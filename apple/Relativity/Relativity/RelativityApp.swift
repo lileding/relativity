@@ -30,6 +30,7 @@ struct RelativityApp: App {
                     Task { _ = try? await manager.pair(uriString: url.absoluteString) }
                 }
         }
+        .defaultSize(width: 1440, height: 900)
         .commands {
             CommandGroup(after: .newItem) {
                 Button("New Global Chat") {

@@ -49,7 +49,7 @@ struct ConversationCanvasView: View {
         let hostName = host?.displayName ?? scopedId.hostId
         guard let summary else { return hostName }
         if summary.sessionKind == .workspace {
-            let suffix = summary.worktreeBranch ?? URL(fileURLWithPath: summary.cwd).lastPathComponent
+            let suffix = URL(fileURLWithPath: summary.cwd).lastPathComponent
             if !suffix.isEmpty {
                 return "\(hostName) - \(suffix)"
             }
@@ -252,6 +252,13 @@ struct ConversationCanvasView: View {
     @ToolbarContentBuilder
     private var legacyToolbarItems: some ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
+            #if os(macOS)
+            if let branch = summary?.worktreeBranch, !branch.isEmpty {
+                Label(branch, systemImage: "arrow.triangle.branch")
+                    .labelStyle(.titleAndIcon).lineLimit(1).truncationMode(.middle)
+                    .frame(maxWidth: 180)
+            }
+            #endif
             if let summary, summary.sessionKind == .workspace, let onToggleDiff {
                 Button(action: onToggleDiff) {
                     Label("Diff", systemImage: "sidebar.right")
@@ -267,12 +274,7 @@ struct ConversationCanvasView: View {
             }
             .menuIndicator(.hidden)
 
-            Button {
-                Task { await manager.openSession(scopedId) }
-            } label: {
-                Label("Refresh", systemImage: "arrow.clockwise")
-            }
-            .help("Reload Session")
+
         }
     }
 

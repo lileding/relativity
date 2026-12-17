@@ -64,10 +64,10 @@ extension SessionRunState {
 }
 
 enum RelativityLayout {
-    static let sidebarMinWidth: CGFloat = 240
-    static let sidebarIdealWidth: CGFloat = 280
-    static let sidebarMaxWidth: CGFloat = 360
-    static let transcriptMaxWidth: CGFloat = 760
+    static let sidebarMinWidth: CGFloat = 220
+    static let sidebarIdealWidth: CGFloat = 260
+    static let sidebarMaxWidth: CGFloat = 340
+    static let transcriptMaxWidth: CGFloat = 800
     static let userBubbleCornerRadius: CGFloat = 14
 
     static var transcriptHorizontalPadding: CGFloat {
