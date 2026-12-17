@@ -261,6 +261,7 @@ public struct AvailableCommand: Codable, Sendable, Equatable, Hashable, Identifi
 }
 
 public enum SessionUpdateKind: Sendable, Equatable {
+    case historyReplace(items: [JSONValue])
     case agentMessageChunk(text: String)
     case agentThoughtChunk(text: String)
     case userMessageChunk(text: String)
@@ -309,6 +310,9 @@ public struct SessionUpdateEnvelope: Sendable, Equatable {
 
         let parsedUpdate: SessionUpdateKind
         switch kindStr {
+        case "history_replace":
+            guard let items = updateObj["items"]?.arrayValue else { return nil }
+            parsedUpdate = .historyReplace(items: items)
         case "agent_message_chunk":
             let text = updateObj["content"]?["text"]?.stringValue ?? ""
             parsedUpdate = .agentMessageChunk(text: text)

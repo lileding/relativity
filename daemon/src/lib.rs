@@ -1,5 +1,6 @@
 pub mod acp;
 pub mod admin;
+mod codex;
 pub mod config;
 pub mod harness;
 pub mod mux;

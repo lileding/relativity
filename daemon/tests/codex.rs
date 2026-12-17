@@ -1,0 +1,427 @@
+use futures_util::{SinkExt, StreamExt};
+use relativityd::{
+    acp::codec::RpcId,
+    config::{CommonArgs, DaemonConfig},
+    harness::{HarnessRegistry, HarnessSpec},
+    mux::Hub,
+    store::SqliteStore,
+};
+use serde_json::{json, Value};
+use std::{path::Path, sync::Arc, time::Duration};
+use tokio::{
+    net::{UnixListener, UnixStream},
+    time::timeout,
+};
+use tokio_tungstenite::{accept_async, tungstenite::Message, WebSocketStream};
+
+fn hub(dir: &Path, socket: &Path) -> Arc<Hub> {
+    let config = DaemonConfig::from_args(CommonArgs {
+        host: Some("127.0.0.1".into()),
+        port: Some(0),
+        config_dir: Some(dir.join("cfg")),
+        data_dir: Some(dir.join("data")),
+        token: Some("local-test".into()),
+        rotate_token: false,
+    })
+    .unwrap();
+    let mut spec = HarnessSpec::simple("codex", "Codex", "must-not-execute", vec![], true, None);
+    spec.env
+        .insert("CODEX_HOME".into(), socket.display().to_string());
+    let store = SqliteStore::open(&config.db_path).unwrap();
+    Hub::start(config, HarnessRegistry::with_custom(vec![spec]), store)
+}
+async fn call(h: &Hub, m: &str, p: Value) -> Value {
+    let r = timeout(
+        Duration::from_secs(15),
+        h.handle_client_request("apple", RpcId::Int(1), m, p),
+    )
+    .await
+    .unwrap();
+    assert!(r.error.is_none(), "{m}: {:?}", r.error);
+    r.result.unwrap()
+}
+type Socket = WebSocketStream<UnixStream>;
+async fn receive(ws: &mut Socket) -> Value {
+    let data = ws.next().await.unwrap().unwrap();
+    serde_json::from_slice(&data.into_data()).unwrap()
+}
+async fn send(ws: &mut Socket, msg: Value) {
+    ws.send(Message::Text(msg.to_string().into()))
+        .await
+        .unwrap();
+}
+async fn next_event(rx: &mut tokio::sync::mpsc::Receiver<String>, key: &str) -> Value {
+    timeout(Duration::from_secs(3), async {
+        loop {
+            let msg = rx.recv().await.unwrap();
+            if msg.contains(key) {
+                return serde_json::from_str(&msg).unwrap();
+            }
+        }
+    })
+    .await
+    .unwrap()
+}
+#[tokio::test]
+async fn shared_thread_history_live_turn_approval_and_cancel() {
+    let tmp = tempfile::tempdir().unwrap();
+    let control = tmp.path().join("app-server-control");
+    std::fs::create_dir(&control).unwrap();
+    let listener = UnixListener::bind(control.join("app-server-control.sock")).unwrap();
+    let h = hub(tmp.path(), tmp.path());
+    let mut rx = h.register_client("apple".into()).await;
+    let server = tokio::spawn(async move {
+        let mut ws = accept_async(listener.accept().await.unwrap().0)
+            .await
+            .unwrap();
+        let thread = json!({"id":"shared","sessionId":"different","cwd":"/tmp","name":"From CLI","updatedAt":1760000000,"turns":[{"id":"old","status":"completed","items":[{"id":"u","type":"userMessage","content":[{"type":"text","text":"hello"}]},{"id":"a","type":"agentMessage","text":"history"}]}]});
+        loop {
+            let q = receive(&mut ws).await;
+            let id = &q["id"];
+            let p = &q["params"];
+            if id == "approval" {
+                assert_eq!(q["result"]["decision"], "accept");
+                continue;
+            }
+            let result = match q["method"].as_str().unwrap() {
+                "initialize" => json!({"userAgent":"codex"}),
+                "initialized" => continue,
+                "model/list" => {
+                    json!({"data":[{"id":"test","displayName":"Test","supportedReasoningEfforts":[{"reasoningEffort":"high"}]}]})
+                }
+                "thread/list" => json!({"data":[],"nextCursor":null}),
+                "thread/loaded/list" => json!({"data":["shared"]}),
+                "thread/read" => {
+                    assert_eq!(p["threadId"], "shared");
+                    json!({"thread":thread})
+                }
+                "thread/resume" => {
+                    assert_eq!(p["threadId"], "shared");
+                    assert!(p.get("cwd").is_none());
+                    json!({"thread":thread,"model":"test","reasoningEffort":"high","turnsBackwardsCursor":"before"})
+                }
+                "thread/turns/list" => {
+                    assert_eq!(p["itemsView"], "full");
+                    assert_eq!(p["sortDirection"], "desc");
+                    assert_eq!(p["cursor"], "before");
+                    json!({"data":[{"id":"earlier","items":[{"type":"agentMessage","text":"earlier"}]}]})
+                }
+                "turn/steer" => {
+                    assert_eq!(p["expectedTurnId"], "t");
+                    assert_eq!(p["input"][0]["text"], "follow-up");
+                    json!({})
+                }
+                "turn/start" => {
+                    assert_eq!(p["threadId"], "shared");
+                    assert_eq!(p["input"][0]["text"], "continue");
+                    assert_eq!(p["model"], "test");
+                    assert_eq!(p["effort"], "high");
+                    send(&mut ws, json!({"id":id,"result":{"turn":{"id":"t"}}})).await;
+                    send(&mut ws,json!({"method":"turn/started","params":{"threadId":"shared","turn":{"id":"t"}}})).await;
+                    send(&mut ws,json!({"method":"item/agentMessage/delta","params":{"threadId":"other","itemId":"a","delta":"foreign"}})).await;
+                    send(&mut ws,json!({"method":"item/agentMessage/delta","params":{"threadId":"shared","itemId":"b","delta":"answer"}})).await;
+                    send(&mut ws,json!({"method":"item/completed","params":{"threadId":"shared","item":{"type":"agentMessage","id":"b","text":"answer"}}})).await;
+                    send(&mut ws,json!({"id":"approval","method":"item/commandExecution/requestApproval","params":{"threadId":"shared","turnId":"t","itemId":"c","command":"pwd"}})).await;
+                    continue;
+                }
+                "turn/interrupt" => {
+                    assert_eq!(p["turnId"], "t");
+                    send(&mut ws,json!({"method":"turn/completed","params":{"threadId":"shared","turn":{"id":"t","status":"interrupted"}}})).await;
+                    send(&mut ws, json!({"id":id,"result":{}})).await;
+                    break;
+                }
+                other => panic!("unexpected {other}"),
+            };
+            send(&mut ws, json!({"id":id,"result":result})).await;
+        }
+    });
+    let list = call(&h, "x-relativity/sessions.list", json!({})).await;
+    assert_eq!(list["sessions"][0]["sessionId"], "shared");
+    call(
+        &h,
+        "x-relativity/session.subscribe",
+        json!({"sessionId":"shared","afterSeq":88}),
+    )
+    .await;
+    let history = next_event(&mut rx, "history_replace").await;
+    assert_eq!(
+        history["params"]["update"]["items"][0]["content"]["text"],
+        "earlier"
+    );
+    assert_eq!(
+        history["params"]["update"]["items"][2]["content"]["text"],
+        "history"
+    );
+    call(
+        &h,
+        "session/set_config_option",
+        json!({"sessionId":"shared","configId":"reasoning_effort","value":"high"}),
+    )
+    .await;
+    let h2 = h.clone();
+    let prompt = tokio::spawn(async move {
+        call(
+            &h2,
+            "session/prompt",
+            json!({"sessionId":"shared","prompt":[{"type":"text","text":"continue"}]}),
+        )
+        .await
+    });
+    let mut answers = 0;
+    let approval = loop {
+        let msg = timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!msg.contains("foreign"));
+        if msg.contains("\"answer\"") {
+            answers += 1;
+        }
+        if msg.contains("permission.requested") {
+            break serde_json::from_str::<Value>(&msg).unwrap();
+        }
+    };
+    assert_eq!(answers, 1);
+    call(
+        &h,
+        "x-relativity/permission.respond",
+        json!({"approvalId":approval["params"]["approvalId"],"optionId":"accept"}),
+    )
+    .await;
+    call(
+        &h,
+        "session/prompt",
+        json!({"sessionId":"shared","prompt":[{"type":"text","text":"follow-up"}]}),
+    )
+    .await;
+    call(&h, "session/cancel", json!({"sessionId":"shared"})).await;
+    prompt.await.unwrap();
+    server.await.unwrap();
+}
+
+// Two independent clients of the same managed socket, without a model request.
+#[tokio::test]
+#[ignore = "requires the user's running Codex App Server and CLI; creates a disposable thread"]
+async fn live_shared_codex() {
+    use std::process::Stdio;
+    let tmp = tempfile::tempdir().unwrap();
+    let home = std::env::var_os("CODEX_HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::path::PathBuf::from(std::env::var_os("HOME").unwrap()).join(".codex")
+        });
+    let h = hub(tmp.path(), &home);
+    let mut rx = h.register_client("apple".into()).await;
+    let mut proxy = tokio::process::Command::new("codex")
+        .args(["app-server", "proxy"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let stream = tokio::io::join(proxy.stdout.take().unwrap(), proxy.stdin.take().unwrap());
+    let (mut ws, _) = tokio_tungstenite::client_async("ws://localhost/", stream)
+        .await
+        .unwrap();
+    async fn cli(
+        ws: &mut WebSocketStream<
+            tokio::io::Join<tokio::process::ChildStdout, tokio::process::ChildStdin>,
+        >,
+        method: &str,
+        params: Value,
+    ) -> Value {
+        let id = uuid::Uuid::new_v4().to_string();
+        ws.send(Message::Text(
+            json!({"id":id,"method":method,"params":params})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+        loop {
+            let frame = timeout(Duration::from_secs(12), ws.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            if !frame.is_text() {
+                continue;
+            }
+            let mut msg: Value = serde_json::from_slice(&frame.into_data()).unwrap();
+            if msg["id"] == id {
+                assert!(msg.get("error").is_none(), "{method}: {}", msg["error"]);
+                return msg["result"].take();
+            }
+        }
+    }
+    cli(&mut ws,"initialize",json!({"clientInfo":{"name":"relativity_test","version":"1"},"capabilities":{"experimentalApi":true}})).await;
+    ws.send(Message::Text(
+        json!({"method":"initialized"}).to_string().into(),
+    ))
+    .await
+    .unwrap();
+    let cwd = tmp.path().canonicalize().unwrap();
+    let thread = cli(
+        &mut ws,
+        "thread/start",
+        json!({"cwd":cwd,"sandbox":"read-only","approvalPolicy":"never"}),
+    )
+    .await;
+    let id = thread["thread"]["id"].as_str().unwrap();
+    eprintln!("Disposable Codex thread {id}");
+    cli(
+        &mut ws,
+        "thread/shellCommand",
+        json!({"threadId":id, "command":"printf relativity-local-fixture", "timeoutMs":3000}),
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    cli(
+        &mut ws,
+        "thread/name/set",
+        json!({"threadId":id,"name":"Relativity local fixture"}),
+    )
+    .await;
+    for attempt in 1..=10 {
+        let result = call(
+            &h,
+            "session/list",
+            json!({"cwd":cwd,"_meta":{"harnessId":"codex"}}),
+        )
+        .await;
+        if result["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["sessionId"] == id)
+        {
+            break;
+        }
+        if attempt == 10 {
+            let read = cli(
+                &mut ws,
+                "thread/read",
+                json!({"threadId":id,"includeTurns":true}),
+            )
+            .await;
+            let list = cli(&mut ws, "thread/list", json!({"cwd":cwd})).await;
+            eprintln!(
+                "Source: {} ephemeral: {} turns: {:?} direct count: {:?}",
+                read["thread"]["source"],
+                read["thread"]["ephemeral"],
+                read["thread"]["turns"].as_array().map(Vec::len),
+                list["data"].as_array().map(Vec::len)
+            );
+            panic!("missing CLI thread");
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    call(
+        &h,
+        "x-relativity/session.subscribe",
+        json!({"sessionId":id}),
+    )
+    .await;
+    let history = next_event(&mut rx, "history_replace").await;
+    assert!(
+        history.to_string().contains("relativity-local-fixture"),
+        "missing CLI message"
+    );
+    let summary = h.store.get_session(id).unwrap().unwrap();
+    assert!(summary.config_options.unwrap().as_array().unwrap().len() >= 2);
+    call(
+        &h,
+        "x-relativity/session.rename",
+        json!({"sessionId":id,"title":"Shared through Relativity"}),
+    )
+    .await;
+    let read = cli(&mut ws, "thread/read", json!({"threadId":id})).await;
+    assert_eq!(read["thread"]["name"], "Shared through Relativity");
+    cli(
+        &mut ws,
+        "thread/name/set",
+        json!({"threadId":id,"name":"Updated by CLI"}),
+    )
+    .await;
+    next_event(&mut rx, "Updated by CLI").await;
+    assert_eq!(
+        h.store.get_session(id).unwrap().unwrap().title,
+        "Updated by CLI"
+    );
+    call(&h, "session/close", json!({"sessionId":id})).await;
+    cli(&mut ws, "thread/archive", json!({"threadId":id})).await;
+    let created = call(&h, "session/new", json!({"cwd":cwd,"_meta":{"harnessId":"codex","workspaceId":"fixture","sessionKind":"workspace"}})).await;
+    let new_id = created["sessionId"].as_str().unwrap();
+    eprintln!("Disposable Relativity thread {new_id}");
+    assert_eq!(created["sessionSummary"]["workspaceId"], "fixture");
+    call(
+        &h,
+        "x-relativity/session.subscribe",
+        json!({"sessionId":new_id}),
+    )
+    .await;
+    let loaded = cli(&mut ws, "thread/loaded/list", json!({})).await;
+    assert!(loaded["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|id| id == new_id));
+    cli(
+        &mut ws,
+        "thread/shellCommand",
+        json!({"threadId":new_id,"command":"printf peer-live-update","timeoutMs":3000}),
+    )
+    .await;
+    let event = next_event(&mut rx, "peer-live-update").await;
+    assert_eq!(event["params"]["sessionId"], new_id);
+    next_event(&mut rx, r#""runState":"idle""#).await;
+    let peer = cli(&mut ws, "thread/resume", json!({"threadId":new_id})).await;
+    assert_eq!(peer["thread"]["id"], new_id);
+    call(&h, "session/close", json!({"sessionId":new_id})).await;
+    cli(&mut ws, "thread/archive", json!({"threadId":new_id})).await;
+    proxy.kill().await.unwrap();
+    if let Ok(expected) = std::env::var("RELATIVITY_EXPECT_THREAD") {
+        let list = call(&h, "x-relativity/sessions.list", json!({})).await;
+        assert!(list["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["sessionId"] == expected));
+        eprintln!("Found expected existing session in Relativity");
+    }
+}
+
+#[tokio::test]
+async fn unavailable_server_never_spawns_an_acp_process() {
+    let tmp = tempfile::tempdir().unwrap();
+    let h = hub(tmp.path(), tmp.path());
+    let response = h
+        .handle_client_request(
+            "apple",
+            RpcId::Int(1),
+            "session/new",
+            json!({"cwd":tmp.path(),"_meta":{"harnessId":"codex"}}),
+        )
+        .await;
+    assert!(response.error.unwrap().message.contains("Codex App Server"));
+    assert!(h.store.list_sessions(false).unwrap().is_empty());
+}
+
+#[test]
+fn codex_titles_follow_peer_renames_after_reconnect() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(&dir.path().join("sessions.db")).unwrap();
+    store
+        .sync_discovered_session("thread", "codex", "/tmp", Some("Original"), None)
+        .unwrap();
+    store.rename_session("thread", "Local").unwrap();
+    store.update_session_title("thread", "Live").unwrap();
+    assert_eq!(store.get_session("thread").unwrap().unwrap().title, "Live");
+    store
+        .sync_discovered_session("thread", "codex", "/tmp", Some("Offline rename"), None)
+        .unwrap();
+    assert_eq!(
+        store.get_session("thread").unwrap().unwrap().title,
+        "Offline rename"
+    );
+}

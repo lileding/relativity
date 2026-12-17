@@ -236,11 +236,15 @@ impl Hub {
     async fn handle_downstream_event(&self, ev: DownstreamEvent) {
         match ev {
             DownstreamEvent::Notification {
-                process_key: _,
+                process_key,
                 method,
                 params,
             } => {
-                if method == "session/update" {
+                if process_key.harness_id == "codex" && method.starts_with("codex/") {
+                    if let Err(e) = self.codex_event(&method, &params).await {
+                        warn!(error=?e, "Could not apply Codex event");
+                    }
+                } else if method == "session/update" {
                     self.handle_session_update(params).await;
                 } else {
                     debug!(method = %method, "unhandled downstream notification");
@@ -273,6 +277,61 @@ impl Hub {
         }
     }
 
+    fn discover_codex(&self, item: &Value) -> Result<bool, RpcError> {
+        self.store
+            .sync_discovered_session(
+                require_str(item, "sessionId")?,
+                "codex",
+                require_str(item, "cwd")?,
+                item["title"].as_str(),
+                item["updatedAt"].as_str(),
+            )
+            .map_err(|e| RpcError::new(-32603, e.to_string()))
+    }
+
+    async fn codex_event(&self, method: &str, params: &Value) -> Result<(), RpcError> {
+        let id = require_str(params, "sessionId")?;
+        match method {
+            "codex/discovered" => {
+                if !self.discover_codex(params)? {
+                    return Ok(());
+                }
+            }
+            "codex/state" => self
+                .store
+                .update_session_run_state(id, require_str(params, "state")?)
+                .map_err(|e| RpcError::new(-32603, e.to_string()))?,
+            "codex/config" => self
+                .store
+                .update_session_config(id, params.get("options"), None)
+                .map_err(|e| RpcError::new(-32603, e.to_string()))?,
+            "codex/resolved" => {
+                for pending in self
+                    .arbiter
+                    .list_pending(Some(id))
+                    .map_err(|e| RpcError::new(-32603, e))?
+                {
+                    if pending.upstream_rpc_id == params["token"]
+                        && matches!(
+                            self.arbiter
+                                .respond(&pending.approval_id, "external", "codex")
+                                .map_err(|e| RpcError::new(-32603, e))?,
+                            ApprovalResolutionOutcome::Resolved(_)
+                        )
+                    {
+                        self.broadcast_all("x-relativity/permission.resolved",json!({"approvalId":pending.approval_id,"sessionId":id,"resolvedBy":"codex","status":"resolved"})).await;
+                        self.store
+                            .update_session_run_state(id, "running")
+                            .map_err(|e| RpcError::new(-32603, e.to_string()))?;
+                    }
+                }
+            }
+            _ => return Ok(()),
+        }
+        self.broadcast_session_summary(id).await;
+        Ok(())
+    }
+
     async fn handle_session_update(&self, params: Value) {
         let session_id = params
             .get("sessionId")
@@ -283,6 +342,13 @@ impl Hub {
             return;
         }
         if self.store.is_session_deleted(&session_id).unwrap_or(false) {
+            return;
+        }
+
+        // A native resume is an authoritative snapshot, not an append-only event.
+        if params["update"]["sessionUpdate"] == "history_replace" {
+            self.broadcast_session_subscribers(&session_id, "session/update", params)
+                .await;
             return;
         }
 
@@ -385,7 +451,8 @@ impl Hub {
         let sessions = self.store.list_sessions(false).unwrap_or_default();
         for s in sessions {
             if s.harness_id == process_key.harness_id
-                && canonicalize_cwd(&s.cwd) == process_key.cwd
+                && (process_key.harness_id == "codex"
+                    || canonicalize_cwd(&s.cwd) == process_key.cwd)
                 && (s.run_state == "running" || s.run_state == "waitingApproval")
             {
                 let canceled = self.arbiter.cancel_for_session(&s.session_id).unwrap_or_default();
@@ -431,7 +498,7 @@ impl Hub {
             "x-relativity/workspaces.list" => self.rpc_workspaces_list(),
             "x-relativity/workspaces.upsert" => self.rpc_workspaces_upsert(params).await,
             "x-relativity/workspaces.delete" => self.rpc_workspaces_delete(params).await,
-            "x-relativity/sessions.list" => self.rpc_sessions_list(params),
+            "x-relativity/sessions.list" => self.rpc_sessions_list(params).await,
             "x-relativity/session.rename" => self.rpc_session_rename(params).await,
             "x-relativity/session.delete" => self.rpc_session_delete(params).await,
             "x-relativity/session.subscribe" => self.rpc_session_subscribe(client_id, params).await,
@@ -608,7 +675,36 @@ impl Hub {
         Ok(json!({ "deleted": true, "workspaceId": workspace_id }))
     }
 
-    fn rpc_sessions_list(&self, params: Value) -> Result<Value, RpcError> {
+    async fn refresh_codex(&self) -> Result<(), RpcError> {
+        let mut params = json!({});
+        loop {
+            let page = self
+                .supervisor
+                .call_default("codex", "session/list", params.clone())
+                .await
+                .map_err(|e| e.to_rpc_error())?;
+            if let Some(items) = page["sessions"].as_array() {
+                for item in items {
+                    self.discover_codex(item)?;
+                }
+            }
+            let Some(next) = page["nextCursor"].as_str().filter(|s| !s.is_empty()) else {
+                break;
+            };
+            if params["cursor"] == next {
+                return Err(RpcError::new(-32603, "Codex returned a repeated cursor"));
+            }
+            params["cursor"] = json!(next);
+        }
+        Ok(())
+    }
+
+    async fn rpc_sessions_list(&self, params: Value) -> Result<Value, RpcError> {
+        if self.registry.get("codex").is_some_and(|spec| spec.enabled) {
+            if let Err(e) = self.refresh_codex().await {
+                warn!(error=?e,"Codex discovery unavailable; listing cached sessions");
+            }
+        }
         let include_closed = params
             .get("includeClosed")
             .and_then(|v| v.as_bool())
@@ -646,6 +742,36 @@ impl Hub {
             if let Some(slot) = guard.get_mut(client_id) {
                 slot.subscriptions.insert(session_id.to_string());
             }
+        }
+
+        if let Some(summary) = self
+            .store
+            .get_session(session_id)
+            .map_err(|e| RpcError::new(-32603, e.to_string()))?
+            .filter(|s| s.harness_id == "codex")
+        {
+            let result = self
+                .supervisor
+                .call_in_cwd(
+                    "codex",
+                    &summary.cwd,
+                    "session/load",
+                    json!({"sessionId":session_id}),
+                )
+                .await
+                .map_err(|e| e.to_rpc_error())?;
+            self.flush_event_barrier().await;
+            self.store
+                .update_session_config(session_id, result.get("configOptions"), None)
+                .map_err(|e| RpcError::new(-32603, e.to_string()))?;
+            self.broadcast_session_summary(session_id).await;
+            let pending = self
+                .arbiter
+                .list_pending(Some(session_id))
+                .map_err(|e| RpcError::new(-32603, e))?;
+            return Ok(
+                json!({"subscribed":true,"sessionId":session_id,"resyncRequired":false,"latestSeq":summary.latest_seq,"pendingApprovals":pending}),
+            );
         }
 
         let replay = self
@@ -1109,9 +1235,9 @@ impl Hub {
                 let cwd = item.get("cwd").and_then(|v| v.as_str()).unwrap_or("");
                 let title = item.get("title").and_then(|v| v.as_str());
                 let updated = item.get("updatedAt").and_then(|v| v.as_str());
-                if let Ok(true) = self
-                    .store
-                    .insert_discovered_session_if_absent(sid, &harness_id, cwd, title, updated)
+                if let Ok(true) =
+                    self.store
+                        .sync_discovered_session(sid, &harness_id, cwd, title, updated)
                 {
                     self.broadcast_session_summary(sid).await;
                 }
@@ -1275,6 +1401,21 @@ impl Hub {
                 -32002,
                 format!("session has been deleted: {session_id}"),
             ));
+        }
+        if self
+            .store
+            .get_session(&session_id)
+            .map_err(|e| RpcError::new(-32603, e.to_string()))?
+            .is_some_and(|s| s.harness_id == "codex")
+        {
+            self.supervisor
+                .call_default(
+                    "codex",
+                    "session/rename",
+                    json!({"sessionId":session_id,"title":trimmed}),
+                )
+                .await
+                .map_err(|e| e.to_rpc_error())?;
         }
         let summary = self
             .store
@@ -1451,6 +1592,15 @@ impl Hub {
                 resume_res.get("configOptions"),
                 resume_res.get("modes"),
             );
+        }
+
+        if summary.harness_id == "codex" {
+            // Shared threads echo user items from every client. Persist only that echo.
+            return self
+                .supervisor
+                .call_in_cwd("codex", &summary.cwd, "session/prompt", params)
+                .await
+                .map_err(|e| e.to_rpc_error());
         }
 
         // Persist user prompt event so reconnects see the prompt in sequence

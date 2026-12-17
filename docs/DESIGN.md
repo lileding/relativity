@@ -24,7 +24,7 @@ The earlier v1 prototype relied on hooking the official Antigravity Desktop app 
    - **Downstream**: `relativityd` supervises `agy acp --process-per-session` over `stdio` (standard ACP v1 JSON-RPC 2.0).
    - **Upstream**: `relativityd` exposes **ACP over WebSocket** plus a minimal `x-relativity/*` namespace and `_meta` fields for multi-client multiplexing, permission arbitration, two-tier subscriptions, and cursor-based reconnects.
 4. **Session-Level Harness + Turn-Level Dynamic Config**:
-   - **Session-Level Harness**: Selected when creating a conversation (immutable for the session lifetime). MVP ships with `agy`; future harnesses (`codex-acp`, `claude-agent-acp`) are auto-discovered on each host's `PATH`. When only one harness is available on a host, the UI hides the picker automatically.
+   - **Session-Level Harness**: Selected when creating a conversation (immutable for the session lifetime). The reserved `codex` harness connects to the host's existing Codex App Server and uses its thread IDs. Other harnesses such as `agy` use ACP over stdio. When only one harness is available on a host, the UI hides the picker automatically.
    - **Turn-Level Dynamic Config**: Mid-conversation changes to `model`, `thought_level`, and `mode` use standard ACP `session/set_config_option` and `session/set_mode`. Client pickers are 100% data-driven from server-returned `configOptions`.
 5. **Domain Model & Three-Tier Source of Truth**:
    - A **Workspace** (Project) strictly belongs to **one unique Host** and holds an **ordered list of directories** (`directories: [WorkspaceDirectory]`), avoiding distributed file-sync complexity. Workspace-free conversations live in global **Chats**.

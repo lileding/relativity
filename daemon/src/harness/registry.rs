@@ -126,8 +126,8 @@ impl HarnessRegistry {
             },
             HarnessConfig {
                 id: "codex".to_string(),
-                name: "Codex CLI".to_string(),
-                command: "codex-acp".to_string(),
+                name: "Codex App Server".to_string(),
+                command: "codex".to_string(),
                 args: Vec::new(),
                 env: HashMap::new(),
                 enabled: true,
@@ -411,7 +411,7 @@ fn build_registry_state(configured: Vec<HarnessConfig>) -> RegistryState {
             continue;
         }
         let spec = evaluate_config(&preset, "discovered");
-        if preset.id == "agy" || spec.available {
+        if preset.id == "agy" || preset.id == "codex" || spec.available {
             order.push(spec.id.clone());
             specs.insert(spec.id.clone(), spec);
         }
@@ -425,6 +425,25 @@ fn build_registry_state(configured: Vec<HarnessConfig>) -> RegistryState {
 }
 
 fn evaluate_config(cfg: &HarnessConfig, source: &str) -> HarnessSpec {
+    if cfg.id == "codex" {
+        let socket = crate::codex::socket_path(&cfg.env);
+        let available = cfg.enabled && socket.as_ref().is_some_and(|path| path.exists());
+        return HarnessSpec {
+            id: cfg.id.clone(),
+            name: cfg.name.clone(),
+            command: "codex".into(),
+            resolved_command: None,
+            args: vec![],
+            env: cfg.env.clone(),
+            enabled: cfg.enabled,
+            available,
+            version: None,
+            version_args: vec![],
+            probe_error: (cfg.enabled && !available)
+                .then(|| "Start the shared Codex App Server first".into()),
+            source: source.into(),
+        };
+    }
     let effective_version_args = if cfg.version_args.is_empty() {
         vec!["--version".to_string()]
     } else {

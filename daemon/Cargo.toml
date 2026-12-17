@@ -29,7 +29,7 @@ tower-http = { version = "0.6", features = ["cors", "trace"] }
 qrcode = "0.14"
 percent-encoding = "2"
 thiserror = "2"
+tokio-tungstenite = "0.26"
 
 [dev-dependencies]
 tempfile = "3"
-tokio-tungstenite = "0.26"

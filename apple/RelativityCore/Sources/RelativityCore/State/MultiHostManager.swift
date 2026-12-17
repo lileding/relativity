@@ -584,6 +584,8 @@ public final class MultiHostManager {
         }
 
         switch envelope.update {
+        case .historyReplace:
+            cacheStore.saveTimeline(items, lastAppliedSeq: newSeq, for: scopedId)
         case .sessionInfoUpdate:
             // Titles come from authoritative session summaries so user renames are never overwritten on replay.
             break

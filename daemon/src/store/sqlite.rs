@@ -310,8 +310,8 @@ impl SqliteStore {
         Ok(self.get_session(&rec.session_id)?.expect("upserted session must exist"))
     }
 
-    /// Insert an externally discovered session (e.g. from `session/list`) only if absent.
-    pub fn insert_discovered_session_if_absent(
+    /// Import new sessions. Codex also owns the shared title across clients.
+    pub fn sync_discovered_session(
         &self,
         session_id: &str,
         harness_id: &str,
@@ -340,8 +340,21 @@ impl SqliteStore {
                 session_id, harness_id, session_kind, execution_mode, cwd,
                 title, run_state, latest_seq, closed, created_at, updated_at
             ) VALUES (?1, ?2, 'workspace', 'local', ?3, ?4, 'idle', 0, 0, ?5, ?5)
+            ON CONFLICT(session_id) DO UPDATE SET
+                title = excluded.title, user_title = NULL,
+                updated_at = MAX(sessions.updated_at, excluded.updated_at)
+            WHERE sessions.harness_id = 'codex' AND excluded.harness_id = 'codex'
+              AND (sessions.title IS NOT excluded.title OR sessions.user_title IS NOT NULL)
+              AND ?6 IS NOT NULL
             "#,
-            params![session_id, harness_id, cwd, title_str, ts],
+            params![
+                session_id,
+                harness_id,
+                cwd,
+                title_str,
+                ts,
+                title.filter(|s| !s.trim().is_empty())
+            ],
         )?;
         Ok(rows > 0)
     }
@@ -373,7 +386,10 @@ impl SqliteStore {
                 return Ok(None);
             }
             let updated = conn.execute(
-                "UPDATE sessions SET user_title = ?1, updated_at = ?2 WHERE session_id = ?3",
+                "UPDATE sessions SET
+                    user_title = CASE WHEN harness_id = 'codex' THEN NULL ELSE ?1 END,
+                    title = CASE WHEN harness_id = 'codex' THEN ?1 ELSE title END,
+                    updated_at = ?2 WHERE session_id = ?3",
                 params![user_title, now, session_id],
             )?;
             if updated == 0 {
@@ -1082,7 +1098,7 @@ mod tests {
         assert!(store.is_session_deleted("s1").unwrap());
         assert!(store.get_session("s1").unwrap().is_none());
         assert!(!store
-            .insert_discovered_session_if_absent("s1", "agy", "/tmp", Some("Reimported"), None)
+            .sync_discovered_session("s1", "agy", "/tmp", Some("Reimported"), None)
             .unwrap());
     }
 

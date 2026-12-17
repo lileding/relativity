@@ -188,6 +188,15 @@ public enum TimelineReducer {
         let nextSeq = max(lastAppliedSeq, envelope.seq ?? lastAppliedSeq)
 
         switch envelope.update {
+        case .historyReplace(let updates):
+            items.removeAll(keepingCapacity: true)
+            for update in updates {
+                guard update["sessionUpdate"]?.stringValue != "history_replace",
+                      let replay = SessionUpdateEnvelope.parse(from: .object([
+                          "sessionId": .string(envelope.sessionId), "update": update
+                      ])) else { continue }
+                apply(replay, to: &items, lastAppliedSeq: 0)
+            }
         case .userMessageChunk(let text):
             appendOrCoalesce(role: .user, text: text, seq: envelope.seq, ts: envelope.timestamp, to: &items)
         case .agentThoughtChunk(let text):

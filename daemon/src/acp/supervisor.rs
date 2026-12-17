@@ -162,6 +162,7 @@ impl HarnessProcess {
 
 #[derive(Clone)]
 pub struct AcpSupervisor {
+    codex: crate::codex::Client,
     registry: HarnessRegistry,
     default_cwd: PathBuf,
     processes: Arc<Mutex<HashMap<ProcessKey, Arc<HarnessProcess>>>>,
@@ -177,6 +178,7 @@ impl AcpSupervisor {
         event_tx: mpsc::UnboundedSender<DownstreamEvent>,
     ) -> Self {
         Self {
+            codex: crate::codex::Client::default(),
             registry,
             default_cwd,
             processes: Arc::new(Mutex::new(HashMap::new())),
@@ -199,7 +201,7 @@ impl AcpSupervisor {
         }
     }
 
-    pub async fn get_or_spawn(
+    async fn get_or_spawn(
         &self,
         harness_id: &str,
         cwd: &str,
@@ -453,6 +455,12 @@ impl AcpSupervisor {
         method: &str,
         params: Value,
     ) -> Result<Value, SupervisorError> {
+        if harness_id == "codex" {
+            return self
+                .codex
+                .call(&self.registry, &self.event_tx, method, params)
+                .await;
+        }
         let proc_handle = self.get_or_spawn(harness_id, cwd).await?;
         proc_handle.inner.call(method, params).await
     }
@@ -469,6 +477,10 @@ impl AcpSupervisor {
     }
 
     pub async fn drop_harness(&self, harness_id: &str) {
+        if harness_id == "codex" {
+            self.codex.disconnect().await;
+            return;
+        }
         let removed: Vec<(ProcessKey, Arc<HarnessProcess>)> = {
             let mut guard = self.processes.lock().await;
             let keys: Vec<ProcessKey> = guard
@@ -528,6 +540,17 @@ impl AcpSupervisor {
         session_id: &str,
         cwd: &str,
     ) -> Result<Option<Value>, SupervisorError> {
+        if harness_id == "codex" {
+            let result = self
+                .call_in_cwd(
+                    harness_id,
+                    cwd,
+                    "session/ensure",
+                    json!({"sessionId":session_id}),
+                )
+                .await?;
+            return Ok((!result.is_null()).then_some(result));
+        }
         let key = self.resolve_key(harness_id, cwd);
         let proc_handle = self.get_or_spawn(harness_id, &key.cwd).await?;
         {
@@ -566,6 +589,17 @@ impl AcpSupervisor {
         id: RpcId,
         result: Value,
     ) -> Result<(), SupervisorError> {
+        if key.harness_id == "codex" {
+            self.codex
+                .call(
+                    &self.registry,
+                    &self.event_tx,
+                    "approval",
+                    json!({"id":id,"result":result}),
+                )
+                .await?;
+            return Ok(());
+        }
         let guard = self.processes.lock().await;
         let proc_arc = guard.get(key).ok_or(SupervisorError::TransportClosed)?;
         proc_arc.send_response(id, result)

@@ -622,6 +622,7 @@ public actor HostConnection {
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
 
         let wsTask = session.webSocketTask(with: req)
+        wsTask.maximumMessageSize = 64 * 1024 * 1024
         currentSession = session
         currentTask = wsTask
         wsTask.resume()
