@@ -158,6 +158,12 @@ struct OverviewWorkspaceView: View {
     @State private var renamingSession: ScopedSession?
     @State private var deletingSession: ScopedSession?
 
+    init(manager: MultiHostManager, fixedHostId: String?, initialSession: ScopedSessionID? = nil) {
+        self.manager = manager
+        self.fixedHostId = fixedHostId
+        _selectedSession = State(initialValue: initialSession)
+    }
+
     private var windowTitle: String {
         if let fixedHostId, let host = manager.host(for: fixedHostId) {
             return host.displayName
@@ -1236,3 +1242,27 @@ private struct RenameConversationSheet: View {
         }
     }
 }
+
+#if DEBUG && os(macOS)
+#Preview("Approval") {
+    let manager = MultiHostManager.preview()
+    GlobalApprovalBanner(manager: manager, approval: ScopedApproval(
+        hostId: "preview-0", approvalId: "sample", sessionId: "sample-3",
+        toolName: "shell", toolCall: .object(["command": .string("make test")]),
+        options: [PermissionOption(optionId: "allow", name: "Allow once")],
+        createdAt: "2026-12-18T00:00:00Z"
+    )) {}
+}
+#Preview("Light · 1440 × 900") {
+    let manager = MultiHostManager.preview()
+    OverviewWorkspaceView(manager: manager, fixedHostId: nil, initialSession: manager.activeSessionId)
+        .frame(width: 1440, height: 900)
+        .preferredColorScheme(.light)
+}
+#Preview("Dark · 1440 × 900") {
+    let manager = MultiHostManager.preview()
+    OverviewWorkspaceView(manager: manager, fixedHostId: nil, initialSession: manager.activeSessionId)
+        .frame(width: 1440, height: 900)
+        .preferredColorScheme(.dark)
+}
+#endif

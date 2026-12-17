@@ -604,3 +604,75 @@ public final class MultiHostManager {
         }
     }
 }
+
+#if DEBUG
+extension MultiHostManager {
+    /// Isolated fixtures for SwiftUI previews. No credentials or live transport.
+    public static func preview() -> MultiHostManager {
+        let manager = MultiHostManager(
+            keychainStore: HostKeychainStore(backend: InMemorySecretBackend()),
+            topologyStore: WorkspaceTopologyStore(backend: InMemoryKVBackend()),
+            cacheStore: LocalCacheStore(directory: FileManager.default.temporaryDirectory
+                .appendingPathComponent("RelativityPreview"))
+        )
+        manager.hosts = ["Mac Studio", "Build host"].enumerated().map { index, name in
+            HostProfile(id: "preview-\(index)", displayName: name, endpointURL: "wss://preview.invalid", isEnabled: false)
+        }
+        manager.hostStates = ["preview-0": .connected, "preview-1": .disconnected]
+        let titles = ["VM fault review", "Tool activity", "Streaming", "Approval", "Failure", "Large diff"]
+        for index in 0..<200 {
+            let host = index < 100 ? "preview-0" : "preview-1"
+            let session = SessionSummary(
+                sessionId: "sample-\(index)", harnessId: "codex", sessionKind: .workspace,
+                workspaceId: nil, executionMode: .local,
+                cwd: index < 6 ? "/src/DragonFlyBSD" : "/src/Project-\(index / 10)",
+                additionalDirectories: [], sourceRepoPath: nil, worktreeBranch: "main", worktreeBaseRef: nil,
+                title: index < titles.count ? titles[index] : "工作区 \(index) · A very long conversation title",
+                configOptions: nil, modes: nil,
+                runState: index == 3 ? .waitingApproval : index == 2 ? .running : index == 4 ? .crashed : .idle,
+                latestSeq: 0, closed: false, pendingApprovalCount: index == 3 ? 1 : 0,
+                createdAt: "2026-12-18T00:00:00Z", updatedAt: "2026-12-18T00:00:00Z"
+            )
+            manager.sessionsByHost[host, default: []].append(session)
+            let id = ScopedSessionID(hostId: host, sessionId: session.sessionId)
+            switch index {
+            case 1:
+                manager.timelines[id] = (0..<100).map { step in
+                    TimelineItem(id: "step-\(step)", role: .tool, text: "Read vm_fault.c",
+                                 toolCall: TimelineToolCall(toolCallId: String(step), name: "read",
+                                     title: "Read vm_fault.c", status: step == 99 ? "failed" : "completed"))
+                }
+            case 2:
+                manager.timelines[id] = [TimelineItem(role: .assistant, text: "正在分析调用路径…")]
+            case 4:
+                manager.timelines[id] = [TimelineItem(role: .system, text: "Process exited unexpectedly")]
+            case 5:
+                manager.timelines[id] = [TimelineItem(role: .assistant,
+                    text: "```diff\n" + String(repeating: "-old\n+new\n", count: 300) + "```")]
+            default:
+                manager.timelines[id] = [
+                    TimelineItem(role: .user, text: "检查 vm_fault 的 PIP 生命周期，先别改代码。"),
+                    TimelineItem(role: .assistant, text: """
+                    我沿着 `vm_fault()` 检查了对象切换路径。
+
+                    ### 需要确认的路径
+                    命中下层对象时，先核对 PIP 的获取和释放顺序。
+
+                    ```c
+                    if (object != first_object) {
+                        vm_object_pip_wakeup(object);
+                    }
+                    ```
+
+                    | Path | 检查项 |
+                    | --- | --- |
+                    | lower | PIP |
+                    """)
+                ]
+            }
+        }
+        manager.activeSessionId = manager.allScopedSessions.first?.id
+        return manager
+    }
+}
+#endif
