@@ -18,6 +18,7 @@ struct ComposerBarView: View {
     let summary: SessionSummary?
 
     @Environment(\.relativityFontScale) private var fontScale
+    @Environment(\.colorScheme) private var scheme
     @State private var draftText: String = ""
     @State private var macEditorHeight: CGFloat = 24
     @State private var attachments: [PromptAttachment] = []
@@ -169,24 +170,9 @@ struct ComposerBarView: View {
                             .help("Cancel current turn (Cmd+.)")
                         }
 
-                        Button {
-                            sendPrompt()
-                        } label: {
-                            Image(systemName: isRunning ? "arrow.triangle.turn.up.right" : "arrow.up")
-                                .font(.system(size: 14, weight: .bold))
-                                .foregroundStyle(canSend ? Color.white : Color.secondary)
-                                .frame(width: 32, height: 32)
-                                .background(
-                                    Circle().fill(
-                                        canSend
-                                            ? (isRunning ? Color.orange : Color.accentColor)
-                                            : Color.primary.opacity(0.12)
-                                    )
-                                )
+                        if !isRunning || canSend {
+                            sendButton
                         }
-                        .buttonStyle(.plain)
-                        .disabled(!canSend)
-                        .help(isRunning ? "Steer current turn" : "Send message")
                     }
                     .layoutPriority(1)
                 }
@@ -196,8 +182,15 @@ struct ComposerBarView: View {
             .padding(.top, 12)
             .padding(.bottom, 10)
             .relativityGlassCard(cornerRadius: 26, interactive: true)
-            .shadow(color: .black.opacity(0.12), radius: 12, x: 0, y: 5)
+            .shadow(color: .black.opacity(0.08), radius: 9, x: 0, y: 4)
         }
+        #if os(macOS)
+        .dropDestination(for: URL.self) { urls, _ in
+            guard !urls.isEmpty, urls.allSatisfy(\.isFileURL) else { return false }
+            handleFileImport(.success(urls))
+            return true
+        }
+        #endif
         .photosPicker(
             isPresented: $showPhotoPicker,
             selection: $selectedPhotoItems,
@@ -243,9 +236,23 @@ struct ComposerBarView: View {
             placeholder: placeholderText,
             fontSize: 14 * fontScale,
             isEditable: isHostOnline,
+            onPaste: { board in
+                if let files = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !files.isEmpty {
+                    handleFileImport(.success(files))
+                    return true
+                }
+                do {
+                    guard let item = board.pasteboardItems?.first,
+                          let image = try PromptAttachment.pastedImage(from: item) else { return false }
+                    attachments.append(image)
+                } catch {
+                    errorText = error.localizedDescription
+                }
+                return true
+            },
             onSubmit: sendPrompt
         )
-        .frame(height: macEditorHeight)
+        .frame(height: max(38, macEditorHeight), alignment: .top)
         #else
         TextField(
             "",
@@ -611,13 +618,27 @@ struct ComposerBarView: View {
         .help(dictation.isRecording ? "Stop voice input" : "Voice dictation")
     }
 
+    private var sendButton: some View {
+        Button(action: sendPrompt) {
+            Image(systemName: isRunning ? "arrow.triangle.turn.up.right" : "arrow.up")
+                .font(.system(size: 14, weight: .bold))
+                .foregroundStyle(canSend ? (scheme == .dark ? Color.black : Color.white) : Color.secondary)
+                .frame(width: 32, height: 32)
+                .background(canSend ? Color.primary : Color.primary.opacity(0.12), in: Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!canSend)
+        .help(isRunning ? "Steer current turn" : "Send message")
+    }
+
     private func sendPrompt() {
         if dictation.isRecording {
             dictation.stop()
         }
+        guard canSend else { return }
+        let original = draftText
         let prompt = trimmedDraft
         let outgoingAttachments = attachments
-        guard !prompt.isEmpty || !outgoingAttachments.isEmpty else { return }
 
         draftText = ""
         attachments = []
@@ -631,6 +652,8 @@ struct ComposerBarView: View {
                     attachments: outgoingAttachments
                 )
             } catch {
+                draftText = draftText.isEmpty ? original : original + "\n" + draftText
+                attachments.insert(contentsOf: outgoingAttachments, at: 0)
                 errorText = error.localizedDescription
             }
             isSending = false
@@ -639,7 +662,11 @@ struct ComposerBarView: View {
 
     private func cancelTurn() {
         Task {
-            try? await manager.cancelSession(scopedId)
+            do {
+                try await manager.cancelSession(scopedId)
+            } catch {
+                errorText = error.localizedDescription
+            }
         }
     }
 
@@ -724,7 +751,13 @@ struct ComposerBarView: View {
                         url.stopAccessingSecurityScopedResource()
                     }
                 }
-                guard let data = try? Data(contentsOf: url) else { continue }
+                let data: Data
+                do {
+                    data = try Data(contentsOf: url)
+                } catch {
+                    errorText = error.localizedDescription
+                    continue
+                }
                 let utType = UTType(filenameExtension: url.pathExtension)
                 let isImage = utType?.conforms(to: .image) ?? false
                 let mime = utType?.preferredMIMEType ?? (isImage ? "image/png" : "application/octet-stream")
@@ -822,6 +855,21 @@ private struct AttachmentChipView: View {
 
 #if os(macOS)
 private final class ComposerMacTextView: NSTextView {
+    var onPaste: ((NSPasteboard) -> Bool)?
+
+    override func paste(_ sender: Any?) {
+        if isEditable, !hasMarkedText(), onPaste?(.general) == true { return }
+        super.paste(sender)
+    }
+
+    override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(paste(_:)), isEditable, !hasMarkedText(),
+           NSPasteboard.general.availableType(from: [.png, .tiff, .fileURL]) != nil {
+            return true
+        }
+        return super.validateMenuItem(menuItem)
+    }
+
     var placeholderText: String = "" {
         didSet {
             if oldValue != placeholderText {
@@ -868,6 +916,7 @@ private struct AutoGrowingMacTextView: NSViewRepresentable {
     let placeholder: String
     let fontSize: CGFloat
     let isEditable: Bool
+    let onPaste: (NSPasteboard) -> Bool
     let onSubmit: () -> Void
 
     private static let minHeight: CGFloat = 24
@@ -888,6 +937,9 @@ private struct AutoGrowingMacTextView: NSViewRepresentable {
         scrollView.contentView.postsFrameChangedNotifications = true
 
         let textView = ComposerMacTextView()
+        textView.onPaste = { [weak coordinator = context.coordinator] board in
+            coordinator?.parent.onPaste(board) ?? false
+        }
         textView.delegate = context.coordinator
         textView.drawsBackground = false
         textView.focusRingType = .none
