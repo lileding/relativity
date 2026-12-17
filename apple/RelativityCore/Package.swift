@@ -21,7 +21,8 @@ let package = Package(
             name: "RelativityCore",
             dependencies: [
                 .product(name: "MarkdownUI", package: "swift-markdown-ui")
-            ]
+            ],
+            resources: [.copy("Transcript")]
         ),
         .testTarget(
             name: "RelativityCoreTests",

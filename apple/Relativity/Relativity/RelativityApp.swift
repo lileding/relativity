@@ -230,6 +230,7 @@ struct OverviewWorkspaceView: View {
                         }
                     }
                 )
+                .id(selectedSession)
             } else if manager.hosts.isEmpty {
                 ContentUnavailableView {
                     Label("Welcome to Relativity", systemImage: "circle.circle")

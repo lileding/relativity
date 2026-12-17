@@ -1,0 +1,81 @@
+import Foundation
+
+enum TranscriptResources {
+  static var page: URL? {
+    Bundle.module.url(forResource: "index", withExtension: "html", subdirectory: "Transcript")
+  }
+}
+
+struct TranscriptDelta: Encodable {
+  let reset: Bool
+  let entries: [Row]
+  let remove: [String]
+  let order: [String]?
+
+  struct Row: Encodable {
+    let id: String
+    let role: String
+    var text: String?
+    var steps: [Step]?
+    var resolved: Bool?
+
+    init(_ entry: ConversationTimelineEntry) {
+      id = entry.id
+      switch entry {
+      case .message(let item):
+        role = item.role.rawValue
+        text = item.text
+      case .activityRun(let run):
+        role = "activity"
+        steps = run.items.map(Step.init)
+      case .questionPrompt(let prompt):
+        role = "question"
+        resolved = prompt.isResolved
+        text =
+          (prompt.isResolved ? "Answered · " : "")
+          + prompt.questions.map(\.question).joined(separator: "\n")
+      }
+    }
+  }
+
+  struct Step: Encodable {
+    let id: String
+    let title: String
+    let status: String
+    let path: String?
+    let diff: Bool
+    let text: String
+
+    init(_ item: TimelineItem) {
+      id = item.id
+      let description = ConversationTimeline.readableStepTitle(for: item)
+      title = description.title
+      status = item.toolCall?.status ?? "completed"
+      path = (title.hasPrefix("Read ") || title.hasPrefix("Edit ")) ? description.detail : nil
+      diff = item.toolCall?.diffText != nil
+      text = [
+        description.detail, item.text, item.toolCall?.rawInput?.prettyPrinted,
+        item.toolCall?.rawOutput?.prettyPrinted, item.toolCall?.diffText,
+      ]
+      .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
+    }
+  }
+
+  init(previous: [ConversationTimelineEntry]?, current: [ConversationTimelineEntry]) {
+    reset = previous == nil
+    let old = previous ?? []
+    let oldIDs = old.map(\.id)
+    let newIDs = current.map(\.id)
+    if oldIDs == newIDs {
+      entries = zip(old, current).compactMap { $0 == $1 ? nil : Row($1) }
+      remove = []
+      order = nil
+    } else {
+      let lookup = Dictionary(old.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+      entries = current.compactMap { lookup[$0.id] == $0 ? nil : Row($0) }
+      let remaining = Set(newIDs)
+      remove = oldIDs.filter { !remaining.contains($0) }
+      order = newIDs.starts(with: oldIDs) ? nil : newIDs
+    }
+  }
+}

@@ -1,0 +1,183 @@
+'use strict'
+const main = document.querySelector('main')
+const rows = new Map()
+const statusLine = element('footer')
+statusLine.setAttribute('role','status')
+document.body.append(statusLine)
+const markdown = window.markdownit({ html: false, linkify: false })
+markdown.renderer.rules.image = (tokens, index) => markdown.utils.escapeHtml(tokens[index].content)
+const validateLink = markdown.validateLink
+markdown.validateLink = url => /^https?:\/\//i.test(url) && validateLink(url)
+// Table alignment is emitted by markdown-it as inline CSS. Use safe HTML attributes under CSP.
+for (const name of ['td_open', 'th_open']) {
+    markdown.renderer.rules[name] = (tokens, index, options, env, renderer) => {
+        const cell = tokens[index]
+        const alignment = cell.attrGet('style')?.split(':')[1]
+        if (alignment) cell.attrs = [['align', alignment]]
+        return renderer.renderToken(tokens, index, options)
+    }
+}
+
+function post(action, payload = {}) {
+    window.webkit?.messageHandlers?.transcript?.postMessage({action, ...payload})
+}
+
+function element(tag, text) {
+    const node = document.createElement(tag)
+    if (text !== undefined) node.textContent = text
+    return node
+}
+
+function button(label, handler) {
+    const control = element('button', label)
+    control.onclick = handler
+    return control
+}
+
+function renderMarkdown(row, text) {
+    row.innerHTML = markdown.render(text)
+    for (const code of row.querySelectorAll('pre > code')) {
+        const source = code.textContent
+        const language = code.className.replace(/^language-/, '')
+        if (language && hljs.getLanguage(language) && source.length < 80000) {
+            code.innerHTML = hljs.highlight(source, {language}).value
+        }
+        const frame = element('figure')
+        const header = element('figcaption')
+        const copy = button('Copy code', () => post('copyCode', {text: source}))
+        header.append(element('span', language || 'Code'), copy)
+        const pre = code.parentNode
+        pre.replaceWith(frame)
+        frame.append(header, pre)
+    }
+    for (const table of row.querySelectorAll('table')) {
+        const wrapper = element('div')
+        wrapper.className = 'table'
+        table.replaceWith(wrapper)
+        wrapper.append(table)
+    }
+    for (const link of row.querySelectorAll('a')) {
+        link.onclick = event => {
+            event.preventDefault()
+            post('openLink', {url: link.href})
+        }
+    }
+    row.append(button('Copy', () => post('copyCode', {text})))
+}
+
+function renderRun(row, entry) {
+    const run = element('details')
+    const failed = entry.steps.filter(s => s.status === 'failed').length
+    const active = entry.steps.find(s => !['completed','failed'].includes(s.status))
+    const label = active ? active.title : entry.steps.length + (entry.steps.length === 1 ? ' step' : ' steps')
+    const summary = element('summary', label + (failed ? ' · ' + failed + ' failed' : ''))
+    if (failed) summary.className = 'failed'
+    run.append(summary)
+    const expanded = new Set(Array.from(row.querySelectorAll('details details[open]'), node => node.dataset.id))
+    function populate() {
+        if (!run.open || run.children.length > 1) return
+        for (const step of entry.steps) {
+            const detail = element('details')
+            detail.dataset.id = step.id
+            const title = element('summary', step.title + ' · ' + step.status)
+            if (step.status === 'failed') title.className = 'failed'
+            detail.append(title)
+            detail.ontoggle = () => {
+                if (!detail.open || detail.children.length > 1) return
+                detail.append(element('pre', step.text))
+                if (step.path) detail.append(button('Open file', () => post('openFile', {id:step.id})))
+                if (step.diff) detail.append(button('Open diff', () => post('openDiff', {id:step.id})))
+                for (const control of detail.querySelectorAll('button')) control.disabled = !online
+            }
+            detail.open = expanded.has(step.id)
+            run.append(detail)
+        }
+    }
+    run.ontoggle = populate
+    run.open = row.firstElementChild?.open ?? false
+    populate()
+    row.replaceChildren(run)
+}
+
+function render(entry) {
+    let row = rows.get(entry.id)
+    if (!row) {
+        row = element('article')
+        rows.set(entry.id, row)
+        main.append(row)
+    }
+    row.className = entry.role
+    switch (entry.role) {
+    case 'assistant': renderMarkdown(row, entry.text); break
+    case 'activity': renderRun(row, entry); break
+    case 'question':
+        row.replaceChildren(element('p', entry.text))
+        if (!entry.resolved) row.append(button('Answer', () => post('answerQuestion', {id:entry.id})))
+        break
+    default: row.textContent = entry.text
+    }
+}
+
+let pinned = true
+let online = false
+function pin(value) {
+    if (pinned === value) return
+    pinned = value
+    post('scrollStateChanged', {pinned})
+}
+window.addEventListener('scroll', () => {
+    pin(document.documentElement.scrollHeight - scrollY - innerHeight <= 48)
+}, {passive:true})
+
+function anchor() {
+    if (pinned) return null
+    const node = document.elementFromPoint(innerWidth/2, 8)?.closest('article')
+    return node && {node, y:node.getBoundingClientRect().top}
+}
+let lastAnchor
+window.addEventListener('scroll', () => { lastAnchor = anchor() }, {passive:true})
+function restore(position) {
+    if (pinned) window.scrollTo(0,document.body.scrollHeight)
+    else if (position?.node.isConnected) window.scrollBy(0,position.node.getBoundingClientRect().top-position.y)
+    lastAnchor = anchor()
+}
+window.addEventListener('resize', () => restore(lastAnchor))
+main.addEventListener('toggle', event => {
+    if (event.target.tagName === 'DETAILS' && !pinned) lastAnchor = anchor()
+},true)
+window.transcript = {
+    apply(packet) {
+        const position = anchor()
+        if (packet.reset) {
+            main.replaceChildren()
+            rows.clear()
+            pin(true)
+        }
+        if (packet.dark !== undefined) document.documentElement.classList.toggle('dark', packet.dark)
+        if (packet.scale) document.documentElement.style.fontSize = 15*packet.scale+'px'
+        if (packet.online !== undefined) online = packet.online
+        for (const id of packet.remove || []) {
+            rows.get(id)?.remove()
+            rows.delete(id)
+        }
+        for (const entry of packet.entries || []) render(entry)
+        if (packet.order) {
+            let next = main.firstChild
+            for (const id of packet.order) {
+                const row = rows.get(id)
+                if (row !== next) main.insertBefore(row,next)
+                next = row.nextSibling
+            }
+        }
+        if (packet.online !== undefined || packet.entries?.length) {
+            for (const control of main.querySelectorAll('.question button, .activity button')) control.disabled = !online
+        }
+        if (packet.state) {
+            statusLine.textContent = online ? ({running:'Working…', waitingApproval:'Waiting for approval',
+                crashed:'Session interrupted'}[packet.state] || '') : ''
+        }
+        if (packet.scrollToBottom) pin(true)
+        restore(position)
+    }
+}
+post('ready')

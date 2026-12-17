@@ -1,0 +1,57 @@
+// Run with node --test and playwright-core available on NODE_PATH.
+const { test } = require('node:test')
+const assert = require('node:assert/strict')
+const { chromium } = require('playwright-core')
+const { pathToFileURL } = require('node:url')
+const path = require('node:path')
+
+test('isolated transcript: rendering, incremental updates, scrolling and actions', async t => {
+  const browser = await chromium.launch({
+    executablePath: process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    chromiumSandbox: true,
+  })
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 940, height: 680 } })
+  const errors = []
+  page.on('pageerror', e => errors.push(e.message))
+  await page.addInitScript(() => {
+    window.events = []
+    window.webkit = { messageHandlers: { transcript: { postMessage: event => events.push(event) } } }
+  })
+  await page.goto(pathToFileURL(path.join(__dirname, '../RelativityCore/Sources/RelativityCore/Transcript/index.html')).href)
+  const apply = packet => page.evaluate(message => window.transcript.apply(message), packet)
+  const first = { id: 'msg:a', role: 'assistant', text: '## Review\n\n|a|b|\n|---|---|\n|x\\|y|z|\n\n```c\nint x = 0;\n```\n<img src=x onerror=alert(1)> [bad](javascript:alert(1)) ![external](https://example.org/x)' }
+  const second = { id: 'msg:b', role: 'assistant', text: 'stream' }
+  await apply({reset:true, entries:[first, second], online:true, scale:1, dark:false})
+  assert.equal(await page.locator('td').first().textContent(), 'x|y')
+  assert.equal(await page.locator('img, a, script:not([src])').count(), 0)
+  assert.equal(await page.locator('pre code span').count() > 0, true)
+  await page.getByRole('button', { name: 'Copy code' }).click()
+  assert.equal(await page.evaluate(() => events.some(e => e.action === 'copyCode' && e.text.trim() === 'int x = 0;')), true)
+  await page.evaluate(() => window.firstNode = document.querySelector('pre'))
+  await apply({entries:[{...second,text:'done'}],dark:true,scale:1.4})
+  assert.equal(await page.evaluate(() => firstNode === document.querySelector('pre')), true)
+  assert.equal(await page.locator('main').innerText().then(s => s.includes('done')),true)
+  await apply({entries:[],remove:['msg:b']})
+  assert.equal((await page.locator('main').innerText()).includes('done'),false)
+  const run = {id:'run:1',role:'activity',steps:Array.from({length:100},(_,i)=>({title:'Read '+i,status:'completed',text:'details'}))}
+  await apply({reset:true,entries:[run]})
+  assert.equal(await page.locator('details[open]').count(),0)
+  await page.locator('summary').first().click()
+  await page.locator("details details").first().waitFor({state:"attached"})
+  assert.equal(await page.locator('details details').count(),100)
+  const started = Date.now()
+  await apply({reset:true,entries:Array.from({length:1000},(_,i)=>({...second,id:'m'+i,text:'中文 **text** '+i}))})
+  await page.waitForFunction(() => innerHeight + scrollY >= document.body.scrollHeight - 48)
+  t.diagnostic('1000 entries including layout: '+(Date.now()-started)+'ms')
+  await page.evaluate(() => window.scrollTo(0,300))
+  await page.waitForFunction(() => events.some(e => e.action==='scrollStateChanged' && !e.pinned))
+  await apply({entries:[second]})
+  assert.equal(await page.evaluate(() => window.scrollY),300)
+  await apply({scrollToBottom:true})
+  await page.waitForFunction(() => window.scrollY > 300)
+  await page.setViewportSize({width:375,height:650})
+  await apply({reset:true,entries:[first,{...second,text:'a'.repeat(500)}]})
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),true)
+  assert.deepEqual(errors,[])
+})

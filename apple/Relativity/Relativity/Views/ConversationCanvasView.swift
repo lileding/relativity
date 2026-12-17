@@ -20,10 +20,17 @@ struct ConversationCanvasView: View {
     #endif
 
     @State private var actionError: String?
+    #if os(macOS)
+    @State private var jump = 0
+    @State private var question: AskQuestionPrompt?
+    @State private var file: ReadFileResponse?
+    #else
     @State private var expandedRunIds: Set<String> = []
     @State private var expandedStepIds: Set<String> = []
-    @State private var isPinnedToBottom: Bool = true
     @State private var lastProgrammaticScrollAt: Date = .distantPast
+
+    #endif
+    @State private var isPinnedToBottom = true
 
     private var summary: SessionSummary? {
         manager.sessionSummary(for: scopedId)
@@ -57,10 +64,82 @@ struct ConversationCanvasView: View {
         return hostName
     }
 
+    #if os(macOS)
+    private func handleAction(_ action: TranscriptWebView.Action) {
+        switch action {
+        case .pinned(let pinned): isPinnedToBottom = pinned
+        case .copy(let text): PlatformClipboard.copy(text)
+        case .link(let url):
+            if !NSWorkspace.shared.open(url) { actionError = "Could not open link." }
+        case .diff: onToggleDiff?()
+        case .question(let prompt): question = prompt
+        case .error(let message): actionError = message
+        case .file(let path):
+            guard let connection = manager.connection(for: scopedId.hostId), let summary else {
+                actionError = "Host disconnected."
+                return
+            }
+            Task {
+                do {
+                    file = try await connection.readFile(cwd: summary.cwd, path: path)
+                } catch {
+                    actionError = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var transcript: some View {
+        VStack(spacing: 0) {
+            offlineNotice
+            TranscriptWebView(entries: projectedEntries, scale: fontScale, online: isHostOnline,
+                              state: summary?.runState ?? .idle, jump: jump, onAction: handleAction)
+                .id(scopedId)
+            composerContent()
+        }
+        .sheet(item: $question) { prompt in
+            VStack(alignment: .trailing) {
+                Button("Close") { question = nil }.keyboardShortcut(.cancelAction)
+                ScrollView {
+                    AskQuestionCardView(prompt: prompt, isHostOnline: isHostOnline) { answer in
+                        guard case .questionPrompt(let active) = projectedEntries.first(where: { $0.id == "ask:" + prompt.id }),
+                              !active.isResolved else { throw QuestionError.alreadyAnswered }
+                        try await manager.sendPrompt(to: scopedId, text: answer)
+                        question = nil
+                    }
+                }
+            }
+            .padding().frame(width: 560, height: 450)
+        }
+        .sheet(isPresented: Binding(get: { file != nil }, set: { if !$0 { file = nil } })) {
+            if let file {
+                VStack {
+                    HStack {
+                        Text(file.path).font(.headline).lineLimit(1).truncationMode(.middle)
+                        Spacer()
+                        Button("Done") { self.file = nil }.keyboardShortcut(.cancelAction)
+                    }
+                    if file.truncated { Text("Preview truncated").foregroundStyle(.secondary) }
+                    ScrollView([.horizontal, .vertical]) {
+                        Text(verbatim: file.content).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                    }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                }.padding().frame(minWidth: 620, minHeight: 460)
+            }
+        }
+    }
+
+    private enum QuestionError: LocalizedError {
+        case alreadyAnswered
+        var errorDescription: String? { "This question is no longer active." }
+    }
+    #else
     private var scrollFollowToken: String {
         let last = items.last
         return "\(items.count):\(last?.lastSeq ?? 0):\(last?.text.count ?? 0)"
     }
+
+    #endif
 
     private var canvasBackgroundColor: Color {
         #if os(macOS)
@@ -70,7 +149,8 @@ struct ConversationCanvasView: View {
         #endif
     }
 
-    var body: some View {
+    #if os(iOS)
+    private var transcript: some View {
         let entries = projectedEntries
 
         ScrollViewReader { proxy in
@@ -136,73 +216,84 @@ struct ConversationCanvasView: View {
                     proxy.scrollTo("BOTTOM_ANCHOR", anchor: .bottom)
                 }
             }
-            .safeAreaInset(edge: .top, spacing: 0) {
-                if !isHostOnline {
-                    HStack(spacing: 8) {
-                        Image(systemName: "wifi.slash")
-                        Text("\(host?.displayName ?? "Host") is offline — showing cached transcript")
-                            .font(.caption)
-                    }
-                    .foregroundStyle(.orange)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 7)
-                    .relativityGlassCard(cornerRadius: 16, tint: .orange.opacity(0.18))
-                    .padding(.top, 8)
-                    .padding(.horizontal, RelativityLayout.transcriptHorizontalPadding)
-                }
-            }
+            .safeAreaInset(edge: .top, spacing: 0) { offlineNotice }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                VStack(spacing: 8) {
-                    if !isPinnedToBottom && !entries.isEmpty {
-                        HStack {
-                            Spacer()
-                            Button {
-                                isPinnedToBottom = true
-                                lastProgrammaticScrollAt = Date()
-                                withAnimation(.easeOut(duration: 0.2)) {
-                                    proxy.scrollTo("BOTTOM_ANCHOR", anchor: .bottom)
-                                }
-                            } label: {
-                                Label("Jump to latest", systemImage: "arrow.down")
-                                    #if os(macOS)
-                                    .font(.system(size: 12, weight: .medium))
-                                    #else
-                                    .font(.caption.weight(.medium))
-                                    #endif
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 6)
-                            }
-                            .buttonStyle(.plain)
-                            .relativityGlassCard(cornerRadius: 16, interactive: true)
-                            .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
-                        }
-                        .transition(.opacity.combined(with: .move(edge: .bottom)))
-                    }
+                composerContent { proxy.scrollTo("BOTTOM_ANCHOR", anchor: .bottom) }
+            }
+        }
+    }
+    #endif
 
-                    if let actionError {
-                        Text(actionError)
-                            .font(.caption)
-                            .foregroundStyle(.red)
+    @ViewBuilder
+    private var offlineNotice: some View {
+        if !isHostOnline {
+            HStack(spacing: 8) {
+                Image(systemName: "wifi.slash")
+                Text("\(host?.displayName ?? "Host") is offline — showing cached transcript")
+                    .font(.caption)
+            }
+            .foregroundStyle(.orange)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+            .relativityGlassCard(cornerRadius: 16, tint: .orange.opacity(0.18))
+            .padding(.top, 8)
+            .padding(.horizontal, RelativityLayout.transcriptHorizontalPadding)
+        }
+    }
+
+    private func composerContent(jumpToLatest: (() -> Void)? = nil) -> some View {
+        VStack(spacing: 8) {
+            if !isPinnedToBottom && !items.isEmpty {
+                HStack {
+                    Spacer()
+                    Button {
+                        isPinnedToBottom = true
+                        #if os(macOS)
+                        jump += 1
+                        #else
+                        lastProgrammaticScrollAt = Date()
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            jumpToLatest?()
+                        }
+                        #endif
+                    } label: {
+                        Label("Jump to latest", systemImage: "arrow.down")
+                            #if os(macOS)
+                            .font(.system(size: 12, weight: .medium))
+                            #else
+                            .font(.caption.weight(.medium))
+                            #endif
                             .padding(.horizontal, 12)
                             .padding(.vertical, 6)
-                            .relativityGlassCard(cornerRadius: 12, tint: .red.opacity(0.15))
                     }
-
-                    ComposerBarView(manager: manager, scopedId: scopedId, summary: summary)
+                    .buttonStyle(.plain)
+                    .relativityGlassCard(cornerRadius: 16, interactive: true)
+                    .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
                 }
-                .frame(maxWidth: RelativityLayout.transcriptMaxWidth)
-                .padding(.horizontal, RelativityLayout.transcriptHorizontalPadding)
-                .padding(.top, 6)
-                .padding(.bottom, RelativityLayout.floatingComposerBottomPadding)
-                .frame(maxWidth: .infinity, alignment: .center)
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
+
+            if let actionError {
+                Text(actionError)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .relativityGlassCard(cornerRadius: 12, tint: .red.opacity(0.15))
+            }
+
+            ComposerBarView(manager: manager, scopedId: scopedId, summary: summary)
         }
-        #if os(macOS)
-        .overlay(alignment: .top) {
-            TopTitleBarBlurBackdrop()
-                .allowsHitTesting(false)
-        }
-        #else
+        .frame(maxWidth: RelativityLayout.transcriptMaxWidth)
+        .padding(.horizontal, RelativityLayout.transcriptHorizontalPadding)
+        .padding(.top, 6)
+        .padding(.bottom, RelativityLayout.floatingComposerBottomPadding)
+        .frame(maxWidth: .infinity, alignment: .center)
+    }
+
+    var body: some View {
+        transcript
+        #if os(iOS)
         .overlay(alignment: .top) {
             if #unavailable(iOS 26.0) {
                 TopTitleBarBlurBackdrop()
@@ -340,6 +431,7 @@ struct ConversationCanvasView: View {
         }
     }
 
+    #if os(iOS)
     private func topSpacing(at index: Int, in entries: [ConversationTimelineEntry]) -> CGFloat {
         guard index > 0 else { return 0 }
         let current = entries[index]
@@ -392,8 +484,10 @@ struct ConversationCanvasView: View {
             }
         )
     }
+    #endif
 }
 
+#if os(iOS)
 private struct TopTitleBarBlurBackdrop: View {
     var body: some View {
         Rectangle()
@@ -902,6 +996,8 @@ private struct ActivityStepView: View {
         }
     }
 }
+
+#endif
 
 private struct AskQuestionCardView: View {
     @Environment(\.relativityFontScale) private var fontScale
