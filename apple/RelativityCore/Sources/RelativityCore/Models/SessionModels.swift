@@ -149,6 +149,8 @@ public struct TimelineItem: Codable, Sendable, Equatable, Identifiable {
     public let role: TimelineRole
     public var text: String
     public var toolCall: TimelineToolCall?
+    public var turnId: String?
+    public var itemId: String?
     public var firstSeq: UInt64?
     public var lastSeq: UInt64?
     public var timestamp: String?

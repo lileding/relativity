@@ -46,11 +46,6 @@ struct ClientSlot {
     subscriptions: HashMap<String, Delivery>,
 }
 
-struct LoadingSessionState {
-    client_id: String,
-    record_into_sqlite: bool,
-}
-
 pub struct Hub {
     pub config: DaemonConfig,
     pub registry: HarnessRegistry,
@@ -58,7 +53,7 @@ pub struct Hub {
     pub supervisor: AcpSupervisor,
     pub arbiter: ApprovalArbiter,
     clients: RwLock<HashMap<String, ClientSlot>>,
-    loading_sessions: Mutex<HashMap<String, LoadingSessionState>>,
+    session_gates: Mutex<HashMap<String, Arc<RwLock<()>>>>,
     barrier_tx: mpsc::UnboundedSender<oneshot::Sender<()>>,
 }
 
@@ -79,7 +74,7 @@ impl Hub {
             supervisor,
             arbiter,
             clients: RwLock::new(HashMap::new()),
-            loading_sessions: Mutex::new(HashMap::new()),
+            session_gates: Mutex::new(HashMap::new()),
             barrier_tx,
         });
 
@@ -185,6 +180,7 @@ impl Hub {
         guard.retain(|client, slot| {
             let Some(delivery) = slot.subscriptions.get_mut(session_id) else { return true };
             let output = match delivery {
+                Delivery::Events if params["update"]["replaceDraft"] == true => return true,
                 Delivery::Events => legacy.get_or_insert_with(|| json!({
                     "jsonrpc":"2.0","method":method,"params":params
                 }).to_string()).clone(),
@@ -237,6 +233,50 @@ impl Hub {
 
     async fn handle_downstream_event(&self, ev: DownstreamEvent) {
         match ev {
+            DownstreamEvent::NativeHistory {
+                session_id,
+                update,
+                reply,
+            } => {
+                let outcome = self
+                    .store
+                    .native_history(&session_id, None, &update)
+                    .map_err(|e| RpcError::new(-32603, e.to_string()));
+                if outcome.is_ok() {
+                    self.broadcast_session_subscribers(
+                        &session_id,
+                        "session/update",
+                        json!({"sessionId":session_id,"update":update}),
+                    )
+                    .await;
+                }
+                if reply.send(outcome).is_err() {
+                    debug!("Codex reader disconnected");
+                }
+            }
+            DownstreamEvent::Replay {
+                session_id,
+                file,
+                result,
+                reply,
+            } => {
+                let outcome = self
+                    .store
+                    .replace_acp(&session_id, file, self.config.max_events_per_session)
+                    .map(|()| result)
+                    .map_err(|e| RpcError::new(-32603, e.to_string()));
+                if outcome.is_ok() {
+                    self.broadcast_session_subscribers(
+                        &session_id,
+                        "x-relativity/session.historyChanged",
+                        json!({"sessionId":session_id}),
+                    )
+                    .await;
+                }
+                if reply.send(outcome).is_err() {
+                    debug!("History reader disconnected");
+                }
+            }
             DownstreamEvent::Notification {
                 process_key,
                 method,
@@ -344,50 +384,6 @@ impl Hub {
             return;
         }
         if self.store.is_session_deleted(&session_id).unwrap_or(false) {
-            return;
-        }
-
-        // A native resume is an authoritative snapshot, not an append-only event.
-        if params["update"]["sessionUpdate"] == "history_replace" {
-            if let Err(error) = self
-                .store
-                .native_history(&session_id, None, &params["update"])
-            {
-                warn!(%error, "Failed to persist Codex history");
-                return;
-            }
-            self.broadcast_session_subscribers(&session_id, "session/update", params)
-                .await;
-            return;
-        }
-
-        let loading_state = {
-            let guard = self.loading_sessions.lock().await;
-            guard.get(&session_id).map(|l| (l.client_id.clone(), l.record_into_sqlite))
-        };
-
-        if let Some((client_id, false)) = loading_state {
-            if self
-                .clients
-                .read()
-                .await
-                .get(&client_id)
-                .is_some_and(|slot| {
-                    matches!(
-                        slot.subscriptions.get(&session_id),
-                        Some(Delivery::Ready | Delivery::Notified)
-                    )
-                })
-            {
-                return;
-            }
-            // Replay of already-persisted session via session/load: forward only to requesting client
-            let msg = json!({
-                "jsonrpc": "2.0",
-                "method": "session/update",
-                "params": params
-            });
-            self.send_json_to_client(&client_id, &msg).await;
             return;
         }
 
@@ -524,6 +520,7 @@ impl Hub {
             "x-relativity/sessions.list" => self.rpc_sessions_list(params).await,
             "x-relativity/session.rename" => self.rpc_session_rename(params).await,
             "x-relativity/session.delete" => self.rpc_session_delete(params).await,
+            "x-relativity/session.refresh" => self.refresh_session(client_id, &params).await,
             "x-relativity/session.history" => self.rpc_history(client_id, &params).await,
             "x-relativity/session.message" => self.rpc_message(&params),
             "x-relativity/session.subscribe" => self.rpc_session_subscribe(client_id, params).await,
@@ -576,7 +573,7 @@ impl Hub {
             "session/resume" => self.rpc_session_resume(params).await,
             "session/close" => self.rpc_session_close(params).await,
             "session/fork" => self.rpc_session_fork(params).await,
-            "session/prompt" => self.rpc_session_prompt(params).await,
+            "session/prompt" => self.rpc_session_prompt(client_id, params).await,
             "session/cancel" => self.rpc_session_cancel(params).await,
             "session/set_mode" => self.rpc_session_set_mode(params).await,
             "session/set_config_option" => self.rpc_session_set_config_option(params).await,
@@ -750,11 +747,9 @@ impl Hub {
 
     fn rpc_message(&self, params: &Value) -> Result<Value, RpcError> {
         let id = require_str(params, "sessionId")?;
-        let position = require_str(params, "id")?
-            .parse()
-            .map_err(|_| RpcError::new(-32602, "Invalid message ID"))?;
+        let key = require_str(params, "id")?;
         self.store
-            .message(id, position)
+            .message(id, key)
             .map_err(|e| RpcError::new(-32603, e.to_string()))
     }
 
@@ -825,6 +820,10 @@ impl Hub {
             }
         }
 
+        if params["paged"] == true && params["cacheFirst"] == true {
+            return self.paged_subscription(client_id, &params).await;
+        }
+
         if let Some(summary) = self
             .store
             .get_session(session_id)
@@ -836,11 +835,7 @@ impl Hub {
                 .call_in_cwd(
                     "codex",
                     &summary.cwd,
-                    if params["paged"] == true {
-                        "session/ensure"
-                    } else {
-                        "session/load"
-                    },
+                    "session/load",
                     json!({"sessionId":session_id,"paged":params["paged"]}),
                 )
                 .await
@@ -914,7 +909,7 @@ impl Hub {
             .map_err(|e| RpcError::new(-32603, e))?;
         Ok(
             json!({"subscribed":true,"sessionId":id,"resyncRequired":false,
-            "latestSeq":page["throughSeq"],"pendingApprovals":pending,"history":page}),
+            "latestSeq":page["throughSeq"],"pendingApprovals":pending,"history":page,"canRefresh":true}),
         )
     }
 
@@ -1362,6 +1357,34 @@ impl Hub {
         Ok(res)
     }
 
+    // A replay must not consume notifications from an in-flight ACP prompt.
+    // Prompt readers can still steer each other. Approvals and cancellation never wait here.
+    async fn session_gate(&self, id: &str) -> Arc<RwLock<()>> {
+        self.session_gates
+            .lock()
+            .await
+            .entry(id.to_owned())
+            .or_default()
+            .clone()
+    }
+
+    async fn refresh_session(&self, client_id: &str, params: &Value) -> Result<Value, RpcError> {
+        let id = require_str(params, "sessionId")?;
+        let summary = self
+            .store
+            .get_session(id)
+            .map_err(|e| RpcError::new(-32603, e.to_string()))?
+            .ok_or_else(|| RpcError::new(-32002, "Unknown session"))?;
+        if summary.harness_id != "codex"
+            && (summary.run_state == "running" || summary.pending_approval_count > 0)
+        {
+            return Err(RpcError::new(-32011, "Session is busy"));
+        }
+        self.rpc_session_load(client_id, json!({"sessionId":id,"paged":true}))
+            .await?;
+        Ok(json!({"refreshed":true}))
+    }
+
     async fn rpc_session_load(&self, client_id: &str, params: Value) -> Result<Value, RpcError> {
         let session_id = require_str(&params, "sessionId")?.to_string();
         if self.store.is_session_deleted(&session_id).unwrap_or(false) {
@@ -1386,69 +1409,82 @@ impl Hub {
             .unwrap_or_else(|| self.config.scratch_dir.display().to_string());
         let cwd = canonicalize_cwd(&raw_cwd);
 
-        let record_into_sqlite = existing
-            .as_ref()
-            .map(|s| s.latest_seq == 0)
-            .unwrap_or(true);
+        let gate = self.session_gate(&session_id).await;
+        let _load = gate
+            .try_write()
+            .map_err(|_| RpcError::new(-32011, "Session is busy"))?;
 
         if existing.is_none() {
-            let _ = self.store.upsert_session(&NewSessionRecord {
-                session_id: session_id.clone(),
-                harness_id: harness_id.clone(),
-                session_kind: "workspace".to_string(),
-                workspace_id: None,
-                execution_mode: "local".to_string(),
-                cwd: cwd.clone(),
-                additional_directories: vec![],
-                source_repo_path: None,
-                worktree_branch: None,
-                worktree_base_ref: None,
-                title: "Imported Conversation".to_string(),
-                config_options: None,
-                modes: None,
-                run_state: "idle".to_string(),
-            });
+            self.store
+                .upsert_session(&NewSessionRecord {
+                    session_id: session_id.clone(),
+                    harness_id: harness_id.clone(),
+                    session_kind: "workspace".to_string(),
+                    workspace_id: None,
+                    execution_mode: "local".to_string(),
+                    cwd: cwd.clone(),
+                    additional_directories: vec![],
+                    source_repo_path: None,
+                    worktree_branch: None,
+                    worktree_base_ref: None,
+                    title: "Imported Conversation".to_string(),
+                    config_options: None,
+                    modes: None,
+                    run_state: "idle".to_string(),
+                })
+                .map_err(|e| RpcError::new(-32603, e.to_string()))?;
         }
 
-        {
-            let mut guard = self.loading_sessions.lock().await;
-            guard.insert(
-                session_id.clone(),
-                LoadingSessionState {
-                    client_id: client_id.to_string(),
-                    record_into_sqlite,
-                },
-            );
-        }
-
-        let downstream_params = json!({
+        let mut downstream_params = json!({
             "sessionId": session_id,
             "cwd": cwd,
             "mcpServers": params.get("mcpServers").cloned().unwrap_or_else(|| json!([]))
         });
-
+        if harness_id == "codex" {
+            downstream_params["paged"] = params["paged"].clone();
+        }
         let call_res = self
             .supervisor
             .call_in_cwd(&harness_id, &cwd, "session/load", downstream_params)
             .await;
 
         self.flush_event_barrier().await;
-        {
-            let mut guard = self.loading_sessions.lock().await;
-            guard.remove(&session_id);
-        }
-
-        let res = call_res.map_err(|e| e.to_rpc_error())?;
+        let result = call_res.map_err(|e| e.to_rpc_error())?;
         self.supervisor
             .mark_session_attached(&harness_id, &cwd, &session_id)
             .await;
-        let _ = self.store.update_session_config(
-            &session_id,
-            res.get("configOptions"),
-            res.get("modes"),
-        );
+        if result.get("configOptions").is_some() || result.get("modes").is_some() {
+            self.store
+                .update_session_config(
+                    &session_id,
+                    result.get("configOptions"),
+                    result.get("modes"),
+                )
+                .map_err(|e| RpcError::new(-32603, e.to_string()))?;
+        }
+        if harness_id != "codex" && params["paged"] != true {
+            let legacy = self.clients.read().await.get(client_id).and_then(|slot| {
+                matches!(slot.subscriptions.get(&session_id), Some(Delivery::Events))
+                    .then(|| slot.tx.clone())
+            });
+            if let Some(tx) = legacy {
+                if let EventReplay::Events { events, .. } = self
+                    .store
+                    .events_after(&session_id, 0)
+                    .map_err(|e| RpcError::new(-32603, e.to_string()))?
+                {
+                    for event in events {
+                        let frame =
+                            json!({"jsonrpc":"2.0","method":event.method,"params":event.payload});
+                        tx.send(frame.to_string())
+                            .await
+                            .map_err(|_| RpcError::new(-32002, "Client disconnected"))?;
+                    }
+                }
+            }
+        }
         self.broadcast_session_summary(&session_id).await;
-        Ok(res)
+        Ok(result)
     }
 
     async fn rpc_session_resume(&self, params: Value) -> Result<Value, RpcError> {
@@ -1574,7 +1610,7 @@ impl Hub {
             .unmark_session_attached(&summary.harness_id, &summary.cwd, &session_id)
             .await;
         {
-            let mut guard = self.loading_sessions.lock().await;
+            let mut guard = self.session_gates.lock().await;
             guard.remove(&session_id);
         }
         {
@@ -1679,7 +1715,7 @@ impl Hub {
         Ok(res)
     }
 
-    async fn rpc_session_prompt(&self, params: Value) -> Result<Value, RpcError> {
+    async fn rpc_session_prompt(&self, client_id: &str, params: Value) -> Result<Value, RpcError> {
         let session_id = require_str(&params, "sessionId")?.to_string();
         let summary = self
             .store
@@ -1687,6 +1723,8 @@ impl Hub {
             .map_err(|e| RpcError::new(-32603, e.to_string()))?
             .ok_or_else(|| RpcError::new(-32002, format!("session not found: {session_id}")))?;
 
+        let gate = self.session_gate(&session_id).await;
+        let prompt_guard = gate.read().await;
         if let Some(resume_res) = self
             .supervisor
             .ensure_session_attached(&summary.harness_id, &session_id, &summary.cwd)
@@ -1749,6 +1787,17 @@ impl Hub {
             .update_session_run_state(&session_id, "idle");
         self.broadcast_session_summary(&session_id).await;
 
+        drop(prompt_guard);
+        // The ACP user echo is optimistic. A failed turn may have persisted some
+        // input upstream, so check the harness instead of guessing what to undo.
+        if call_res.is_err() {
+            if let Err(error) = self
+                .refresh_session(client_id, &json!({"sessionId":session_id}))
+                .await
+            {
+                warn!(%session_id, ?error, "Could not reconcile failed ACP prompt");
+            }
+        }
         call_res.map_err(|e| e.to_rpc_error())
     }
 

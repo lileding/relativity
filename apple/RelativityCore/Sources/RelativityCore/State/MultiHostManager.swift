@@ -21,6 +21,7 @@ public final class MultiHostManager {
     public private(set) var workspaces: [WorkspaceRecord] = []
     public private(set) var sessionsByHost: [String: [SessionSummary]] = [:]
     public private(set) var timelines: [ScopedSessionID: [TimelineItem]] = [:]
+    public private(set) var historyErrors: [ScopedSessionID: String] = [:]
     public private(set) var lastSeqBySession: [ScopedSessionID: UInt64] = [:]
     public private(set) var pendingApprovals: [ScopedApproval] = []
     public private(set) var availableCommands: [ScopedSessionID: [AvailableCommand]] = [:]
@@ -439,6 +440,7 @@ public final class MultiHostManager {
         readingPositions.removeValue(forKey: scopedId)
         windows.removeValue(forKey: scopedId)
         timelines.removeValue(forKey: scopedId)
+        historyErrors.removeValue(forKey: scopedId)
         lastSeqBySession.removeValue(forKey: scopedId)
         availableCommands.removeValue(forKey: scopedId)
         contextUsage.removeValue(forKey: scopedId)
@@ -565,7 +567,14 @@ public final class MultiHostManager {
             mergeSessionSummary(session, forHost: hostId)
         case .sessionDeleted(let hostId, let sessionId):
             purgeLocalSession(ScopedSessionID(hostId: hostId, sessionId: sessionId))
+        case .historyRefresh(let id, let error):
+            historyErrors[id] = error
         case .history(let id, let page):
+            // A new subscription may point at a rebuilt daemon cache with a lower sequence.
+            if !page.delta, page.throughSeq < cachedSeq(for: id) {
+                windows[id] = nil
+                readingPositions[id] = nil
+            }
             install(page, for: id)
         case .historyChanged(let id):
             if id == activeSessionId { synchronize(id) }
@@ -595,8 +604,10 @@ public final class MultiHostManager {
     private func install(_ page: HistoryPage, for id: ScopedSessionID) {
         var window = windows[id] ?? HistoryWindow()
         guard page.throughSeq >= window.through, sessionSummary(for: id) != nil || activeSessionId == id else { return }
-        if window.generation != page.generation && !page.delta {
-            readingPositions[id] = nil
+        if !page.delta {
+            if window.generation != page.generation { readingPositions[id] = nil }
+            contextUsage[id] = nil
+            availableCommands[id] = nil
         }
         window.readingPosition = readingPositions[id] == nil ? nil : window.items.first?.position
         if page.delta {

@@ -34,7 +34,7 @@ The earlier v1 prototype relied on hooking the official Antigravity Desktop app 
 | :--- | :--- | :--- | :--- |
 | **1. Host Credentials** | `HostProfile` (`hostId`, `displayName`, `endpointURL`, Bearer `token`) | **iCloud Keychain** (`kSecAttrSynchronizable = true`) | E2E encrypted; pair once, sync across Mac/iPad/iPhone; offline QR bundle export fallback |
 | **2. Workspace Topology** | `WorkspaceRecord[]` (`id`, `hostId`, `directories[]`, `displayName`, `defaultExecutionMode`, `pinned`, `sortOrder`) + `defaultChatHostId` | **iCloud KVS (`NSUbiquitousKeyValueStore`)** | Zero backend; workspace tree remains visible even when its host is offline (upgradable to CloudKit Private DB) |
-| **3. Conversations & Streams** | `Conversation` (`sessionId`, `sessionKind`, `harnessId`, `workspaceId`, `executionMode`, `cwd`, `runState`) and event log | **Per-host SQLite WAL** | Single authoritative source of truth; Apple clients cache read-only snapshots locally, never in iCloud |
+| **3. Conversations & Streams** | `Conversation` (`sessionId`, `sessionKind`, `harnessId`, `workspaceId`, `executionMode`, `cwd`, `runState`) and event log | **Native harness** for the transcript and model context | SQLite WAL caches messages and owns local workspace links and approval state. Apple clients keep a local tail outside iCloud. |
 
 6. **Layered MCP / Skills / Rules / Plugins Governance**:
    - **Runtime reuse**: `agy acp` natively loads each host's `~/.gemini/`, `~/.agents/skills/`, and workspace customizations. Nothing is duplicated into iCloud.
@@ -179,10 +179,16 @@ Standard ACP parsers ignore `_meta` cleanly, while Relativity clients track `las
    - `x-relativity/permission.requested`
    - `x-relativity/permission.resolved`
 2. **Session history on demand**
-   - Apple clients request `paged: true` when subscribing. The response includes `history`, pending approvals and the session sequence. A fresh page contains up to 30 messages in ascending order, targeting 256 KiB. Large text and tool payloads have a preview and a separate detail request.
+   - Apple clients subscribe with `paged: true` and `cacheFirst: true` on open, reconnect and Reload Session. They display the local and daemon caches first. When the reply advertises `canRefresh`, they request `x-relativity/session.refresh`. The response includes `history`, pending approvals and the session sequence. A fresh page contains up to 30 messages in ascending order, targeting 256 KiB. Large text and tool payloads have a preview and a separate detail request.
    - Use `before: olderCursor` or `after: newerCursor` to extend the visible range. These reads never advance the live cursor. Positions are signed and scoped to a snapshot generation. A Codex resume can replace that generation. Older Codex items or turns are fetched when the local range runs out.
    - A committed change produces one `session.historyChanged` notification per subscriber until its next sync read. The server rearms the notification before reading the SQLite snapshot. A racing change is included in the response or triggers another notification. A client reads `afterSeq: throughSeq` and merges complete rows by ID and revision when `delta` is true. A newer generation or an oversized gap returns a fresh tail instead.
    - Clients without `paged` retain the event replay protocol and its `resyncRequired` response. Both modes use `session.unsubscribe` on exit.
+
+**Transcript ownership.** The harness owns the conversation and the context used for each turn. Relativity sends the new input to the native session. Cached messages never enter a prompt as reconstructed history. Local sequence numbers only order cache changes.
+
+- Codex resumes the shared thread even if it is already attached. The latest snapshot replaces divergent cached history, and older pages are fetched from the native cursor. A turn ID and item ID identify a message within its thread. The final item supersedes streamed text.
+- ACP requires `loadSession`. A load stages the matching notifications in a temporary file and publishes them in one SQLite transaction at the response boundary. Live updates after the response follow the replay. Refreshing a busy session returns an error so an ongoing turn can continue. A rejected prompt triggers a refresh without resending the input.
+- A failed refresh leaves the previous cache available with a retry action. A successful empty history clears the transcript. Equivalent snapshots keep existing positions. Clients receive live changes that their harness emits. External changes without notifications become visible on the next successful refresh.
 
 ### 3.4 `x-relativity/*` Extension Methods & Notifications
 
@@ -344,7 +350,7 @@ CREATE TABLE IF NOT EXISTS pending_approvals (
 CREATE INDEX IF NOT EXISTS idx_approvals_pending ON pending_approvals(status, session_id);
 ```
 
-The daemon records the projected message and raw ACP event in the same transaction. The `messages` table indexes positions, revisions and tool IDs. The `history_state` table stores usage, commands, the native cursor and the last replacement sequence. Upgrades rebuild from retained raw events once. Subsequent event pruning preserves the projection. Deleting the session removes both. Initial ACP import can still require a full upstream read.
+The daemon records the projected message and raw ACP event in the same transaction. The `messages` table indexes positions, revisions and tool IDs. The `history_state` table stores usage, commands, the native cursor and the last replacement sequence. Upgrades rebuild from retained raw events once. Subsequent event pruning preserves the projection. Deleting the session removes both. ACP refresh can require a full upstream read. The Apple client still reads the projected messages in pages.
 
 **Operational Guarantees**:
 - **Pre-upsert event safety**: `upsert_session` and `append_event` reconcile `MAX(seq)` from `session_events` so initial `available_commands_update` events emitted during `session/new` never collide with subsequent turns.

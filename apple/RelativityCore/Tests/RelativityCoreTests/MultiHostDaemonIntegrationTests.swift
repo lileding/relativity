@@ -86,8 +86,24 @@ while True:
                 }
             }
         })
+    elif method == "session/load":
+        sid = params["sessionId"]
+        if sid not in sessions:
+            send({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":sid,
+                  "update":{"sessionUpdate":"agent_message_chunk","content":{"text":"changed while offline"}}}})
+            send({"jsonrpc":"2.0","id":mid,"result":{"sessionId":sid}})
+            continue
+        if sessions[sid].pop("fail", False):
+            send({"jsonrpc":"2.0","id":mid,"error":{"code":-32000,"message":"upstream unavailable"}})
+            continue
+        if sessions[sid].get("prompted"):
+            sessions[sid]["fail"] = True
+            send({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":sid,
+                  "update":{"sessionUpdate":"agent_message_chunk","content":{"text":"official edit"}}}})
+        send({"jsonrpc":"2.0","id":mid,"result":{"sessionId":sid}})
     elif method == "session/prompt":
         sid = params["sessionId"]
+        sessions[sid]["prompted"] = True
         prompt = params.get("prompt") or []
         text = prompt[0].get("text", "") if prompt else ""
         if "PERM" in text:
@@ -330,6 +346,13 @@ final class MultiHostDaemonIntegrationTests: XCTestCase {
 
         // Switch back to sidA while triggering PERM prompt on sidB -> cross-host approval surfaces
         await manager.openSession(sidA)
+        await waitUntil { manager.timelines[sidA]?.map(\.text) == ["official edit"] }
+        XCTAssertEqual(manager.timelines[sidA]?.map(\.text), ["official edit"])
+        await manager.openSession(sidA)
+        XCTAssertNotNil(manager.historyErrors[sidA])
+        XCTAssertEqual(manager.timelines[sidA]?.map(\.text), ["official edit"])
+        await manager.openSession(sidA)
+        XCTAssertNil(manager.historyErrors[sidA])
         let permTask = Task {
             try await manager.sendPrompt(to: sidB, text: "PERM check")
         }
@@ -352,6 +375,12 @@ final class MultiHostDaemonIntegrationTests: XCTestCase {
         XCTAssertNotEqual(manager.hostStates["host-a"], .connected)
         XCTAssertEqual(manager.hostStates["host-b"], .connected)
         XCTAssertFalse((manager.sessionsByHost["host-a"] ?? []).isEmpty)
+
+        let restarted = try spawnDaemon(binary: bin, shimBinDir: shimDir, rootDir: dirA, port: portA, token: "tok-a")
+        defer { if restarted.isRunning { restarted.terminate() } }
+        try await waitHealthy(port: portA)
+        await waitUntil { manager.timelines[sidA]?.map(\.text) == ["changed while offline"] }
+        XCTAssertEqual(manager.timelines[sidA]?.map(\.text), ["changed while offline"])
 
         await manager.openSession(sidB)
         try await manager.sendPrompt(to: sidB, text: "stillAlive")

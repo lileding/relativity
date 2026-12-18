@@ -1,7 +1,8 @@
 // Message positions are immutable. Revisions track updates even for off-screen tools.
-use super::{SqliteStore, StoreError};
+use super::{now_rfc3339, SqliteStore, StoreError};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
+use std::io::{BufRead, BufReader, Seek};
 
 type Result<T> = std::result::Result<T, StoreError>;
 
@@ -13,6 +14,7 @@ pub(super) fn initialize(db: &mut Connection) -> Result<()> {
             session TEXT NOT NULL, position INTEGER NOT NULL, revision INTEGER NOT NULL,
             tool TEXT, preview TEXT NOT NULL, detail TEXT,
             PRIMARY KEY(session, position), UNIQUE(session,tool));
+        CREATE UNIQUE INDEX IF NOT EXISTS message_identity ON messages(session,json_extract(preview,'$.id'));
         CREATE INDEX IF NOT EXISTS message_revisions ON messages(session,revision);
         CREATE TABLE IF NOT EXISTS history_state (
             session TEXT PRIMARY KEY, reset INTEGER NOT NULL DEFAULT 0,
@@ -47,6 +49,19 @@ pub(super) fn initialize(db: &mut Connection) -> Result<()> {
     Ok(())
 }
 
+// Native item IDs are scoped to the turn and the containing session.
+fn identify(item: &mut Value, update: &Value) {
+    if let Some(key) = update["itemId"].as_str().filter(|s| !s.is_empty()) {
+        let turn = update["turnId"].as_str().unwrap_or_default();
+        item["id"] = json!(format!("codex:{}", json!([turn, key])));
+        item["itemId"] = json!(key);
+        item["turnId"] = json!(turn);
+    } else if let Some(key) = update["messageId"].as_str().filter(|s| !s.is_empty()) {
+        item["id"] = json!(format!("acp:{key}"));
+        item["itemId"] = json!(key);
+    }
+}
+
 pub(super) fn record(db: &Connection, id: &str, seq: i64, ts: &str, update: &Value) -> Result<()> {
     let kind = update["sessionUpdate"].as_str().unwrap_or_default();
     if matches!(kind, "usage_update" | "available_commands_update") {
@@ -69,13 +84,19 @@ pub(super) fn record(db: &Connection, id: &str, seq: i64, ts: &str, update: &Val
         _ => return Ok(()),
     };
     let mut item = json!({"id":seq.to_string(),"position":seq,"role":role,"timestamp":ts,"firstSeq":seq,"text":""});
+    identify(&mut item, update);
     let mut tool = None;
     if role == "tool" {
-        let key = update["toolCallId"]
+        let call_id = update["toolCallId"]
             .as_str()
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
             .unwrap_or_else(|| format!("anonymous-{seq}"));
+        let key = if item["itemId"].is_string() {
+            item["id"].as_str().unwrap().to_owned()
+        } else {
+            call_id.clone()
+        };
         if let Some(saved) = db
             .query_row(
                 "SELECT COALESCE(detail,preview) FROM messages WHERE session=? AND tool=?",
@@ -86,40 +107,38 @@ pub(super) fn record(db: &Connection, id: &str, seq: i64, ts: &str, update: &Val
         {
             item = serde_json::from_str(&saved)?;
         } else {
-            item["toolCall"] = json!({"toolCallId":key,"name":update["name"].as_str().or(update["title"].as_str()).unwrap_or("tool"),"status":"pending"});
+            item["toolCall"] = json!({"toolCallId":call_id,"name":update["name"].as_str().or(update["title"].as_str()).unwrap_or("tool"),"status":"pending"});
         }
         apply_tool(&mut item, update);
         tool = Some(key);
     } else {
-        let Some(text) = update["content"]["text"].as_str().filter(|s| !s.is_empty()) else {
+        let Some(text) = update["content"]["text"].as_str() else {
             return Ok(());
         };
-        let last = db
-            .query_row(
-                "SELECT preview FROM messages WHERE session=? ORDER BY position DESC LIMIT 1",
-                [id],
-                |r| r.get::<_, String>(0),
-            )
-            .optional()?;
-        if let Some(last) = last {
-            let previous: Value = serde_json::from_str(&last)?;
-            if previous["role"] == role {
-                item = if previous["hasDetail"] == true {
-                    let full: String = db.query_row(
-                        "SELECT detail FROM messages WHERE session=? AND position=?",
-                        params![id, previous["position"].as_i64()],
-                        |r| r.get(0),
-                    )?;
-                    serde_json::from_str(&full)?
-                } else {
-                    previous
-                };
+        let identified = item["itemId"].is_string();
+        let saved: Option<String> = if identified {
+            db.query_row("SELECT COALESCE(detail,preview) FROM messages WHERE session=? AND json_extract(preview,'$.id')=?",
+                params![id,item["id"].as_str()], |r|r.get(0)).optional()?
+        } else {
+            db.query_row("SELECT COALESCE(detail,preview) FROM messages WHERE session=? ORDER BY position DESC LIMIT 1",
+                [id], |r|r.get(0)).optional()?
+        };
+        if let Some(saved) = saved {
+            let previous: Value = serde_json::from_str(&saved)?;
+            if identified || (previous["role"] == role && previous["itemId"].is_null()) {
+                item = previous;
             }
         }
-        item["text"] = json!(format!(
-            "{}{text}",
-            item["text"].as_str().unwrap_or_default()
-        ));
+        if update["complete"] == true {
+            item["text"] = json!(text);
+        } else if !text.is_empty() {
+            item["text"] = json!(format!(
+                "{}{text}",
+                item["text"].as_str().unwrap_or_default()
+            ));
+        } else {
+            return Ok(());
+        }
     }
     save(db, id, seq, item, tool.as_deref())
 }
@@ -188,12 +207,67 @@ fn save(db: &Connection, id: &str, seq: i64, mut item: Value, tool: Option<&str>
     Ok(())
 }
 
+// Keep the previous projection inside this transaction until we know whether
+// the harness changed anything. An identical replay retains all reading cursors.
+fn stage_previous(db: &Connection, id: &str) -> Result<String> {
+    let previous = uuid::Uuid::new_v4().to_string();
+    db.execute(
+        "UPDATE messages SET session=? WHERE session=?",
+        params![previous, id],
+    )?;
+    db.execute(
+        "UPDATE history_state SET session=? WHERE session=?",
+        params![previous, id],
+    )?;
+    Ok(previous)
+}
+
+fn same_history(db: &Connection, previous: &str, id: &str) -> Result<bool> {
+    // Usage and commands may arrive after session/load has already returned.
+    let same_state: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM history_state a, history_state b
+            WHERE a.session=? AND b.session=? AND a.cursor IS b.cursor
+            AND (b.usage IS NULL OR a.usage IS b.usage)
+            AND (b.commands IS NULL OR a.commands IS b.commands))",
+        params![previous, id],
+        |row| row.get(0),
+    )?;
+    if !same_state {
+        return Ok(false);
+    }
+    // Local sequence numbers, fallback IDs and receipt times vary on each replay.
+    let sql = "SELECT json_remove(COALESCE(detail,preview),'$.id','$.position',
+        '$.timestamp','$.firstSeq','$.lastSeq') FROM messages WHERE session=? ORDER BY position";
+    let mut old = db.prepare(sql)?;
+    let mut new = db.prepare(sql)?;
+    let mut before = old.query([previous])?;
+    let mut after = new.query([id])?;
+    loop {
+        match (before.next()?, after.next()?) {
+            (None, None) => return Ok(true),
+            (Some(a), Some(b)) if a.get_ref(0)? == b.get_ref(0)? => {}
+            _ => return Ok(false),
+        }
+    }
+}
+
+fn finish_snapshot(tx: rusqlite::Transaction<'_>, previous: &str, id: &str) -> Result<()> {
+    if same_history(&tx, previous, id)? {
+        tx.rollback()?;
+    } else {
+        tx.execute("DELETE FROM messages WHERE session=?", [previous])?;
+        tx.execute("DELETE FROM history_state WHERE session=?", [previous])?;
+        tx.commit()?;
+    }
+    Ok(())
+}
+
 impl SqliteStore {
-    pub(crate) fn message(&self, id: &str, position: i64) -> Result<Value> {
+    pub(crate) fn message(&self, id: &str, key: &str) -> Result<Value> {
         let db = self.conn.lock().unwrap();
         let text: String = db.query_row(
-            "SELECT COALESCE(detail,preview) FROM messages WHERE session=? AND position=?",
-            params![id, position],
+            "SELECT COALESCE(detail,preview) FROM messages WHERE session=? AND json_extract(preview,'$.id')=?",
+            params![id, key],
             |r| r.get(0),
         )?;
         Ok(serde_json::from_str(&text)?)
@@ -286,6 +360,50 @@ impl SqliteStore {
             .flatten())
     }
 
+    pub(crate) fn replace_acp(
+        &self,
+        id: &str,
+        mut file: std::fs::File,
+        limit: usize,
+    ) -> Result<()> {
+        file.rewind()?;
+        let mut db = self.conn.lock().unwrap();
+        let tx = db.transaction()?;
+        let prev: i64 = tx.query_row(
+            "SELECT latest_seq FROM sessions WHERE session_id=?",
+            [id],
+            |r| r.get(0),
+        )?;
+        let previous = stage_previous(&tx, id)?;
+        tx.execute("DELETE FROM session_events WHERE session_id=?", [id])?;
+        tx.execute(
+            "INSERT OR REPLACE INTO history_state(session,reset) VALUES (?,?)",
+            params![id, prev + 1],
+        )?;
+        let mut seq = prev;
+        let ts = now_rfc3339();
+        for line in BufReader::new(file).lines() {
+            let mut message: Value = serde_json::from_str(&line?)?;
+            let params = &mut message["params"];
+            seq += 1;
+            record(&tx, id, seq, &ts, &params["update"])?;
+            params["_meta"] = json!({"relativitySeq":seq,"ts":ts});
+            tx.execute("INSERT INTO session_events(session_id,seq,ts,method,payload_json) VALUES (?,?,?,'session/update',?)",params![id,seq,ts,params.to_string()])?;
+        }
+        if limit > 0 {
+            tx.execute(
+                "DELETE FROM session_events WHERE session_id=? AND seq<=?",
+                params![id, seq - limit as i64],
+            )?;
+        }
+        // Even a rollback to an empty transcript invalidates every previous cursor.
+        tx.execute(
+            "UPDATE sessions SET latest_seq=? WHERE session_id=?",
+            params![seq.max(prev + 1), id],
+        )?;
+        finish_snapshot(tx, &previous, id)
+    }
+
     pub(crate) fn native_history(
         &self,
         id: &str,
@@ -297,6 +415,7 @@ impl SqliteStore {
         let cursor = page["cursor"]
             .as_object()
             .map(|_| page["cursor"].to_string());
+        let mut previous = None;
         if let Some(expected) = source {
             if tx.execute(
                 "UPDATE history_state SET cursor=? WHERE session=? AND cursor=?",
@@ -306,7 +425,8 @@ impl SqliteStore {
                 return Ok(());
             }
         } else {
-            tx.execute("DELETE FROM messages WHERE session=?", [id])?;
+            previous = Some(stage_previous(&tx, id)?);
+            tx.execute("DELETE FROM session_events WHERE session_id=?", [id])?;
             tx.execute(
                 "UPDATE sessions SET latest_seq=latest_seq+1 WHERE session_id=?",
                 [id],
@@ -339,14 +459,26 @@ impl SqliteStore {
                 _ => continue,
             };
             let mut item = json!({"id":position.to_string(),"position":position,"role":role,"text":update["content"]["text"].as_str().unwrap_or_default()});
+            identify(&mut item, update);
             let tool = update["toolCallId"].as_str();
             if let Some(key) = tool {
                 item["toolCall"] = json!({"toolCallId":key, "name":"tool", "status":"pending"});
                 apply_tool(&mut item, update);
             }
-            save(&tx, id, seq, item, tool)?;
+            let storage_key = tool.map(|key| {
+                if item["itemId"].is_string() {
+                    item["id"].as_str().unwrap().to_owned()
+                } else {
+                    key.to_owned()
+                }
+            });
+            save(&tx, id, seq, item, storage_key.as_deref())?;
         }
-        tx.commit()?;
-        Ok(())
+        if let Some(previous) = previous {
+            finish_snapshot(tx, &previous, id)
+        } else {
+            tx.commit()?;
+            Ok(())
+        }
     }
 }

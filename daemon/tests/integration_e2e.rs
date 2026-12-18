@@ -94,6 +94,19 @@ while True:
         })
     elif method == "session/load":
         sid = params["sessionId"]
+        if sid == "external":
+            with open(os.path.join(params["cwd"],"history.json")) as source:
+                history = json.load(source)
+            for update in history["items"]:
+                payload = {"sessionId":sid,"update":update}
+                if update is None:
+                    del payload["sessionId"]
+                send({"jsonrpc":"2.0","method":"session/update","params":payload})
+            if history["fail"]:
+                send({"jsonrpc":"2.0","id":mid,"error":{"code":-32002,"message":"load failed"}})
+            else:
+                send({"jsonrpc":"2.0","id":mid,"result":{"sessionId":sid}})
+            continue
         send({
             "jsonrpc": "2.0",
             "method": "session/update",
@@ -107,6 +120,10 @@ while True:
         sid = params["sessionId"]
         prompt = params.get("prompt") or []
         text = prompt[0].get("text", "") if prompt else ""
+        if sid == "external" and text == "reject":
+            assert prompt == [{"type":"text","text":"reject"}]
+            send({"jsonrpc":"2.0","id":mid,"error":{"code":-32602,"message":"rejected"}})
+            continue
         if "PERM" in text:
             req_counter += 1
             perm_id = f"mock-front:{req_counter}"
@@ -1221,5 +1238,113 @@ async fn paged_websocket_reconnects_without_replay_or_abnormal_close() {
         resumed["history"]["messages"][0]["text"],
         "after disconnect"
     );
+    server.abort();
+}
+
+#[tokio::test]
+async fn acp_reloads_external_changes_and_commits_only_complete_history() {
+    let dir = tempdir().unwrap();
+    let (addr, _, hub, server) = start_mock_server(dir.path(), 4).await;
+    let mut client = TestClient::connect_header(addr, "test-token-123").await;
+    let sid = "external";
+    hub.store
+        .sync_discovered_session(sid, "agy", dir.path().to_str().unwrap(), None, None)
+        .unwrap();
+    let params = json!({"sessionId":sid});
+    let fixture = dir.path().join("history.json");
+    let write = |items: Value, fail: bool| {
+        fs::write(&fixture, json!({"items":items,"fail":fail}).to_string()).unwrap()
+    };
+    let user = |text: &str| json!({"sessionUpdate":"user_message_chunk","content":{"text":text}});
+    let answer =
+        |text: &str| json!({"sessionUpdate":"agent_message_chunk","content":{"text":text}});
+    write(json!([user("original"), answer("obsolete")]), false);
+    client.call("session/load", params.clone()).await;
+    let sub = client
+        .call(
+            "x-relativity/session.subscribe",
+            json!({"sessionId":sid,"paged":true,"cacheFirst":true}),
+        )
+        .await;
+    let initial = &sub["history"];
+    assert_eq!(initial["messages"][1]["text"], "obsolete");
+    let mut replay = vec![user("from official app")];
+    replay.extend((0..800).map(|_| answer("a")));
+    write(json!(replay), false);
+    client
+        .call("x-relativity/session.refresh", params.clone())
+        .await;
+    client
+        .next_notif_matching(2, |n| n["method"] == "x-relativity/session.historyChanged")
+        .await;
+    let page = client
+        .call(
+            "x-relativity/session.history",
+            json!({"sessionId":sid,"afterSeq":initial["throughSeq"]}),
+        )
+        .await;
+    assert_eq!(page["delta"], false);
+    assert_eq!(page["messages"][0]["text"], "from official app");
+    assert_eq!(page["messages"][1]["text"], "a".repeat(800));
+    assert_eq!(page["messages"].as_array().unwrap().len(), 2);
+    assert!(!client
+        .buffered_notifs
+        .iter()
+        .any(|n| n["method"] == "session/update"));
+    client
+        .call("x-relativity/session.refresh", params.clone())
+        .await;
+    let unchanged = client
+        .call("x-relativity/session.history", params.clone())
+        .await;
+    assert_eq!(unchanged, page);
+    // Some ACP agents report usage after responding to session/load.
+    hub.store.append_event(sid,"session/update",
+        &json!({"sessionId":sid,"update":{"sessionUpdate":"usage_update","used":42,"size":100}}),4).unwrap();
+    client
+        .call("x-relativity/session.refresh", params.clone())
+        .await;
+    let with_usage = client
+        .call("x-relativity/session.history", params.clone())
+        .await;
+    assert_eq!(with_usage["generation"], page["generation"]);
+    assert_eq!(with_usage["usage"]["used"], 42);
+    write(json!([user("incomplete")]), true);
+    let id = client.send_rpc("session/load", params.clone()).await;
+    assert!(client.wait_raw_response(id).await["error"].is_object());
+    let kept = client
+        .call("x-relativity/session.history", params.clone())
+        .await;
+    assert_eq!(kept, with_usage);
+    write(json!([null]), false);
+    let id = client.send_rpc("session/load", params.clone()).await;
+    assert!(client.wait_raw_response(id).await["error"].is_object());
+    assert_eq!(
+        client
+            .call("x-relativity/session.history", params.clone())
+            .await,
+        kept
+    );
+    write(json!([]), false);
+    client.call("session/load", params.clone()).await;
+    let cleared = client
+        .call("x-relativity/session.history", params.clone())
+        .await;
+    assert_eq!(cleared["messages"], json!([]));
+    assert!(cleared["generation"].as_i64() > page["throughSeq"].as_i64());
+    let id = client
+        .send_rpc(
+            "session/prompt",
+            json!({"sessionId":sid,"prompt":[{"type":"text","text":"reject"}]}),
+        )
+        .await;
+    assert_eq!(
+        client.wait_raw_response(id).await["error"]["message"],
+        "rejected"
+    );
+    let corrected = client
+        .call("x-relativity/session.history", json!({"sessionId":sid}))
+        .await;
+    assert_eq!(corrected["messages"], json!([]));
     server.abort();
 }

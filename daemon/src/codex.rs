@@ -341,7 +341,8 @@ impl Connection {
             // Newly created threads have no rollout until the first turn.
             "session/load" | "session/resume" if self.threads.get(id).is_some_and(|t| t.fresh) => {
                 let t = &self.threads[id];
-                self.update(id, json!({"sessionUpdate":"history_replace","items":[]}))?;
+                self.snapshot(id, json!({"sessionUpdate":"history_replace","items":[]}))
+                    .await?;
                 Ok(json!({"sessionId":id,"configOptions":options(t,&self.models)}))
             }
             "session/load" | "session/resume" | "session/ensure" => {
@@ -352,14 +353,14 @@ impl Connection {
                 let cursor = history_cursor(&res);
                 if method == "session/load" && p["paged"] != true {
                     let items = self.legacy_history(id, cursor).await?;
-                    return self.attach(res, items, None);
+                    return self.attach(res, items, None).await;
                 }
-                self.attach(res, vec![], cursor)
+                self.attach(res, vec![], cursor).await
             }
             "session/fork" => {
                 let res = self.rpc("thread/fork", json!({"threadId":id})).await?;
                 let cursor = history_cursor(&res);
-                self.attach(res, vec![], cursor)
+                self.attach(res, vec![], cursor).await
             }
             "session/rename" => {
                 self.rpc("thread/name/set", json!({"threadId":id,"name":p["title"]}))
@@ -451,10 +452,17 @@ impl Connection {
         };
         let page = self.rpc(method, args).await?;
         let mut items = vec![];
-        for entry in page["data"].as_array().into_iter().flatten().rev() {
+        let entries = page["data"]
+            .as_array()
+            .ok_or_else(|| invalid("Missing Codex history page"))?;
+        for entry in entries.iter().rev() {
             if let Some(turn_items) = entry["items"].as_array() {
-                items.extend(turn_items.iter().filter_map(item_update));
-            } else if let Some(update) = item_update(&entry["item"]) {
+                for item in turn_items {
+                    if let Some(update) = item_update(item, entry["id"].as_str())? {
+                        items.push(update);
+                    }
+                }
+            } else if let Some(update) = item_update(&entry["item"], entry["turnId"].as_str())? {
                 items.push(update);
             }
         }
@@ -479,7 +487,25 @@ impl Connection {
         }
         Ok(items)
     }
-    fn attach(
+    async fn snapshot(&self, id: &str, update: Value) -> Result<()> {
+        let (reply, committed) = oneshot::channel();
+        self.events
+            .send(DownstreamEvent::NativeHistory {
+                session_id: id.to_owned(),
+                update,
+                reply,
+            })
+            .map_err(|_| Error::TransportClosed)?;
+        committed
+            .await
+            .map_err(|_| Error::TransportClosed)?
+            .map_err(|err| Error::Rpc {
+                code: err.code,
+                message: err.message,
+                data: err.data,
+            })
+    }
+    async fn attach(
         &mut self,
         res: Value,
         mut items: Vec<Value>,
@@ -488,21 +514,28 @@ impl Connection {
         let thread = &res["thread"];
         let id = str_field(thread, "id")?;
         let mut state = Thread::from_response(&res);
-        for turn in thread["turns"].as_array().into_iter().flatten() {
+        let turns = thread["turns"]
+            .as_array()
+            .ok_or_else(|| invalid("Missing Codex turns"))?;
+        for turn in turns {
             if turn["status"] == "inProgress" {
                 state.turn = turn["id"].as_str().map(String::from);
             }
-            for item in turn["items"].as_array().into_iter().flatten() {
-                if let Some(update) = item_update(item) {
+            for item in turn["items"]
+                .as_array()
+                .ok_or_else(|| invalid("Missing Codex turn items"))?
+            {
+                if let Some(update) = item_update(item, turn["id"].as_str())? {
                     items.push(update);
                 }
             }
         }
         let config = options(&state, &self.models);
-        self.update(
+        self.snapshot(
             id,
             json!({"sessionUpdate":"history_replace","items":items,"cursor":cursor}),
-        )?;
+        )
+        .await?;
         self.state(
             id,
             if state.turn.is_some() {
@@ -596,36 +629,43 @@ impl Connection {
                 if let Some(delta) = p["delta"].as_str() {
                     t.streamed
                         .insert(p["itemId"].as_str().unwrap_or_default().into());
-                    self.update(
-                        id,
-                        chunk(
-                            if method == "item/agentMessage/delta" {
-                                "agent_message_chunk"
-                            } else {
-                                "agent_thought_chunk"
-                            },
-                            delta,
-                        ),
-                    )?;
+                    let mut update = chunk(
+                        if method == "item/agentMessage/delta" {
+                            "agent_message_chunk"
+                        } else {
+                            "agent_thought_chunk"
+                        },
+                        delta,
+                    );
+                    update["itemId"] = p["itemId"].clone();
+                    update["turnId"] = p["turnId"].as_str().or(t.turn.as_deref()).into();
+                    self.update(id, update)?;
                 }
             }
             "item/started" | "item/completed" => {
                 let item = &p["item"];
                 let item_id = item["id"].as_str().unwrap_or_default();
                 let started = method == "item/started";
-                match item["type"].as_str() {
-                    Some("userMessage") if started => {
-                        t.streamed.insert(item_id.into());
+                if started {
+                    match item["type"].as_str() {
+                        Some("userMessage") => {
+                            t.streamed.insert(item_id.into());
+                        }
+                        Some("agentMessage" | "reasoning" | "plan") => return Ok(()),
+                        _ => {}
                     }
-                    Some("userMessage" | "agentMessage" | "reasoning" | "plan")
-                        if started || t.streamed.remove(item_id) =>
-                    {
-                        return Ok(())
-                    }
-                    _ => {}
                 }
-                if let Some(u) = item_update(item) {
-                    self.update(id, u)?;
+                if let Some(mut update) =
+                    item_update(item, p["turnId"].as_str().or(t.turn.as_deref()))?
+                {
+                    if !started {
+                        update["complete"] = json!(true);
+                    }
+                    if !started && t.streamed.remove(item_id) {
+                        // Final text replaces the streamed draft. Legacy readers already saw the chunks.
+                        update["replaceDraft"] = json!(true);
+                    }
+                    self.update(id, update)?;
                 }
             }
             "thread/tokenUsage/updated" => {
@@ -737,13 +777,14 @@ fn history_cursor(res: &Value) -> Option<Value> {
         .map(|anchor| json!({"anchor":anchor,"items":res["itemsBackwardsCursor"].is_string()}))
 }
 
-fn item_update(item: &Value) -> Option<Value> {
-    let kind = item["type"].as_str()?;
-    let update = match kind {
-        "agentMessage" => chunk("agent_message_chunk", item["text"].as_str()?),
+fn item_update(item: &Value, turn: Option<&str>) -> Result<Option<Value>> {
+    let kind = str_field(item, "type")?;
+    let mut update = match kind {
+        "agentMessage" => chunk("agent_message_chunk", str_field(item, "text")?),
         "userMessage" => {
             let parts: Vec<_> = item["content"]
-                .as_array()?
+                .as_array()
+                .ok_or_else(|| invalid("Missing Codex message content"))?
                 .iter()
                 .filter_map(|v| match v["type"].as_str()? {
                     "text" => v["text"].as_str(),
@@ -756,13 +797,14 @@ fn item_update(item: &Value) -> Option<Value> {
         "reasoning" => chunk(
             "agent_thought_chunk",
             &item["summary"]
-                .as_array()?
+                .as_array()
+                .ok_or_else(|| invalid("Missing Codex message content"))?
                 .iter()
                 .filter_map(Value::as_str)
                 .collect::<Vec<_>>()
                 .join("\n"),
         ),
-        "plan" => chunk("agent_thought_chunk", item["text"].as_str()?),
+        "plan" => chunk("agent_thought_chunk", str_field(item, "text")?),
         "commandExecution"
         | "fileChange"
         | "mcpToolCall"
@@ -785,7 +827,7 @@ fn item_update(item: &Value) -> Option<Value> {
                 _ => "other",
             };
             let mut update = json!({
-                "sessionUpdate":"tool_call","toolCallId":item["id"].as_str()?,
+                "sessionUpdate":"tool_call","toolCallId":str_field(item, "id")?,
                 "name":kind,"kind":tool_kind,"title":title,"status":status,
                 "rawInput":item["arguments"],
                 "rawOutput":item.get("aggregatedOutput").or_else(||item.get("result"))
@@ -802,7 +844,9 @@ fn item_update(item: &Value) -> Option<Value> {
             }
             update
         }
-        _ => return None,
+        _ => return Ok(None),
     };
-    Some(update)
+    update["itemId"] = item["id"].clone();
+    update["turnId"] = turn.into();
+    Ok(Some(update))
 }

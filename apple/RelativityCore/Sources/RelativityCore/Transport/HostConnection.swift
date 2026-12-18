@@ -10,6 +10,7 @@ public enum HostEvent: Sendable {
     case sessionSummaryChanged(hostId: String, session: SessionSummary)
     case sessionDeleted(hostId: String, sessionId: String)
     case history(ScopedSessionID, HistoryPage)
+    case historyRefresh(ScopedSessionID, error: String?)
     case historyChanged(ScopedSessionID)
     case sessionUpdate(hostId: String, envelope: SessionUpdateEnvelope)
     case permissionRequested(approval: ScopedApproval)
@@ -18,6 +19,7 @@ public enum HostEvent: Sendable {
 
 public struct SubscribeResult: Codable, Sendable, Equatable {
     let history: HistoryPage?
+    let canRefresh: Bool?
     public let subscribed: Bool
     public let sessionId: String
     public let resyncRequired: Bool
@@ -83,6 +85,7 @@ public actor HostConnection {
     private var lastNetworkStatus: NWPath.Status?
     private let monitorQueue: DispatchQueue
     private var pendingRequests: [Int64: CheckedContinuation<JSONValue, Error>] = [:]
+    private var refreshing = Set<String>()
     private var activeSubscribedSessionId: String?
     private var activeAfterSeqProvider: (@Sendable (String) async -> UInt64)?
 
@@ -177,12 +180,30 @@ public actor HostConnection {
             params: .object([
                 "sessionId": .string(sessionId),
                 "paged": .bool(true),
+                "cacheFirst": .bool(true),
                 "afterSeq": .number(Double(afterSeq))
             ])
         )
         let subscription = try ACPCodec.decodeValue(SubscribeResult.self, from: val)
+        let id = ScopedSessionID(hostId: hostId, sessionId: sessionId)
         if let history = subscription.history {
-            await onEvent(.history(ScopedSessionID(hostId: hostId, sessionId: sessionId), history))
+            await onEvent(.history(id, history))
+        }
+        if subscription.canRefresh == true, refreshing.insert(sessionId).inserted {
+            defer { refreshing.remove(sessionId) }
+            do {
+                let result = try await call(
+                    method: "x-relativity/session.refresh",
+                    params: .object(["sessionId": .string(sessionId)]),
+                    timeoutSeconds: 120
+                )
+                guard case .object(let response) = result, response["refreshed"] == .bool(true) else {
+                    throw CocoaError(.coderReadCorrupt)
+                }
+                await onEvent(.historyRefresh(id, error: nil))
+            } catch {
+                await onEvent(.historyRefresh(id, error: error.localizedDescription))
+            }
         }
         return subscription
     }

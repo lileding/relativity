@@ -698,3 +698,107 @@ async fn long_text_has_a_bounded_preview_and_full_detail() {
     assert_eq!(full["text"].as_str().unwrap().len(), 80000);
     next_event(&mut rx, "historyChanged").await;
 }
+
+#[tokio::test]
+async fn active_thread_reconciles_official_edits_rollbacks_and_stream_corrections() {
+    let tmp = tempfile::tempdir().unwrap();
+    let control = tmp.path().join("app-server-control");
+    std::fs::create_dir(&control).unwrap();
+    let listener = UnixListener::bind(control.join("app-server-control.sock")).unwrap();
+    let h = hub(tmp.path(), tmp.path());
+    let mut rx = h.register_client("apple".into()).await;
+    h.store
+        .sync_discovered_session("shared", "codex", "/tmp", None, None)
+        .unwrap();
+    let (go, run) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        let mut ws = accept_async(listener.accept().await.unwrap().0)
+            .await
+            .unwrap();
+        let mut version = 0;
+        let mut run = Some(run);
+        loop {
+            let q = receive(&mut ws).await;
+            let result = match q["method"].as_str().unwrap() {
+                "initialize" => json!({"userAgent":"codex"}),
+                "initialized" => continue,
+                "model/list" => json!({"data":[]}),
+                "thread/resume" => {
+                    version += 1;
+                    let mut items = vec![
+                        json!({"type":"agentMessage","id":"a","text":if version==1{"old"}else{"edited"}}),
+                    ];
+                    if version == 1 {
+                        items.push(json!({"id":"b","type":"agentMessage","text":"removed"}));
+                    }
+                    if version == 3 {
+                        items.push(items[0].clone());
+                    }
+                    if version == 4 {
+                        items.push(json!({"id":"bad","type":"agentMessage"}));
+                    }
+                    if version == 5 {
+                        send(
+                            &mut ws,
+                            json!({"id":q["id"],"result":{"thread":{"id":"shared"}}}),
+                        )
+                        .await;
+                        break;
+                    }
+                    json!({"thread":{"id":"shared","turns":[{"id":"turn1","items":items}]}})
+                }
+                other => panic!("{other}"),
+            };
+            send(&mut ws, json!({"id":q["id"],"result":result})).await;
+            if version == 2 {
+                run.take().unwrap().await.unwrap();
+                send(&mut ws,json!({"method":"item/completed","params":{"threadId":"shared","turnId":"turn1","item":{"id":"a","type":"agentMessage","text":"final"}}})).await;
+                for (key, text) in [("c", "wrong"), ("d", "other"), ("c", "!")] {
+                    send(&mut ws,json!({"method":"item/agentMessage/delta","params":{"threadId":"shared","turnId":"turn2","itemId":key,"delta":text}})).await;
+                }
+                send(&mut ws,json!({"method":"item/completed","params":{"threadId":"shared","turnId":"turn2","item":{"id":"c","type":"agentMessage","text":"correct"}}})).await;
+                send(&mut ws,json!({"method":"turn/completed","params":{"threadId":"shared","turn":{"id":"turn2"}}})).await;
+            }
+        }
+    });
+    let p = json!({"sessionId":"shared","paged":true});
+    let first = call(&h, "x-relativity/session.subscribe", p.clone()).await;
+    let old = &first["history"]["messages"][0];
+    assert_eq!(old["itemId"], "a");
+    assert_eq!(old["turnId"], "turn1");
+    let second = call(&h, "x-relativity/session.subscribe", p.clone()).await;
+    let items = &second["history"]["messages"];
+    assert_eq!(items.as_array().unwrap().len(), 1);
+    assert_eq!(items[0]["id"], old["id"]);
+    assert_eq!(items[0]["text"], "edited");
+    while rx.try_recv().is_ok() {}
+    go.send(()).unwrap();
+    next_event(&mut rx, "summaryChanged").await;
+    let live = call(&h, "x-relativity/session.history", p.clone()).await;
+    let messages = live["messages"].as_array().unwrap();
+    assert_eq!(
+        messages
+            .iter()
+            .map(|m| m["text"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        vec!["final", "correct", "other"]
+    );
+    assert_eq!(messages[1]["turnId"], "turn2");
+    for _ in 0..3 {
+        let failed = h
+            .handle_client_request(
+                "apple",
+                RpcId::Int(5),
+                "x-relativity/session.refresh",
+                p.clone(),
+            )
+            .await;
+        assert!(failed.error.is_some());
+        let kept = call(&h, "x-relativity/session.history", p.clone()).await;
+        assert_eq!(live["messages"], kept["messages"]);
+    }
+    timeout(Duration::from_secs(10), server)
+        .await
+        .unwrap()
+        .unwrap();
+}

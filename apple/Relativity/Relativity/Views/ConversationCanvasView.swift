@@ -181,12 +181,20 @@ struct ConversationCanvasView: View {
 
     @ViewBuilder
     private var offlineNotice: some View {
-        if !isHostOnline {
+        if !isHostOnline || manager.historyErrors[scopedId] != nil {
             HStack(spacing: 8) {
-                Image(systemName: "wifi.slash")
-                Text("\(host?.displayName ?? "Host") is offline — showing cached transcript")
-                    .font(.caption)
+                if !isHostOnline {
+                    Image(systemName: "wifi.slash")
+                    Text("\(host?.displayName ?? "Host") is offline — showing cached transcript")
+                } else if let error = manager.historyErrors[scopedId] {
+                    Image(systemName: "exclamationmark.triangle")
+                    Text("Transcript may be out of date. \(error)")
+                    Button("Retry") {
+                        Task { await manager.openSession(scopedId) }
+                    }
+                }
             }
+            .font(.caption)
             .foregroundStyle(.orange)
             .padding(.horizontal, 14)
             .padding(.vertical, 7)

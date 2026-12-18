@@ -5,6 +5,8 @@ use crate::acp::codec::{
 use crate::harness::{HarnessRegistry, HarnessSpec};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
+use std::fs::File;
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -68,8 +70,19 @@ pub fn canonicalize_cwd(cwd: &str) -> String {
         .unwrap_or_else(|_| trimmed.to_string())
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub enum DownstreamEvent {
+    NativeHistory {
+        session_id: String,
+        update: Value,
+        reply: oneshot::Sender<Result<(), RpcError>>,
+    },
+    Replay {
+        session_id: String,
+        file: File,
+        result: Value,
+        reply: oneshot::Sender<Result<Value, RpcError>>,
+    },
     Notification {
         process_key: ProcessKey,
         method: String,
@@ -86,12 +99,18 @@ pub enum DownstreamEvent {
     },
 }
 
+struct PendingCall {
+    reply: oneshot::Sender<Result<Value, RpcError>>,
+    replay: Option<(String, BufWriter<File>)>,
+    error: Option<RpcError>,
+}
+
 struct HarnessProcess {
     #[allow(dead_code)]
     harness_id: String,
     stdin_tx: mpsc::UnboundedSender<String>,
     next_id: AtomicI64,
-    pending: Mutex<HashMap<i64, oneshot::Sender<Result<Value, RpcError>>>>,
+    pending: Mutex<HashMap<i64, PendingCall>>,
     attached_sessions: Mutex<HashSet<String>>,
     alive: AtomicBool,
     init_result: Mutex<Value>,
@@ -104,10 +123,28 @@ impl HarnessProcess {
         }
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = oneshot::channel();
-        {
-            let mut guard = self.pending.lock().await;
-            guard.insert(id, tx);
-        }
+        let replay = if method == "session/load" {
+            let sid = params["sessionId"]
+                .as_str()
+                .ok_or_else(|| SupervisorError::Rpc {
+                    code: -32602,
+                    message: "Missing sessionId".into(),
+                    data: None,
+                })?;
+            let file =
+                tempfile::tempfile().map_err(|e| SupervisorError::SpawnFailed(e.to_string()))?;
+            Some((sid.to_owned(), BufWriter::new(file)))
+        } else {
+            None
+        };
+        self.pending.lock().await.insert(
+            id,
+            PendingCall {
+                reply: tx,
+                replay,
+                error: None,
+            },
+        );
         let req = JsonRpcRequest {
             jsonrpc: "2.0".to_string(),
             id: RpcId::Int(id),
@@ -364,25 +401,95 @@ impl AcpSupervisor {
                 match parse_jsonrpc_line(trimmed) {
                     Ok(JsonRpcMessage::Response(resp)) => {
                         if let RpcId::Int(id_num) = resp.id {
-                            let tx = {
-                                let mut pending = reader_proc.pending.lock().await;
-                                pending.remove(&id_num)
-                            };
-                            if let Some(tx) = tx {
-                                if let Some(err) = resp.error {
-                                    let _ = tx.send(Err(err));
+                            if let Some(pending) = reader_proc.pending.lock().await.remove(&id_num)
+                            {
+                                let reply = pending.reply;
+                                let result = if let Some(err) = resp.error.or(pending.error) {
+                                    Err(err)
+                                } else if let Some((session_id, writer)) = pending.replay {
+                                    match (resp.result, writer.into_inner()) {
+                                        (Some(value), Ok(file))
+                                            if value.is_object()
+                                                && value
+                                                    .get("sessionId")
+                                                    .is_none_or(|sid| sid == &session_id) =>
+                                        {
+                                            // Queue the commit at the exact response boundary, ahead of live traffic.
+                                            if event_tx
+                                                .send(DownstreamEvent::Replay {
+                                                    session_id,
+                                                    file,
+                                                    result: value,
+                                                    reply,
+                                                })
+                                                .is_err()
+                                            {
+                                                break;
+                                            }
+                                            continue;
+                                        }
+                                        (_, Err(err)) => {
+                                            Err(RpcError::new(-32603, err.to_string()))
+                                        }
+                                        _ => Err(RpcError::new(
+                                            -32603,
+                                            "Invalid session/load response",
+                                        )),
+                                    }
                                 } else {
-                                    let _ = tx.send(Ok(resp.result.unwrap_or(Value::Null)));
+                                    Ok(resp.result.unwrap_or(Value::Null))
+                                };
+                                if reply.send(result).is_err() {
+                                    debug!("ACP caller disconnected");
                                 }
                             }
                         }
                     }
-                    Ok(JsonRpcMessage::Notification(JsonRpcNotification { method, params, .. })) => {
-                        let _ = event_tx.send(DownstreamEvent::Notification {
-                            process_key: exit_key.clone(),
-                            method,
-                            params: params.unwrap_or(Value::Null),
-                        });
+                    Ok(JsonRpcMessage::Notification(JsonRpcNotification {
+                        method,
+                        params,
+                        ..
+                    })) => {
+                        let params = params.unwrap_or(Value::Null);
+                        if method == "session/update" {
+                            let mut pending = reader_proc.pending.lock().await;
+                            if params["sessionId"].as_str().is_none_or(str::is_empty) {
+                                for call in
+                                    pending.values_mut().filter(|call| call.replay.is_some())
+                                {
+                                    call.error = Some(RpcError::new(
+                                        -32603,
+                                        "Missing ACP replay session ID",
+                                    ));
+                                }
+                                continue;
+                            }
+                            if let Some(call) = pending.values_mut().find(|call| {
+                                call.replay
+                                    .as_ref()
+                                    .is_some_and(|(sid, _)| params["sessionId"] == *sid)
+                            }) {
+                                if let Some((_, file)) = &mut call.replay {
+                                    if !params["update"]["sessionUpdate"].is_string() {
+                                        call.error =
+                                            Some(RpcError::new(-32603, "Invalid replay update"));
+                                    } else if let Err(err) = writeln!(file, "{trimmed}") {
+                                        call.error = Some(RpcError::new(-32603, err.to_string()));
+                                    }
+                                }
+                                continue;
+                            }
+                        }
+                        if event_tx
+                            .send(DownstreamEvent::Notification {
+                                process_key: exit_key.clone(),
+                                method,
+                                params,
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
                     }
                     Ok(JsonRpcMessage::Request(req)) => {
                         let _ = event_tx.send(DownstreamEvent::ServerRequest {
@@ -393,7 +500,16 @@ impl AcpSupervisor {
                         });
                     }
                     Err(err) => {
-                        warn!(harness = %hid, error = %err, line = %trimmed, "failed to parse downstream JSON-RPC line");
+                        for call in reader_proc
+                            .pending
+                            .lock()
+                            .await
+                            .values_mut()
+                            .filter(|c| c.replay.is_some())
+                        {
+                            call.error = Some(RpcError::new(-32603, "Malformed ACP replay"));
+                        }
+                        warn!(harness = %hid, error = %err, "failed to parse downstream JSON-RPC line");
                     }
                 }
             }
@@ -403,7 +519,13 @@ impl AcpSupervisor {
             {
                 let mut pending = reader_proc.pending.lock().await;
                 for (_, tx) in pending.drain() {
-                    let _ = tx.send(Err(RpcError::new(-32002, "downstream ACP process exited")));
+                    if tx
+                        .reply
+                        .send(Err(RpcError::new(-32002, "downstream ACP process exited")))
+                        .is_err()
+                    {
+                        debug!("ACP caller disconnected");
+                    }
                 }
             }
             {
@@ -462,6 +584,16 @@ impl AcpSupervisor {
                 .await;
         }
         let proc_handle = self.get_or_spawn(harness_id, cwd).await?;
+        if method == "session/load"
+            && proc_handle.inner.init_result.lock().await["agentCapabilities"]["loadSession"]
+                != true
+        {
+            return Err(SupervisorError::Rpc {
+                code: -32601,
+                message: "Harness does not support session/load".into(),
+                data: None,
+            });
+        }
         proc_handle.inner.call(method, params).await
     }
 
@@ -500,10 +632,16 @@ impl AcpSupervisor {
             proc_arc.alive.store(false, Ordering::SeqCst);
             let mut pending = proc_arc.pending.lock().await;
             for (_, tx) in pending.drain() {
-                let _ = tx.send(Err(RpcError::new(
-                    -32002,
-                    "harness configuration updated; process recycled",
-                )));
+                if tx
+                    .reply
+                    .send(Err(RpcError::new(
+                        -32002,
+                        "harness configuration updated; process recycled",
+                    )))
+                    .is_err()
+                {
+                    debug!("ACP caller disconnected");
+                }
             }
         }
     }
