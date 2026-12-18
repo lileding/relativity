@@ -350,6 +350,10 @@ async fn handle_ws_connection(socket: WebSocket, hub: Arc<Hub>, initially_authed
                 }
             }
         }
+        // Tungstenite queues the peer's close acknowledgement on the read half.
+        if let Err(error) = ws_sink.flush().await {
+            debug!(%error, "Could not flush WebSocket close acknowledgement");
+        }
     });
 
     while let Some(msg_res) = ws_stream.next().await {

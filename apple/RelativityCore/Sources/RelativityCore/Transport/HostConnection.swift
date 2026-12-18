@@ -9,12 +9,15 @@ public enum HostEvent: Sendable {
     case workspacesChanged(hostId: String, workspaces: [WorkspaceRecord])
     case sessionSummaryChanged(hostId: String, session: SessionSummary)
     case sessionDeleted(hostId: String, sessionId: String)
+    case history(ScopedSessionID, HistoryPage)
+    case historyChanged(ScopedSessionID)
     case sessionUpdate(hostId: String, envelope: SessionUpdateEnvelope)
     case permissionRequested(approval: ScopedApproval)
     case permissionResolved(hostId: String, approvalId: String, sessionId: String, optionId: String?)
 }
 
 public struct SubscribeResult: Codable, Sendable, Equatable {
+    let history: HistoryPage?
     public let subscribed: Bool
     public let sessionId: String
     public let resyncRequired: Bool
@@ -173,10 +176,29 @@ public actor HostConnection {
             method: "x-relativity/session.subscribe",
             params: .object([
                 "sessionId": .string(sessionId),
+                "paged": .bool(true),
                 "afterSeq": .number(Double(afterSeq))
             ])
         )
-        return try ACPCodec.decodeValue(SubscribeResult.self, from: val)
+        let subscription = try ACPCodec.decodeValue(SubscribeResult.self, from: val)
+        if let history = subscription.history {
+            await onEvent(.history(ScopedSessionID(hostId: hostId, sessionId: sessionId), history))
+        }
+        return subscription
+    }
+
+    func history(_ sessionId: String, cursor: String, value: Int) async throws -> HistoryPage {
+        let reply = try await call(method: "x-relativity/session.history", params: .object([
+            "sessionId": .string(sessionId), cursor: .number(Double(value))
+        ]))
+        return try ACPCodec.decodeValue(HistoryPage.self, from: reply)
+    }
+
+    func message(_ sessionId: String, id: String) async throws -> TimelineItem {
+        let reply = try await call(method: "x-relativity/session.message", params: .object([
+            "sessionId": .string(sessionId), "id": .string(id)
+        ]))
+        return try ACPCodec.decodeValue(TimelineItem.self, from: reply)
     }
 
     public func unsubscribeSession(sessionId: String) async throws {
@@ -735,6 +757,10 @@ public actor HostConnection {
 
     private func handleNotification(method: String, params: JSONValue) async {
         switch method {
+        case "x-relativity/session.historyChanged":
+            if let sid = params["sessionId"]?.stringValue {
+                await onEvent(.historyChanged(ScopedSessionID(hostId: hostId, sessionId: sid)))
+            }
         case "session/update":
             if let envelope = SessionUpdateEnvelope.parse(from: params) {
                 await onEvent(.sessionUpdate(hostId: hostId, envelope: envelope))

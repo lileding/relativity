@@ -73,6 +73,37 @@ test('isolated transcript: rendering, incremental updates, scrolling and actions
   const before = await top()
   await apply({entries:[{...bubbles[0],text:'long '.repeat(120)}]})
   assert.ok(Math.abs(await top()-before)<1, 'upstream edits must preserve the reading position')
+  await apply({hasOlder:true})
+  await page.evaluate(() => window.scrollTo(0,20))
+  await page.waitForFunction(() => events.some(e => e.action === 'older'), null, {timeout:2000})
+  const anchor = await top()
+  await apply({entries:[{...first,id:'old'}],order:['old',...bubbles.map(b=>b.id)],hasOlder:false})
+  assert.ok(Math.abs(await top()-anchor)<1, 'prepending must preserve the anchor')
+  await apply({reset:true,online:true,entries:[{id:'run',role:'activity',steps:[
+    {id:'tool',title:'Expand me',text:'preview',status:'completed',hasDetail:true}]}]})
+  await page.locator('summary').first().click()
+  await page.locator('details details summary').click()
+  await page.waitForFunction(() => events.some(e=>e.action==='detail' && e.id==='tool'),null,{timeout:2000})
+  // The previous first activity gets a new run ID when older tools join it.
+  const step = {id:'kept',title:'Edit',text:'content',status:'completed'}
+  const activity = {id:'run:9',role:'activity',steps:[step]}
+  await apply({reset:true,entries:[activity,...bubbles]})
+  await page.locator('summary').first().click()
+  await page.locator('details details summary').click()
+  await page.evaluate(() => { window.target = document.querySelector('article'); window.scrollTo(0,10) })
+  await page.waitForFunction(() => scrollY === 10)
+  const runTop = await top()
+  const joined = {id:'run:7',role:'activity',steps:[{...step,id:'new'},step]}
+  await apply({entries:[first,joined],remove:[activity.id],order:[first.id,joined.id,...bubbles.map(b=>b.id)]})
+  assert.ok(await page.evaluate(() => target.isConnected), 'preserve the joined activity')
+  assert.ok(Math.abs(await top()-runTop)<1)
+  assert.equal(await page.locator('details details[open]').count(),1)
+  await apply({reset:true,entries:bubbles,hasOlder:true,touchScrolling:true})
+  await page.evaluate(() => { window.events=[]; window.scrollTo(0,0) })
+  await page.waitForTimeout(150)
+  assert.ok(await page.evaluate(() => scrollY > 0 && !events.some(e=>e.action==='older')))
+  await page.evaluate(() => { window.dispatchEvent(new Event('touchstart')); window.scrollTo(0,0) })
+  await page.waitForFunction(() => events.some(e=>e.action==='older'),null,{timeout:2000})
   assert.deepEqual(errors,[])
 })
 

@@ -425,3 +425,276 @@ fn codex_titles_follow_peer_renames_after_reconnect() {
         "Offline rename"
     );
 }
+
+#[tokio::test]
+async fn paged_subscription_survives_a_slow_reader_and_trimmed_events() {
+    let tmp = tempfile::tempdir().unwrap();
+    let h = hub(tmp.path(), tmp.path());
+    let mut rx = h.register_client("apple".into()).await;
+    h.store
+        .sync_discovered_session("s", "agy", "/tmp", None, None)
+        .unwrap();
+    let append = |update: Value| {
+        h.store
+            .append_event(
+                "s",
+                "session/update",
+                &json!({"sessionId":"s","update":update}),
+                600,
+            )
+            .unwrap()
+            .0
+    };
+    for n in 1..=1646 {
+        append(
+            json!({"sessionUpdate":if n%2==0 {"agent_message_chunk"} else {"user_message_chunk"},"content":{"text":n.to_string()}}),
+        );
+    }
+    append(json!({"sessionUpdate":"user_message_chunk","content":{"text":"where?"}}));
+    append(json!({"sessionUpdate":"agent_thought_chunk","content":{"text":"thinking"}}));
+    for _ in 0..15 {
+        append(json!({"sessionUpdate":"agent_message_chunk","content":{"text":"答"}}));
+    }
+    append(json!({"sessionUpdate":"usage_update","used":123}));
+    let sub = call(
+        &h,
+        "x-relativity/session.subscribe",
+        json!({"sessionId":"s","paged":true}),
+    )
+    .await;
+    assert!(rx.is_empty() && !rx.is_closed());
+    let page = &sub["history"];
+    assert_eq!(page["throughSeq"], 1664);
+    assert_eq!(page["messages"].as_array().unwrap().len(), 30);
+    assert_eq!(page["messages"][27]["text"], "where?");
+    assert_eq!(page["messages"][29]["text"], "答".repeat(15));
+    assert_eq!(page["usage"]["used"], 123);
+    let mut cursor = page["olderCursor"].clone();
+    let mut count = 30;
+    while !cursor.is_null() {
+        let older = call(
+            &h,
+            "x-relativity/session.history",
+            json!({"sessionId":"s","before":cursor}),
+        )
+        .await;
+        let batch = older["messages"].as_array().unwrap();
+        assert!(!batch.is_empty() && batch.len() <= 30);
+        assert!(batch.last().unwrap()["position"].as_i64() < cursor.as_i64());
+        count += batch.len();
+        cursor = older["olderCursor"].clone();
+    }
+    assert_eq!(count, 1649);
+    for _ in 0..800 {
+        let seq = append(json!({"sessionUpdate":"agent_message_chunk","content":{"text":"!"}}));
+        h.broadcast_session_subscribers(
+            "s",
+            "session/update",
+            json!({"sessionId":"s","_meta":{"relativitySeq":seq}}),
+        )
+        .await;
+    }
+    assert_eq!(rx.len(), 1);
+    next_event(&mut rx, "historyChanged").await;
+    let delta = call(
+        &h,
+        "x-relativity/session.history",
+        json!({"sessionId":"s","afterSeq":1664}),
+    )
+    .await;
+    assert_eq!(delta["throughSeq"], 2464);
+    assert_eq!(delta["messages"][0]["id"], page["messages"][29]["id"]);
+    assert_eq!(
+        delta["messages"][0]["text"],
+        "答".repeat(15) + &"!".repeat(800)
+    );
+    let tool = append(
+        json!({"sessionUpdate":"tool_call","toolCallId":"x","title":"Edit","rawInput":{"file":"a"}}),
+    );
+    append(json!({"sessionUpdate":"agent_message_chunk","content":{"text":"done"}}));
+    append(
+        json!({"sessionUpdate":"tool_call_update","toolCallId":"x","status":"completed","rawOutput":"x".repeat(200000),"content":[{"type":"diff","newText":"new"}]}),
+    );
+    let summary = call(
+        &h,
+        "x-relativity/session.history",
+        json!({"sessionId":"s","afterSeq":tool}),
+    )
+    .await;
+    assert!(summary.to_string().len() < 4096);
+    let item = &summary["messages"][0];
+    assert_eq!(item["toolCall"]["status"], "completed");
+    assert_eq!(item["hasDetail"], true);
+    let full = call(
+        &h,
+        "x-relativity/session.message",
+        json!({"sessionId":"s","id":item["id"]}),
+    )
+    .await;
+    assert_eq!(full["toolCall"]["rawInput"]["file"], "a");
+    assert_eq!(full["toolCall"]["diffText"], "new");
+    assert_eq!(
+        full["toolCall"]["rawOutput"].as_str().unwrap().len(),
+        200000
+    );
+}
+
+#[tokio::test]
+async fn codex_paged_resume_defers_older_turns() {
+    let tmp = tempfile::tempdir().unwrap();
+    let control = tmp.path().join("app-server-control");
+    std::fs::create_dir(&control).unwrap();
+    let listener = UnixListener::bind(control.join("app-server-control.sock")).unwrap();
+    let h = hub(tmp.path(), tmp.path());
+    let _rx = h.register_client("apple".into()).await;
+    h.store
+        .sync_discovered_session("shared", "codex", "/tmp", None, None)
+        .unwrap();
+    let (allow, mut ready) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        let mut ws = accept_async(listener.accept().await.unwrap().0)
+            .await
+            .unwrap();
+        loop {
+            let q = receive(&mut ws).await;
+            let result = match q["method"].as_str().unwrap() {
+                "initialize" => json!({"userAgent":"codex"}),
+                "initialized" => continue,
+                "model/list" => json!({"data":[]}),
+                "thread/resume" => {
+                    json!({"thread":{"id":"shared","turns":[{"items":[{"type":"agentMessage","text":"now"}]}]},"turnsBackwardsCursor":"before"})
+                }
+                "thread/turns/list" => {
+                    ready.try_recv().unwrap();
+                    assert_eq!(q["params"]["cursor"], "before");
+                    send(&mut ws,json!({"id":q["id"],"result":{"data":[{"items":[{"type":"agentMessage","text":"then"},{"type":"fileChange","id":"edit","changes":[{"path":"a","diff":"@@".repeat(10000)}]}]}]}})).await;
+                    break;
+                }
+                other => panic!("{other}"),
+            };
+            send(&mut ws, json!({"id":q["id"],"result":result})).await;
+        }
+    });
+    let sub = call(
+        &h,
+        "x-relativity/session.subscribe",
+        json!({"sessionId":"shared","paged":true}),
+    )
+    .await;
+    assert_eq!(sub["history"]["messages"][0]["text"], "now");
+    allow.send(()).unwrap();
+    let older = call(
+        &h,
+        "x-relativity/session.history",
+        json!({"sessionId":"shared","before":sub["history"]["olderCursor"]}),
+    )
+    .await;
+    assert_eq!(older["messages"][0]["text"], "then");
+    assert!(older["olderCursor"].is_null());
+    assert!(older.to_string().len() < 4096);
+    let item = &older["messages"][1];
+    let full = call(
+        &h,
+        "x-relativity/session.message",
+        json!({"sessionId":"shared","id":item["id"]}),
+    )
+    .await;
+    assert!(full["toolCall"]["diffText"]
+        .as_str()
+        .unwrap()
+        .contains("@@"));
+    let forward = call(
+        &h,
+        "x-relativity/session.history",
+        json!({"sessionId":"shared","after":item["position"]}),
+    )
+    .await;
+    assert_eq!(forward["messages"][0]["text"], "now");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn migration_restart_and_long_history_survive_raw_event_retention() {
+    let tmp = tempfile::tempdir().unwrap();
+    let h = hub(tmp.path(), tmp.path());
+    let path = h.config.db_path.clone();
+    h.store
+        .sync_discovered_session("long", "agy", "/tmp", None, None)
+        .unwrap();
+    for n in 1..=5010 {
+        h.store.append_event("long","session/update",&json!({"update":{"sessionUpdate":if n%2==0{"user_message_chunk"}else{"agent_message_chunk"},"content":{"text":n.to_string()}}}),5000).unwrap();
+    }
+    let page = call(
+        &h,
+        "x-relativity/session.history",
+        json!({"sessionId":"long","before":3}),
+    )
+    .await;
+    assert_eq!(page["messages"][0]["text"], "1");
+    let delta = call(
+        &h,
+        "x-relativity/session.history",
+        json!({"sessionId":"long","afterSeq":1}),
+    )
+    .await;
+    assert_eq!(delta["delta"], false);
+    assert_eq!(delta["messages"].as_array().unwrap().len(), 30);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("DROP TABLE messages;DROP TABLE history_state;")
+        .unwrap();
+    for _ in 0..2 {
+        let store = SqliteStore::open(&path).unwrap();
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM messages", [], |row| row
+                .get::<_, usize>(0))
+                .unwrap(),
+            5000
+        );
+        drop(store);
+    }
+    h.store.delete_session("long").unwrap();
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM messages", [], |row| row
+            .get::<_, usize>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn long_text_has_a_bounded_preview_and_full_detail() {
+    let tmp = tempfile::tempdir().unwrap();
+    let h = hub(tmp.path(), tmp.path());
+    let mut rx = h.register_client("reader".into()).await;
+    let _apple = h.register_client("apple".into()).await;
+    h.store
+        .sync_discovered_session("reader", "agy", "/tmp", None, None)
+        .unwrap();
+    h.handle_client_request(
+        "reader",
+        RpcId::Int(2),
+        "x-relativity/session.subscribe",
+        json!({"sessionId":"reader","paged":true}),
+    )
+    .await
+    .result
+    .unwrap();
+    h.store.append_event("reader","session/update",&json!({"update":{"sessionUpdate":"agent_message_chunk","content":{"text":"x".repeat(80000)}}}),5).unwrap();
+    h.broadcast_session_subscribers("reader", "session/update", json!({}))
+        .await;
+    let page = call(
+        &h,
+        "x-relativity/session.history",
+        json!({"sessionId":"reader"}),
+    )
+    .await;
+    assert!(page.to_string().len() < 4096);
+    let full = call(
+        &h,
+        "x-relativity/session.message",
+        json!({"sessionId":"reader","id":page["messages"][0]["id"]}),
+    )
+    .await;
+    assert_eq!(full["text"].as_str().unwrap().len(), 80000);
+    next_event(&mut rx, "historyChanged").await;
+}

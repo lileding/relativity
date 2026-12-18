@@ -178,11 +178,11 @@ Standard ACP parsers ignore `_meta` cleanly, while Relativity clients track `las
    - `x-relativity/session.summaryChanged`
    - `x-relativity/permission.requested`
    - `x-relativity/permission.resolved`
-2. **Session-level full stream (on demand)**:
-   When viewing a conversation, the client sends `x-relativity/session.subscribe { sessionId, afterSeq? }`:
-   - If `afterSeq` is within the SQLite retention window, `relativityd` replays `seq > afterSeq` events in order, then streams live updates.
-   - If `afterSeq` fell behind the retention window, `relativityd` returns `{ subscribed: true, resyncRequired: true, latestSeq }`, prompting the client to issue `session/load`.
-   - When leaving a conversation (debounced ~10s), the client sends `x-relativity/session.unsubscribe { sessionId }`.
+2. **Session history on demand**
+   - Apple clients request `paged: true` when subscribing. The response includes `history`, pending approvals and the session sequence. A fresh page contains up to 30 messages in ascending order, targeting 256 KiB. Large text and tool payloads have a preview and a separate detail request.
+   - Use `before: olderCursor` or `after: newerCursor` to extend the visible range. These reads never advance the live cursor. Positions are signed and scoped to a snapshot generation. A Codex resume can replace that generation. Older Codex items or turns are fetched when the local range runs out.
+   - A committed change produces one `session.historyChanged` notification per subscriber until its next sync read. The server rearms the notification before reading the SQLite snapshot. A racing change is included in the response or triggers another notification. A client reads `afterSeq: throughSeq` and merges complete rows by ID and revision when `delta` is true. A newer generation or an oversized gap returns a fresh tail instead.
+   - Clients without `paged` retain the event replay protocol and its `resyncRequired` response. Both modes use `session.unsubscribe` on exit.
 
 ### 3.4 `x-relativity/*` Extension Methods & Notifications
 
@@ -192,7 +192,10 @@ Standard ACP parsers ignore `_meta` cleanly, while Relativity clients track `las
 | C → D | `x-relativity/host.info` | `{}` | Returns `hostId`, `hostName`, `os`, `arch`, `daemonVersion`, `harnesses[]`, `workspaceRoots[]`, `scratchDir` |
 | C → D | `x-relativity/workspaces.browse` | `{ path? }` | Safe directory browser with `isGitRepo` and `currentBranch` probing |
 | C → D | `x-relativity/sessions.list` | `{ includeClosed? }` | Lists all persisted sessions and active `pendingApprovals` |
-| C → D | `x-relativity/session.subscribe` | `{ sessionId, afterSeq? }` | Subscribes to full `session/update` stream with delta replay |
+| C → D | `x-relativity/session.subscribe` | `{ sessionId, paged?, afterSeq? }` | Subscribe and return the initial snapshot or delta |
+| C → D | `x-relativity/session.history` | `{ sessionId, before?, after?, afterSeq?, limit? }` | Read older, newer or changed messages using one cursor |
+| C → D | `x-relativity/session.message` | `{ sessionId, id }` | Fetch the complete message |
+| D → C | `x-relativity/session.historyChanged` | `{ sessionId }` | Request an incremental sync |
 | C → D | `x-relativity/session.unsubscribe` | `{ sessionId }` | Unsubscribes from full stream |
 | C → D | `x-relativity/permission.respond` | `{ approvalId, sessionId, optionId }` | Submits approval decision to atomic CAS arbiter |
 | C → D | `x-relativity/workspace.gitDiff` | `{ cwd }` | Returns `git status --porcelain` and unified diff |
@@ -341,6 +344,8 @@ CREATE TABLE IF NOT EXISTS pending_approvals (
 CREATE INDEX IF NOT EXISTS idx_approvals_pending ON pending_approvals(status, session_id);
 ```
 
+The daemon records the projected message and raw ACP event in the same transaction. The `messages` table indexes positions, revisions and tool IDs. The `history_state` table stores usage, commands, the native cursor and the last replacement sequence. Upgrades rebuild from retained raw events once. Subsequent event pruning preserves the projection. Deleting the session removes both. Initial ACP import can still require a full upstream read.
+
 **Operational Guarantees**:
 - **Pre-upsert event safety**: `upsert_session` and `append_event` reconcile `MAX(seq)` from `session_events` so initial `available_commands_update` events emitted during `session/new` never collide with subsequent turns.
 - **Anti-orphan worktree tracking**: Because worktrees reside under `~/.local/share/relativity/worktrees/...`, persisting `workspace_id` and `source_repo_path` keeps worktree sessions anchored to their parent Workspace.
@@ -420,7 +425,7 @@ apple/RelativityCore/Sources/RelativityCore/
 
 ### 6.2 Lifecycle & Power Efficiency
 - Launches parallel connections to all enabled hosts using light subscriptions only.
-- Subscribes to full streams only for the actively open `(hostId, sessionId)` with `afterSeq` delta catch-up, unsubscribing 10s after exit.
+- The active session tracks up to 150 visible rows and a separate recent tail of up to 100 previews. Cache writes are coalesced. Subscriptions expire 10 seconds after exit.
 - On iOS `scenePhase == .background`, flushes `lastAppliedSeq` and local caches before suspending sockets; on `.active`, reconnects and catches up only visible sessions.
 
 ---
@@ -453,7 +458,7 @@ Single Xcode Multiplatform target sharing 80%+ SwiftUI views across macOS, iPadO
 
 ### 8.1 Seven Core Resilience Guarantees
 1. **Per-host failure isolation**: Each host runs an independent `HostConnection` actor; an offline Mac never affects live Linux hosts.
-2. **Lossless delta reconnect & self-healing**: Normal drops catch up via `afterSeq`; stale cursors beyond retention receive `resyncRequired: true` and transparently rebuild via `session/load`.
+2. **Reconnect** uses the last applied `throughSeq` to fetch changed messages or a fresh tail. Earlier history stays accessible by position.
 3. **Atomic CAS permission arbitration**: SQLite atomic update ensures only the first responding device commits; late responders receive `{ applied: false, reason: "alreadyResolved" }`.
 4. **Slow-client backpressure protection**: Bounded 512-frame per-client send queues drop stalled mobile sockets cleanly without blocking downstream `agy acp` or other clients.
 5. **Daemon restart auto-resume**: Sessions recover as `idle` from SQLite and transparently execute `session/resume` on the next prompt.

@@ -152,6 +152,8 @@ public struct TimelineItem: Codable, Sendable, Equatable, Identifiable {
     public var firstSeq: UInt64?
     public var lastSeq: UInt64?
     public var timestamp: String?
+    public var position: Int?
+    public var hasDetail: Bool?
 
     public init(
         id: String = UUID().uuidString,
@@ -160,7 +162,8 @@ public struct TimelineItem: Codable, Sendable, Equatable, Identifiable {
         toolCall: TimelineToolCall? = nil,
         firstSeq: UInt64? = nil,
         lastSeq: UInt64? = nil,
-        timestamp: String? = nil
+        timestamp: String? = nil,
+        position: Int? = nil
     ) {
         self.id = id
         self.role = role
@@ -169,6 +172,7 @@ public struct TimelineItem: Codable, Sendable, Equatable, Identifiable {
         self.firstSeq = firstSeq
         self.lastSeq = lastSeq
         self.timestamp = timestamp
+        self.position = position
     }
 }
 

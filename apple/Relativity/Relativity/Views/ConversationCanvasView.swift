@@ -28,6 +28,7 @@ struct ConversationCanvasView: View {
 
     @State private var actionError: String?
     @State private var jump = 0
+    @State private var unread = false
     @State private var question: AskQuestionPrompt?
     @State private var file: ReadFileResponse?
     @State private var isPinnedToBottom = true
@@ -66,7 +67,25 @@ struct ConversationCanvasView: View {
 
     private func handleAction(_ action: TranscriptWebView.Action) {
         switch action {
-        case .pinned(let pinned): isPinnedToBottom = pinned
+        case .pinned(let pinned):
+            isPinnedToBottom = pinned
+            if pinned {
+                unread = false
+                manager.readingPositions[scopedId] = nil
+            }
+        case .position(let id, let y):
+            manager.readingPositions[scopedId] = (id, y)
+        case .older, .newer, .detail:
+            Task {
+                do {
+                    switch action {
+                    case .older: try await manager.loadOlder(scopedId)
+                    case .newer: try await manager.loadNewer(scopedId)
+                    case .detail(let id): try await manager.expandMessage(id, in: scopedId)
+                    default: break
+                    }
+                } catch { actionError = error.localizedDescription }
+            }
         case .copy(let text): PlatformClipboard.copy(text)
         case .link(let url):
             #if os(macOS)
@@ -99,8 +118,13 @@ struct ConversationCanvasView: View {
         VStack(spacing: 0) {
             offlineNotice
             TranscriptWebView(entries: projectedEntries, scale: fontScale, online: isHostOnline,
-                              state: summary?.runState ?? .idle, jump: jump, onAction: handleAction)
+                              state: summary?.runState ?? .idle, jump: jump,
+                              hasOlder: manager.hasOlder(scopedId), hasNewer: manager.hasNewer(scopedId),
+                              initialPosition: manager.readingPositions[scopedId], onAction: handleAction)
                 .id(scopedId)
+                .onChange(of: manager.cachedSeq(for: scopedId)) { old, new in
+                    if !isPinnedToBottom && new > old { unread = true }
+                }
             composerContent()
         }
         .sheet(item: $question) { prompt in
@@ -178,10 +202,13 @@ struct ConversationCanvasView: View {
                 HStack {
                     Spacer()
                     Button {
+                        manager.showLatest(scopedId)
+                        manager.readingPositions[scopedId] = nil
+                        unread = false
                         isPinnedToBottom = true
                         jump += 1
                     } label: {
-                        Label("Jump to latest", systemImage: "arrow.down")
+                        Label(unread ? "New messages" : "Jump to latest", systemImage: "arrow.down")
                             #if os(macOS)
                             .font(.system(size: 12, weight: .medium))
                             #else

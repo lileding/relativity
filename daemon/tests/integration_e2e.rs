@@ -1169,3 +1169,57 @@ async fn e2e_downstream_acp_process_cwd_matches_session_cwd() {
 
     server.abort();
 }
+
+#[tokio::test]
+async fn paged_websocket_reconnects_without_replay_or_abnormal_close() {
+    let dir = tempdir().unwrap();
+    let (addr, _config, hub, server) = start_mock_server(dir.path(), 5000).await;
+    let session = "long";
+    hub.store
+        .sync_discovered_session(session, "agy", "/tmp", None, None)
+        .unwrap();
+    for index in 0..=600 {
+        let role = if index % 2 == 0 {
+            "user_message_chunk"
+        } else {
+            "agent_message_chunk"
+        };
+        let event = json!({"update":{"sessionUpdate":role,"content":{"text":index.to_string()}}});
+        hub.store
+            .append_event(session, "session/update", &event, 5000)
+            .unwrap();
+    }
+    let mut client = TestClient::connect_header(addr, "test-token-123").await;
+    let sub = client
+        .call(
+            "x-relativity/session.subscribe",
+            json!({"sessionId":session,"paged":true}),
+        )
+        .await;
+    assert_eq!(sub["history"]["messages"].as_array().unwrap().len(), 30);
+    assert!(client.buffered_notifs.is_empty());
+    client.ws.close(None).await.unwrap();
+    let close = tokio::time::timeout(Duration::from_secs(2), client.ws.next())
+        .await
+        .unwrap();
+    assert!(matches!(close, Some(Ok(Message::Close(_)))), "{close:?}");
+    let answer = json!({"update":{"sessionUpdate":"agent_message_chunk","content":{"text":"after disconnect"}}});
+    hub.store
+        .append_event(session, "session/update", &answer, 5000)
+        .unwrap();
+    let mut other = TestClient::connect_header(addr, "test-token-123").await;
+    let resumed = other
+        .call(
+            "x-relativity/session.subscribe",
+            json!({
+                "sessionId":session,"paged":true,"afterSeq":sub["history"]["throughSeq"]
+            }),
+        )
+        .await;
+    assert_eq!(resumed["history"]["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        resumed["history"]["messages"][0]["text"],
+        "after disconnect"
+    );
+    server.abort();
+}

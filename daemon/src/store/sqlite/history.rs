@@ -1,0 +1,352 @@
+// Message positions are immutable. Revisions track updates even for off-screen tools.
+use super::{SqliteStore, StoreError};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Value};
+
+type Result<T> = std::result::Result<T, StoreError>;
+
+pub(super) fn initialize(db: &mut Connection) -> Result<()> {
+    let tx = db.transaction()?;
+    tx.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS messages (
+            session TEXT NOT NULL, position INTEGER NOT NULL, revision INTEGER NOT NULL,
+            tool TEXT, preview TEXT NOT NULL, detail TEXT,
+            PRIMARY KEY(session, position), UNIQUE(session,tool));
+        CREATE INDEX IF NOT EXISTS message_revisions ON messages(session,revision);
+        CREATE TABLE IF NOT EXISTS history_state (
+            session TEXT PRIMARY KEY, reset INTEGER NOT NULL DEFAULT 0,
+            cursor TEXT, usage TEXT, commands TEXT);
+    ",
+    )?;
+    {
+        let mut ids=tx.prepare("SELECT session_id FROM sessions WHERE session_id NOT IN (SELECT session FROM history_state)
+            AND EXISTS(SELECT 1 FROM session_events e WHERE e.session_id=sessions.session_id)")?;
+        let missing = ids
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut events = tx.prepare(
+            "SELECT seq,ts,payload_json FROM session_events WHERE session_id=? ORDER BY seq",
+        )?;
+        for id in missing {
+            tx.execute("INSERT INTO history_state(session) VALUES (?)", [&id])?;
+            let mut rows = events.query([&id])?;
+            while let Some(row) = rows.next()? {
+                let payload: Value = serde_json::from_str(&row.get::<_, String>(2)?)?;
+                record(
+                    &tx,
+                    &id,
+                    row.get(0)?,
+                    &row.get::<_, String>(1)?,
+                    &payload["update"],
+                )?;
+            }
+        }
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+pub(super) fn record(db: &Connection, id: &str, seq: i64, ts: &str, update: &Value) -> Result<()> {
+    let kind = update["sessionUpdate"].as_str().unwrap_or_default();
+    if matches!(kind, "usage_update" | "available_commands_update") {
+        let column = if kind == "usage_update" {
+            "usage"
+        } else {
+            "commands"
+        };
+        db.execute(
+            &format!("UPDATE history_state SET {column}=? WHERE session=?"),
+            params![update.to_string(), id],
+        )?;
+        return Ok(());
+    }
+    let role = match kind {
+        "agent_message_chunk" => "assistant",
+        "agent_thought_chunk" => "thought",
+        "user_message_chunk" => "user",
+        "tool_call" | "tool_call_update" => "tool",
+        _ => return Ok(()),
+    };
+    let mut item = json!({"id":seq.to_string(),"position":seq,"role":role,"timestamp":ts,"firstSeq":seq,"text":""});
+    let mut tool = None;
+    if role == "tool" {
+        let key = update["toolCallId"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("anonymous-{seq}"));
+        if let Some(saved) = db
+            .query_row(
+                "SELECT COALESCE(detail,preview) FROM messages WHERE session=? AND tool=?",
+                params![id, key],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+        {
+            item = serde_json::from_str(&saved)?;
+        } else {
+            item["toolCall"] = json!({"toolCallId":key,"name":update["name"].as_str().or(update["title"].as_str()).unwrap_or("tool"),"status":"pending"});
+        }
+        apply_tool(&mut item, update);
+        tool = Some(key);
+    } else {
+        let Some(text) = update["content"]["text"].as_str().filter(|s| !s.is_empty()) else {
+            return Ok(());
+        };
+        let last = db
+            .query_row(
+                "SELECT preview FROM messages WHERE session=? ORDER BY position DESC LIMIT 1",
+                [id],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?;
+        if let Some(last) = last {
+            let previous: Value = serde_json::from_str(&last)?;
+            if previous["role"] == role {
+                item = if previous["hasDetail"] == true {
+                    let full: String = db.query_row(
+                        "SELECT detail FROM messages WHERE session=? AND position=?",
+                        params![id, previous["position"].as_i64()],
+                        |r| r.get(0),
+                    )?;
+                    serde_json::from_str(&full)?
+                } else {
+                    previous
+                };
+            }
+        }
+        item["text"] = json!(format!(
+            "{}{text}",
+            item["text"].as_str().unwrap_or_default()
+        ));
+    }
+    save(db, id, seq, item, tool.as_deref())
+}
+
+fn apply_tool(item: &mut Value, update: &Value) {
+    let call = &mut item["toolCall"];
+    for field in ["name", "title", "kind", "status", "rawInput", "rawOutput"] {
+        if !update[field].is_null() {
+            call[field] = update[field].clone();
+        }
+    }
+    if update["rawInput"].is_null() && !update["args"].is_null() {
+        call["rawInput"] = update["args"].clone();
+    }
+    for part in update["content"].as_array().into_iter().flatten() {
+        if part["type"] == "diff" && part["newText"].is_string() {
+            call["diffText"] = part["newText"].clone();
+            break;
+        }
+        if let Some(text) = part["content"]["text"]
+            .as_str()
+            .filter(|s| s.contains("@@") || s.starts_with("diff --git"))
+        {
+            call["diffText"] = json!(text);
+            break;
+        }
+    }
+    item["text"] = call.get("title").unwrap_or(&call["name"]).clone();
+}
+
+fn save(db: &Connection, id: &str, seq: i64, mut item: Value, tool: Option<&str>) -> Result<()> {
+    item["lastSeq"] = json!(seq);
+    let position = item["position"].as_i64().expect("message position");
+    let mut detail = None;
+    if tool.is_some() || item["text"].as_str().is_some_and(|s| s.len() > 64 * 1024) {
+        let full = item.clone();
+        if let Some(fields) = item["toolCall"].as_object_mut() {
+            fields.remove("rawOutput");
+            fields.remove("diffText");
+            if !fields
+                .get("rawInput")
+                .is_some_and(|v| v["questions"].is_array() && v.to_string().len() < 64 * 1024)
+            {
+                fields.remove("rawInput");
+            }
+        }
+        {
+            let field = &mut item["text"];
+            if let Some(s) = field.as_str().filter(|s| s.len() > 4096) {
+                *field = json!(s.chars().take(1024).collect::<String>() + "…");
+            }
+        }
+        for key in ["title", "name"] {
+            if let Some(text) = item["toolCall"][key].as_str().filter(|s| s.len() > 4096) {
+                item["toolCall"][key] = json!(text.chars().take(1024).collect::<String>() + "…");
+            }
+        }
+        if item != full {
+            item["hasDetail"] = json!(true);
+            detail = Some(full.to_string());
+        }
+    }
+    db.execute("INSERT INTO messages(session,position,revision,tool,preview,detail) VALUES (?,?,?,?,?,?)
+        ON CONFLICT(session,position) DO UPDATE SET revision=excluded.revision,preview=excluded.preview,detail=excluded.detail",
+        params![id,position,seq,tool,item.to_string(),detail])?;
+    Ok(())
+}
+
+impl SqliteStore {
+    pub(crate) fn message(&self, id: &str, position: i64) -> Result<Value> {
+        let db = self.conn.lock().unwrap();
+        let text: String = db.query_row(
+            "SELECT COALESCE(detail,preview) FROM messages WHERE session=? AND position=?",
+            params![id, position],
+            |r| r.get(0),
+        )?;
+        Ok(serde_json::from_str(&text)?)
+    }
+
+    pub(crate) fn history(&self, id: &str, query: &Value) -> Result<Value> {
+        let db = self.conn.lock().unwrap();
+        let (seq, reset, has_source, usage, commands) = db.query_row(
+            "SELECT latest_seq,COALESCE(reset,0),cursor IS NOT NULL,usage,commands
+             FROM sessions LEFT JOIN history_state ON session=session_id WHERE session_id=?",
+            [id],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, bool>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                ))
+            },
+        )?;
+        let limit = query["limit"].as_u64().unwrap_or(30).clamp(1, 30) as usize;
+        let before = query["before"].as_i64();
+        let after = query["after"].as_i64();
+        let since = query["afterSeq"].as_i64().unwrap_or(0);
+        let mut delta =
+            before.is_none() && after.is_none() && since > 0 && since >= reset && since <= seq;
+        let mut messages = Vec::<Value>::new();
+        let more = loop {
+            let (predicate, bound) = if delta {
+                ("revision>? ORDER BY revision", since)
+            } else if let Some(after) = after {
+                ("position>? ORDER BY position", after)
+            } else {
+                (
+                    "position<? ORDER BY position DESC",
+                    before.unwrap_or(i64::MAX),
+                )
+            };
+            let mut stmt = db.prepare(&format!(
+                "SELECT preview FROM messages WHERE session=? AND {predicate} LIMIT ?"
+            ))?;
+            let mut rows = stmt.query(params![id, bound, limit + 1])?;
+            let mut size = 0;
+            let mut more = false;
+            while let Some(row) = rows.next()? {
+                let data: String = row.get(0)?;
+                size += data.len();
+                if messages.len() == limit || (size > 256 * 1024 && !messages.is_empty()) {
+                    more = true;
+                    break;
+                }
+                messages.push(serde_json::from_str(&data)?);
+            }
+            if delta && more {
+                // A stale client gets a fresh tail. Missing pages remain reachable by position.
+                delta = false;
+                messages.clear();
+                continue;
+            }
+            break more;
+        };
+        messages.sort_by_key(|m| m["position"].as_i64());
+        let older = messages
+            .first()
+            .filter(|_| after.is_none() && (more || has_source))
+            .map(|m| &m["position"]);
+        let newer = messages
+            .last()
+            .filter(|_| after.is_some() && more)
+            .map(|m| &m["position"]);
+        Ok(
+            json!({"messages":messages,"olderCursor":older,"newerCursor":newer,"hasMore":older.is_some(),
+            "throughSeq":seq,"delta":delta,"generation":reset,
+            "usage":usage.map(|s|serde_json::from_str::<Value>(&s)).transpose()?,
+            "commands":commands.map(|s|serde_json::from_str::<Value>(&s)).transpose()?}),
+        )
+    }
+
+    pub(crate) fn older_source(&self, id: &str, before: i64) -> Result<Option<String>> {
+        let db = self.conn.lock().unwrap();
+        Ok(db
+            .query_row(
+                "SELECT cursor FROM history_state WHERE session=?1 AND NOT EXISTS
+            (SELECT 1 FROM messages WHERE session=?1 AND position<?2)",
+                params![id, before],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
+    pub(crate) fn native_history(
+        &self,
+        id: &str,
+        source: Option<&str>,
+        page: &Value,
+    ) -> Result<()> {
+        let mut db = self.conn.lock().unwrap();
+        let tx = db.transaction()?;
+        let cursor = page["cursor"]
+            .as_object()
+            .map(|_| page["cursor"].to_string());
+        if let Some(expected) = source {
+            if tx.execute(
+                "UPDATE history_state SET cursor=? WHERE session=? AND cursor=?",
+                params![cursor, id, expected],
+            )? == 0
+            {
+                return Ok(());
+            }
+        } else {
+            tx.execute("DELETE FROM messages WHERE session=?", [id])?;
+            tx.execute(
+                "UPDATE sessions SET latest_seq=latest_seq+1 WHERE session_id=?",
+                [id],
+            )?;
+            // A fork can emit the snapshot before its session row is inserted.
+            tx.execute(
+                "INSERT OR REPLACE INTO history_state(session,reset,cursor)
+                 VALUES (?1, COALESCE((SELECT latest_seq FROM sessions WHERE session_id=?1),1), ?2)",
+                params![id,cursor],
+            )?;
+        }
+        let seq: i64 = tx.query_row(
+            "SELECT reset FROM history_state WHERE session=?",
+            [id],
+            |r| r.get(0),
+        )?;
+        let mut position: i64 = tx.query_row(
+            "SELECT COALESCE(MIN(position),1) FROM messages WHERE session=?",
+            [id],
+            |r| r.get(0),
+        )?;
+        // Native items are complete. Assign non-positive positions so live events can append by seq.
+        for update in page["items"].as_array().into_iter().flatten().rev() {
+            position -= 1;
+            let role = match update["sessionUpdate"].as_str() {
+                Some("user_message_chunk") => "user",
+                Some("agent_message_chunk") => "assistant",
+                Some("agent_thought_chunk") => "thought",
+                Some("tool_call" | "tool_call_update") => "tool",
+                _ => continue,
+            };
+            let mut item = json!({"id":position.to_string(),"position":position,"role":role,"text":update["content"]["text"].as_str().unwrap_or_default()});
+            let tool = update["toolCallId"].as_str();
+            if let Some(key) = tool {
+                item["toolCall"] = json!({"toolCallId":key, "name":"tool", "status":"pending"});
+                apply_tool(&mut item, update);
+            }
+            save(&tx, id, seq, item, tool)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+}

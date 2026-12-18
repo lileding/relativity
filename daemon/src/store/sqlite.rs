@@ -1,3 +1,4 @@
+mod history;
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -140,7 +141,7 @@ impl SqliteStore {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let conn = Connection::open(path)?;
+        let mut conn = Connection::open(path)?;
         conn.execute_batch(
             r#"
             PRAGMA journal_mode = WAL;
@@ -229,6 +230,7 @@ impl SqliteStore {
         if !has_user_title {
             conn.execute("ALTER TABLE sessions ADD COLUMN user_title TEXT", [])?;
         }
+        history::initialize(&mut conn)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
         })
@@ -269,7 +271,8 @@ impl SqliteStore {
                 ?1, ?2, ?3, ?4, ?5,
                 ?6, ?7, ?8, ?9, ?10,
                 ?11, ?12, ?13, ?14,
-                COALESCE((SELECT MAX(seq) FROM session_events WHERE session_id = ?1), 0),
+                MAX(COALESCE((SELECT MAX(seq) FROM session_events WHERE session_id = ?1), 0),
+                    COALESCE((SELECT reset FROM history_state WHERE session = ?1), 0)),
                 0, ?15, ?15
             )
             ON CONFLICT(session_id) DO UPDATE SET
@@ -407,6 +410,8 @@ impl SqliteStore {
             "DELETE FROM pending_approvals WHERE session_id = ?1",
             params![session_id],
         )?;
+        tx.execute("DELETE FROM messages WHERE session = ?", [session_id])?;
+        tx.execute("DELETE FROM history_state WHERE session = ?", [session_id])?;
         tx.execute(
             "DELETE FROM session_events WHERE session_id = ?1",
             params![session_id],
@@ -593,6 +598,11 @@ impl SqliteStore {
             params![next_seq, ts, session_id],
         )?;
 
+        tx.execute(
+            "INSERT OR IGNORE INTO history_state(session) VALUES (?)",
+            [session_id],
+        )?;
+        history::record(&tx, session_id, next_seq, &ts, &payload["update"])?;
         if max_events > 0 {
             let cutoff = next_seq - (max_events as i64);
             if cutoff > 0 {
@@ -992,6 +1002,29 @@ mod tests {
             modes: None,
             run_state: "idle".to_string(),
         }
+    }
+
+    #[test]
+    fn native_fork_can_publish_history_before_session_metadata() {
+        let dir = tempdir().unwrap();
+        let store = SqliteStore::open(&dir.path().join("state.db")).unwrap();
+        let snapshot = json!({"items":[{"sessionUpdate":"agent_message_chunk","content":{"text":"inherited"}}]});
+        store.native_history("fork", None, &snapshot).unwrap();
+        let mut fork = sample_session("fork");
+        fork.harness_id = "codex".into();
+        let session = store.upsert_session(&fork).unwrap();
+        assert_eq!(session.latest_seq, 1);
+        let page = store.history("fork", &json!({})).unwrap();
+        assert_eq!(page["messages"][0]["text"], "inherited");
+        let update =
+            json!({"update":{"sessionUpdate":"user_message_chunk","content":{"text":"new"}}});
+        assert_eq!(
+            store
+                .append_event("fork", "session/update", &update, 10)
+                .unwrap()
+                .0,
+            2
+        );
     }
 
     #[test]

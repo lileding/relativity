@@ -10,10 +10,17 @@
     let online: Bool
     let state: SessionRunState
     let jump: Int
+    let hasOlder: Bool
+    let hasNewer: Bool
+    let initialPosition: (String, Double)?
     let onAction: (Action) -> Void
 
     public enum Action {
       case pinned(Bool)
+      case position(String, Double)
+      case older
+      case newer
+      case detail(String)
       case copy(String)
       case link(URL)
       case file(String)
@@ -24,13 +31,17 @@
 
     public init(
       entries: [ConversationTimelineEntry], scale: CGFloat, online: Bool,
-      state: SessionRunState, jump: Int, onAction: @escaping (Action) -> Void
+      state: SessionRunState, jump: Int, hasOlder: Bool = false, hasNewer: Bool = false,
+      initialPosition: (String, Double)? = nil, onAction: @escaping (Action) -> Void
     ) {
       self.entries = entries
       self.scale = scale
       self.online = online
       self.state = state
       self.jump = jump
+      self.hasOlder = hasOlder
+      self.hasNewer = hasNewer
+      self.initialPosition = initialPosition
       self.onAction = onAction
     }
 
@@ -137,7 +148,8 @@
         let changed =
           dark != self.dark || view.entries != current.entries || view.scale != current.scale
           || view.online != current.online || view.state != current.state
-          || view.jump != current.jump
+          || view.jump != current.jump || view.hasOlder != current.hasOlder
+          || view.hasNewer != current.hasNewer
         self.dark = dark
         current = view
         if changed {
@@ -170,6 +182,15 @@
               report("Invalid transcript update.")
               return
             }
+            #if os(iOS)
+              packet["touchScrolling"] = true
+            #endif
+            packet["hasOlder"] = snapshot.hasOlder
+            packet["hasNewer"] = snapshot.hasNewer
+            if sent == nil, let (id, y) = snapshot.initialPosition {
+              packet["anchor"] = id
+              packet["offset"] = y
+            }
             packet["dark"] = appearance
             packet["scale"] = Double(snapshot.scale)
             packet["online"] = snapshot.online
@@ -201,6 +222,14 @@
         case "ready":
           ready = true
           schedule()
+        case "position":
+          if let id = body["id"] as? String, let y = body["y"] as? Double {
+            current.onAction(.position(id, y))
+          }
+        case "older": current.onAction(.older)
+        case "newer": current.onAction(.newer)
+        case "detail":
+          if current.online, let id = body["id"] as? String { current.onAction(.detail(id)) }
         case "scrollStateChanged":
           if let pinned = body["pinned"] as? Bool { current.onAction(.pinned(pinned)) }
         case "copyCode":

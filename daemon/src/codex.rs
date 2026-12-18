@@ -336,6 +336,7 @@ impl Connection {
         }
         let id = str_field(&p, "sessionId")?;
         match method {
+            "session/older" => self.older(id, &p["cursor"]).await,
             "session/ensure" if self.threads.contains_key(id) => Ok(Value::Null),
             // Newly created threads have no rollout until the first turn.
             "session/load" | "session/resume" if self.threads.get(id).is_some_and(|t| t.fresh) => {
@@ -348,11 +349,17 @@ impl Connection {
                 if res["thread"]["id"] != id {
                     return Err(invalid("Codex resumed a different thread"));
                 }
-                self.attach(res).await
+                let cursor = history_cursor(&res);
+                if method == "session/load" && p["paged"] != true {
+                    let items = self.legacy_history(id, cursor).await?;
+                    return self.attach(res, items, None);
+                }
+                self.attach(res, vec![], cursor)
             }
             "session/fork" => {
                 let res = self.rpc("thread/fork", json!({"threadId":id})).await?;
-                self.attach(res).await
+                let cursor = history_cursor(&res);
+                self.attach(res, vec![], cursor)
             }
             "session/rename" => {
                 self.rpc("thread/name/set", json!({"threadId":id,"name":p["title"]}))
@@ -433,38 +440,54 @@ impl Connection {
             _ => Err(invalid("Unsupported Codex operation")),
         }
     }
-    async fn attach(&mut self, res: Value) -> Result<Value> {
+    async fn older(&mut self, id: &str, cursor: &Value) -> Result<Value> {
+        let anchor = str_field(cursor, "anchor")?;
+        let mut args = json!({"threadId":id,"cursor":anchor,"sortDirection":"desc","limit":30});
+        let method = if cursor["items"] == true {
+            "thread/items/list"
+        } else {
+            args["itemsView"] = json!("full");
+            "thread/turns/list"
+        };
+        let page = self.rpc(method, args).await?;
+        let mut items = vec![];
+        for entry in page["data"].as_array().into_iter().flatten().rev() {
+            if let Some(turn_items) = entry["items"].as_array() {
+                items.extend(turn_items.iter().filter_map(item_update));
+            } else if let Some(update) = item_update(&entry["item"]) {
+                items.push(update);
+            }
+        }
+        if page["nextCursor"] == anchor {
+            return Err(invalid("Repeated Codex history cursor"));
+        }
+        let next = page["nextCursor"]
+            .as_str()
+            .map(|s| json!({"anchor":s,"items":cursor["items"]}));
+        Ok(json!({"items":items,"cursor":next}))
+    }
+    async fn legacy_history(&mut self, id: &str, mut cursor: Option<Value>) -> Result<Vec<Value>> {
+        let mut pages = vec![];
+        while let Some(ref anchor) = cursor {
+            let page = self.older(id, anchor).await?;
+            cursor = page["cursor"].as_object().map(|_| page["cursor"].clone());
+            pages.push(page);
+        }
+        let mut items = vec![];
+        for page in pages.into_iter().rev() {
+            items.extend(page["items"].as_array().into_iter().flatten().cloned());
+        }
+        Ok(items)
+    }
+    fn attach(
+        &mut self,
+        res: Value,
+        mut items: Vec<Value>,
+        cursor: Option<Value>,
+    ) -> Result<Value> {
         let thread = &res["thread"];
         let id = str_field(thread, "id")?;
         let mut state = Thread::from_response(&res);
-        let mut items = vec![];
-        // Resume returns the newest slice. Both cursor types point backwards.
-        let mut cursor = res["itemsBackwardsCursor"]
-            .as_str()
-            .or_else(|| res["turnsBackwardsCursor"].as_str())
-            .map(str::to_owned);
-        while let Some(anchor) = cursor {
-            let mut args = json!({"threadId":id,"cursor":anchor,"sortDirection":"desc"});
-            let method = if res["itemsBackwardsCursor"].is_string() {
-                "thread/items/list"
-            } else {
-                args["itemsView"] = json!("full");
-                "thread/turns/list"
-            };
-            let page = self.rpc(method, args).await?;
-            for entry in page["data"].as_array().into_iter().flatten() {
-                if let Some(turn_items) = entry["items"].as_array() {
-                    items.extend(turn_items.iter().rev().filter_map(item_update));
-                } else if let Some(update) = item_update(&entry["item"]) {
-                    items.push(update);
-                }
-            }
-            cursor = page["nextCursor"].as_str().map(str::to_owned);
-            if cursor.as_ref() == Some(&anchor) {
-                return Err(invalid("Repeated Codex history cursor"));
-            }
-        }
-        items.reverse();
         for turn in thread["turns"].as_array().into_iter().flatten() {
             if turn["status"] == "inProgress" {
                 state.turn = turn["id"].as_str().map(String::from);
@@ -476,7 +499,10 @@ impl Connection {
             }
         }
         let config = options(&state, &self.models);
-        self.update(id, json!({"sessionUpdate":"history_replace","items":items}))?;
+        self.update(
+            id,
+            json!({"sessionUpdate":"history_replace","items":items,"cursor":cursor}),
+        )?;
         self.state(
             id,
             if state.turn.is_some() {
@@ -704,6 +730,13 @@ fn inputs(blocks: &Value) -> Result<Vec<Value>> {
 fn chunk(kind: &str, text: &str) -> Value {
     json!({"sessionUpdate":kind,"content":{"type":"text","text":text}})
 }
+fn history_cursor(res: &Value) -> Option<Value> {
+    res["itemsBackwardsCursor"]
+        .as_str()
+        .or_else(|| res["turnsBackwardsCursor"].as_str())
+        .map(|anchor| json!({"anchor":anchor,"items":res["itemsBackwardsCursor"].is_string()}))
+}
+
 fn item_update(item: &Value) -> Option<Value> {
     let kind = item["type"].as_str()?;
     let update = match kind {

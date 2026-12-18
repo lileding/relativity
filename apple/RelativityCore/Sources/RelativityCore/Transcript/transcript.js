@@ -66,6 +66,7 @@ function renderMarkdown(row, text) {
 }
 
 function renderRun(row, entry) {
+    row.stepIDs = entry.steps.map(step => step.id)
     const run = element('details')
     const failed = entry.steps.filter(s => s.status === 'failed').length
     const active = entry.steps.find(s => !['completed','failed'].includes(s.status))
@@ -84,6 +85,7 @@ function renderRun(row, entry) {
             detail.append(title)
             detail.ontoggle = () => {
                 if (!detail.open || detail.children.length > 1) return
+                if (step.hasDetail && online) post('detail', {id:step.id})
                 detail.append(element('pre', step.text))
                 if (step.path) detail.append(button('Open file', () => post('openFile', {id:step.id})))
                 if (step.diff) detail.append(button('Open diff', () => post('openDiff', {id:step.id})))
@@ -103,6 +105,7 @@ function render(entry) {
     let row = rows.get(entry.id)
     if (!row) {
         row = element('article')
+        row.dataset.id = entry.id
         rows.set(entry.id, row)
         main.append(row)
     }
@@ -116,17 +119,34 @@ function render(entry) {
         break
     default: row.textContent = entry.text
     }
+    if (entry.hasDetail) row.append(button('Show more', () => post('detail', {id:entry.messageID})))
 }
 
 let pinned = true
 let online = false
+// iOS can restore the old scroll offset after the first WebKit layout.
+let following = false
+for (const event of ['touchstart', 'pointerdown', 'wheel', 'keydown']) {
+    window.addEventListener(event, () => { following = false }, {passive:true})
+}
+let hasOlder = false
+let hasNewer = false
+const olderButton = button('Load earlier messages', () => post('older'))
+const newerButton = button('Load newer messages', () => post('newer'))
 function pin(value) {
     if (pinned === value) return
     pinned = value
     post('scrollStateChanged', {pinned})
 }
 window.addEventListener('scroll', () => {
-    pin(document.documentElement.scrollHeight - scrollY - innerHeight <= 48)
+    const remaining = document.documentElement.scrollHeight - scrollY - innerHeight
+    if (following && pinned && remaining > 48) {
+        requestAnimationFrame(() => { if (following && pinned) restore(null) })
+        return
+    }
+    pin(!hasNewer && remaining <= 48)
+    if (online && hasOlder && scrollY < 180 && !pinned) post('older')
+    else if (online && hasNewer && remaining < 180) post('newer')
 }, {passive:true})
 
 function anchor() {
@@ -143,7 +163,10 @@ function anchor() {
     return node && {node, y:node.getBoundingClientRect().top}
 }
 let lastAnchor
-window.addEventListener('scroll', () => { lastAnchor = anchor() }, {passive:true})
+window.addEventListener('scroll', () => {
+    lastAnchor = anchor()
+    if (lastAnchor) post('position', {pinned, id:lastAnchor.node.dataset.id, y:lastAnchor.y})
+}, {passive:true})
 function restore(position) {
     if (pinned) window.scrollTo(0,document.body.scrollHeight)
     else if (position?.node.isConnected) window.scrollBy(0,position.node.getBoundingClientRect().top-position.y)
@@ -155,7 +178,7 @@ main.addEventListener('toggle', event => {
 },true)
 window.transcript = {
     apply(packet) {
-        const position = anchor()
+        let position = anchor()
         if (packet.reset) {
             main.replaceChildren()
             rows.clear()
@@ -164,9 +187,26 @@ window.transcript = {
         if (packet.dark !== undefined) document.documentElement.classList.toggle('dark', packet.dark)
         if (packet.scale) document.documentElement.style.fontSize = 15*packet.scale+'px'
         if (packet.online !== undefined) online = packet.online
+        // A run's ID follows its first step. Keep the DOM anchor across page boundaries.
+        const removedSteps = new Map()
         for (const id of packet.remove || []) {
-            rows.get(id)?.remove()
+            const row = rows.get(id)
+            for (const step of row?.stepIDs || []) removedSteps.set(step, row)
             rows.delete(id)
+            if (!row?.stepIDs) row?.remove()
+        }
+        if (removedSteps.size) {
+            const detached = new Set(removedSteps.values())
+            for (const entry of packet.entries || []) {
+                if (!entry.steps || rows.has(entry.id)) continue
+                const match = entry.steps.find(step => removedSteps.has(step.id))
+                if (!match) continue
+                const row = removedSteps.get(match.id)
+                if (!detached.delete(row)) continue
+                row.dataset.id = entry.id
+                rows.set(entry.id, row)
+            }
+            for (const row of detached) row.remove()
         }
         for (const entry of packet.entries || []) render(entry)
         if (packet.order) {
@@ -184,7 +224,18 @@ window.transcript = {
             statusLine.textContent = online ? ({running:'Working…', waitingApproval:'Waiting for approval',
                 crashed:'Session interrupted'}[packet.state] || '') : ''
         }
+        if (packet.hasOlder !== undefined) hasOlder = packet.hasOlder
+        if (packet.hasNewer !== undefined) hasNewer = packet.hasNewer
+        if (hasOlder && online) main.before(olderButton)
+        else olderButton.remove()
+        if (hasNewer && online) main.after(newerButton)
+        else newerButton.remove()
+        if (packet.anchor && rows.has(packet.anchor)) {
+            pin(false)
+            position = {node:rows.get(packet.anchor), y:packet.offset}
+        }
         if (packet.scrollToBottom) pin(true)
+        if (packet.reset || packet.scrollToBottom) following = !!packet.touchScrolling && pinned
         restore(position)
     }
 }

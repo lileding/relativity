@@ -35,9 +35,15 @@ pub struct HubStateSnapshot {
     pub scratch_dir: String,
 }
 
+enum Delivery {
+    Events,
+    Ready,
+    Notified,
+}
+
 struct ClientSlot {
     tx: mpsc::Sender<String>,
-    subscriptions: HashSet<String>,
+    subscriptions: HashMap<String, Delivery>,
 }
 
 struct LoadingSessionState {
@@ -112,7 +118,7 @@ impl Hub {
             client_id,
             ClientSlot {
                 tx,
-                subscriptions: HashSet::new(),
+                subscriptions: HashMap::new(),
             },
         );
         rx
@@ -174,31 +180,27 @@ impl Hub {
     }
 
     pub async fn broadcast_session_subscribers(&self, session_id: &str, method: &str, params: Value) {
-        let notif = JsonRpcNotification {
-            jsonrpc: "2.0".to_string(),
-            method: method.to_string(),
-            params: Some(params),
-        };
-        let Ok(line) = serde_json::to_string(&notif) else {
-            return;
-        };
-        let mut drop_ids = Vec::new();
-        {
-            let guard = self.clients.read().await;
-            for (cid, slot) in guard.iter() {
-                if slot.subscriptions.contains(session_id) && slot.tx.try_send(line.clone()).is_err()
-                {
-                    drop_ids.push(cid.clone());
+        let mut legacy = None;
+        let mut guard = self.clients.write().await;
+        guard.retain(|client, slot| {
+            let Some(delivery) = slot.subscriptions.get_mut(session_id) else { return true };
+            let output = match delivery {
+                Delivery::Events => legacy.get_or_insert_with(|| json!({
+                    "jsonrpc":"2.0","method":method,"params":params
+                }).to_string()).clone(),
+                Delivery::Notified => return true,
+                Delivery::Ready => {
+                    // A paged reader only needs one wake-up between snapshot requests.
+                    *delivery = Delivery::Notified;
+                    json!({"jsonrpc":"2.0","method":"x-relativity/session.historyChanged","params":{"sessionId":session_id}}).to_string()
                 }
+            };
+            if slot.tx.try_send(output).is_err() {
+                warn!(client_id = %client, "dropping slow WS client during session broadcast");
+                return false;
             }
-        }
-        if !drop_ids.is_empty() {
-            let mut guard = self.clients.write().await;
-            for cid in drop_ids {
-                warn!(client_id = %cid, "dropping slow WS client during session broadcast");
-                guard.remove(&cid);
-            }
-        }
+            true
+        });
     }
 
     async fn flush_event_barrier(&self) {
@@ -347,6 +349,13 @@ impl Hub {
 
         // A native resume is an authoritative snapshot, not an append-only event.
         if params["update"]["sessionUpdate"] == "history_replace" {
+            if let Err(error) = self
+                .store
+                .native_history(&session_id, None, &params["update"])
+            {
+                warn!(%error, "Failed to persist Codex history");
+                return;
+            }
             self.broadcast_session_subscribers(&session_id, "session/update", params)
                 .await;
             return;
@@ -358,6 +367,20 @@ impl Hub {
         };
 
         if let Some((client_id, false)) = loading_state {
+            if self
+                .clients
+                .read()
+                .await
+                .get(&client_id)
+                .is_some_and(|slot| {
+                    matches!(
+                        slot.subscriptions.get(&session_id),
+                        Some(Delivery::Ready | Delivery::Notified)
+                    )
+                })
+            {
+                return;
+            }
             // Replay of already-persisted session via session/load: forward only to requesting client
             let msg = json!({
                 "jsonrpc": "2.0",
@@ -501,6 +524,8 @@ impl Hub {
             "x-relativity/sessions.list" => self.rpc_sessions_list(params).await,
             "x-relativity/session.rename" => self.rpc_session_rename(params).await,
             "x-relativity/session.delete" => self.rpc_session_delete(params).await,
+            "x-relativity/session.history" => self.rpc_history(client_id, &params).await,
+            "x-relativity/session.message" => self.rpc_message(&params),
             "x-relativity/session.subscribe" => self.rpc_session_subscribe(client_id, params).await,
             "x-relativity/session.unsubscribe" => {
                 self.rpc_session_unsubscribe(client_id, params).await
@@ -723,6 +748,57 @@ impl Hub {
         }))
     }
 
+    fn rpc_message(&self, params: &Value) -> Result<Value, RpcError> {
+        let id = require_str(params, "sessionId")?;
+        let position = require_str(params, "id")?
+            .parse()
+            .map_err(|_| RpcError::new(-32602, "Invalid message ID"))?;
+        self.store
+            .message(id, position)
+            .map_err(|e| RpcError::new(-32603, e.to_string()))
+    }
+
+    async fn rpc_history(&self, client: &str, params: &Value) -> Result<Value, RpcError> {
+        let id = require_str(params, "sessionId")?;
+        if let Some(before) = params["before"].as_i64() {
+            // Only fetch a native page when the local index has no earlier rows.
+            while let Some(source) = self
+                .store
+                .older_source(id, before)
+                .map_err(|e| RpcError::new(-32603, e.to_string()))?
+            {
+                let cursor: Value = serde_json::from_str(&source)
+                    .map_err(|e| RpcError::new(-32603, e.to_string()))?;
+                let page = self
+                    .supervisor
+                    .call_default(
+                        "codex",
+                        "session/older",
+                        json!({"sessionId":id,"cursor":cursor}),
+                    )
+                    .await
+                    .map_err(|e| e.to_rpc_error())?;
+                self.store
+                    .native_history(id, Some(&source), &page)
+                    .map_err(|e| RpcError::new(-32603, e.to_string()))?;
+            }
+        } else if params["after"].is_null() {
+            // Arm before the SQLite snapshot. A racing commit is either in it or wakes us again.
+            if let Some(delivery @ Delivery::Notified) = self
+                .clients
+                .write()
+                .await
+                .get_mut(client)
+                .and_then(|slot| slot.subscriptions.get_mut(id))
+            {
+                *delivery = Delivery::Ready;
+            }
+        }
+        self.store
+            .history(id, params)
+            .map_err(|e| RpcError::new(-32603, e.to_string()))
+    }
+
     async fn rpc_session_subscribe(
         &self,
         client_id: &str,
@@ -740,7 +816,12 @@ impl Hub {
         {
             let mut guard = self.clients.write().await;
             if let Some(slot) = guard.get_mut(client_id) {
-                slot.subscriptions.insert(session_id.to_string());
+                let delivery = if params["paged"] == true {
+                    Delivery::Notified
+                } else {
+                    Delivery::Events
+                };
+                slot.subscriptions.insert(session_id.to_string(), delivery);
             }
         }
 
@@ -755,16 +836,25 @@ impl Hub {
                 .call_in_cwd(
                     "codex",
                     &summary.cwd,
-                    "session/load",
-                    json!({"sessionId":session_id}),
+                    if params["paged"] == true {
+                        "session/ensure"
+                    } else {
+                        "session/load"
+                    },
+                    json!({"sessionId":session_id,"paged":params["paged"]}),
                 )
                 .await
                 .map_err(|e| e.to_rpc_error())?;
             self.flush_event_barrier().await;
-            self.store
+            if !result.is_null() {
+                self.store
                 .update_session_config(session_id, result.get("configOptions"), None)
                 .map_err(|e| RpcError::new(-32603, e.to_string()))?;
-            self.broadcast_session_summary(session_id).await;
+                self.broadcast_session_summary(session_id).await;
+            }
+            if params["paged"] == true {
+                return self.paged_subscription(client_id, &params).await;
+            }
             let pending = self
                 .arbiter
                 .list_pending(Some(session_id))
@@ -774,6 +864,9 @@ impl Hub {
             );
         }
 
+        if params["paged"] == true {
+            return self.paged_subscription(client_id, &params).await;
+        }
         let replay = self
             .store
             .events_after(session_id, after_seq)
@@ -810,6 +903,19 @@ impl Hub {
                 "pendingApprovals": pending_approvals
             })),
         }
+    }
+
+    async fn paged_subscription(&self, client: &str, params: &Value) -> Result<Value, RpcError> {
+        let id = require_str(params, "sessionId")?;
+        let page = self.rpc_history(client, params).await?;
+        let pending = self
+            .arbiter
+            .list_pending(Some(id))
+            .map_err(|e| RpcError::new(-32603, e))?;
+        Ok(
+            json!({"subscribed":true,"sessionId":id,"resyncRequired":false,
+            "latestSeq":page["throughSeq"],"pendingApprovals":pending,"history":page}),
+        )
     }
 
     async fn rpc_session_unsubscribe(

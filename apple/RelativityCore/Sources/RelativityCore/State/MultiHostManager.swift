@@ -36,6 +36,12 @@ public final class MultiHostManager {
     private let unsubscribeDelaySeconds: TimeInterval
     private var connections: [String: HostConnection] = [:]
     private var unsubscribeTasks: [ScopedSessionID: Task<Void, Never>] = [:]
+    @ObservationIgnored public var readingPositions: [ScopedSessionID: (String, Double)] = [:]
+    private var windows: [ScopedSessionID: HistoryWindow] = [:]
+    private var paging: Set<ScopedSessionID> = []
+    private var syncing: Set<ScopedSessionID> = []
+    private var dirty: Set<ScopedSessionID> = []
+    private var cacheTasks: [ScopedSessionID: Task<Void, Never>] = [:]
     private var isStarted = false
 
     public init(
@@ -130,7 +136,7 @@ public final class MultiHostManager {
     public func handleEnterBackground() async {
         for (scopedId, items) in timelines {
             let seq = lastSeqBySession[scopedId] ?? 0
-            cacheStore.saveTimeline(items, lastAppliedSeq: seq, for: scopedId)
+            cacheStore.saveTimeline(windows[scopedId]?.tail ?? items, lastAppliedSeq: seq, for: scopedId)
         }
         if let active = activeSessionId, let conn = connections[active.hostId] {
             try? await conn.unsubscribeSession(sessionId: active.sessionId)
@@ -254,13 +260,20 @@ public final class MultiHostManager {
     // MARK: - Two-Tier Session Subscriptions
 
     public func openSession(_ scopedId: ScopedSessionID) async {
+        if let previous = activeSessionId, previous != scopedId { closeActiveSession() }
         activeSessionId = scopedId
         unsubscribeTasks[scopedId]?.cancel()
         unsubscribeTasks.removeValue(forKey: scopedId)
 
         if timelines[scopedId] == nil, let cached = cacheStore.loadTimeline(for: scopedId) {
-            timelines[scopedId] = cached.items
-            lastSeqBySession[scopedId] = cached.lastAppliedSeq
+            timelines[scopedId] = Array(cached.items.suffix(100))
+            // A pre-pagination cache has random IDs and cannot be merged with server rows.
+            if let first = cached.items.first?.position {
+                var window = HistoryWindow()
+                window.replace(cached.items, older: first, through: cached.lastAppliedSeq)
+                windows[scopedId] = window
+                lastSeqBySession[scopedId] = cached.lastAppliedSeq
+            }
         }
 
         guard let conn = connections[scopedId.hostId] else { return }
@@ -422,6 +435,9 @@ public final class MultiHostManager {
         list.removeAll(where: { $0.sessionId == scopedId.sessionId })
         sessionsByHost[scopedId.hostId] = list
         cacheStore.saveSessions(list, forHost: scopedId.hostId)
+        cacheTasks.removeValue(forKey: scopedId)?.cancel()
+        readingPositions.removeValue(forKey: scopedId)
+        windows.removeValue(forKey: scopedId)
         timelines.removeValue(forKey: scopedId)
         lastSeqBySession.removeValue(forKey: scopedId)
         availableCommands.removeValue(forKey: scopedId)
@@ -549,6 +565,10 @@ public final class MultiHostManager {
             mergeSessionSummary(session, forHost: hostId)
         case .sessionDeleted(let hostId, let sessionId):
             purgeLocalSession(ScopedSessionID(hostId: hostId, sessionId: sessionId))
+        case .history(let id, let page):
+            install(page, for: id)
+        case .historyChanged(let id):
+            if id == activeSessionId { synchronize(id) }
         case .sessionUpdate(let hostId, let envelope):
             applySessionUpdate(hostId: hostId, envelope: envelope)
         case .permissionRequested(let approval):
@@ -570,6 +590,108 @@ public final class MultiHostManager {
         }
         sessionsByHost[hostId] = list
         cacheStore.saveSessions(list, forHost: hostId)
+    }
+
+    private func install(_ page: HistoryPage, for id: ScopedSessionID) {
+        var window = windows[id] ?? HistoryWindow()
+        guard page.throughSeq >= window.through, sessionSummary(for: id) != nil || activeSessionId == id else { return }
+        if window.generation != page.generation && !page.delta {
+            readingPositions[id] = nil
+        }
+        window.readingPosition = readingPositions[id] == nil ? nil : window.items.first?.position
+        if page.delta {
+            window.merge(page.messages, through: page.throughSeq)
+        } else {
+            window.replace(page.messages, older: page.olderCursor, through: page.throughSeq)
+        }
+        window.generation = page.generation
+        windows[id] = window
+        timelines[id] = window.items
+        lastSeqBySession[id] = window.through
+        for update in [page.commands, page.usage].compactMap({ $0 }) {
+            if let envelope = SessionUpdateEnvelope.parse(from: .object([
+                "sessionId": .string(id.sessionId), "update": update
+            ])) { applySessionUpdate(hostId: id.hostId, envelope: envelope) }
+        }
+        scheduleCache(id)
+    }
+
+    private func scheduleCache(_ id: ScopedSessionID) {
+        guard cacheTasks[id] == nil else { return }
+        cacheTasks[id] = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+            guard let self else { return }
+            self.cacheTasks[id] = nil
+            if let window = self.windows[id] {
+                self.cacheStore.saveTimeline(window.tail, lastAppliedSeq: window.through, for: id)
+            }
+        }
+    }
+
+    // Never await an RPC on the socket's notification reader.
+    private func synchronize(_ id: ScopedSessionID) {
+        guard let connection = connections[id.hostId] else { return }
+        dirty.insert(id)
+        guard syncing.insert(id).inserted else { return }
+        Task {
+            defer { syncing.remove(id) }
+            while dirty.remove(id) != nil {
+                do {
+                    try await Task.sleep(for: .milliseconds(32))
+                    let page = try await connection.history(id.sessionId, cursor: "afterSeq", value: Int(cachedSeq(for: id)))
+                    install(page, for: id)
+                } catch {
+                    lastErrorMessage = error.localizedDescription
+                    await connection.reconnectNow()
+                    return
+                }
+            }
+        }
+    }
+
+    public func hasOlder(_ id: ScopedSessionID) -> Bool { windows[id]?.older != nil }
+    public func hasNewer(_ id: ScopedSessionID) -> Bool { windows[id]?.newer != nil }
+
+    public func loadOlder(_ id: ScopedSessionID) async throws {
+        guard let before = windows[id]?.older else { return }
+        try await loadPage(id, cursor: "before", value: before)
+    }
+
+    public func loadNewer(_ id: ScopedSessionID) async throws {
+        guard let after = windows[id]?.newer else { return }
+        try await loadPage(id, cursor: "after", value: after)
+    }
+
+    private func loadPage(_ id: ScopedSessionID, cursor: String, value: Int) async throws {
+        guard let connection = connections[id.hostId], paging.insert(id).inserted else { return }
+        defer { paging.remove(id) }
+        let page = try await connection.history(id.sessionId, cursor: cursor, value: value)
+        guard var window = windows[id], window.generation == page.generation else { return }
+        if cursor == "before" {
+            guard window.older == value else { return }
+            window.prepend(page.messages, older: page.olderCursor)
+        } else {
+            guard window.newer == value else { return }
+            window.append(page.messages, newer: page.newerCursor)
+        }
+        windows[id] = window
+        timelines[id] = window.items
+        scheduleCache(id)
+    }
+
+    public func showLatest(_ id: ScopedSessionID) {
+        guard var window = windows[id], window.newer != nil else { return }
+        window.latest()
+        windows[id] = window
+        timelines[id] = window.items
+    }
+
+    public func expandMessage(_ message: String, in id: ScopedSessionID) async throws {
+        guard let connection = connections[id.hostId], let generation = windows[id]?.generation else { return }
+        let item = try await connection.message(id.sessionId, id: message)
+        guard windows[id]?.generation == generation else { return }
+        windows[id]?.expand(item)
+        timelines[id] = windows[id]?.items
     }
 
     private func applySessionUpdate(hostId: String, envelope: SessionUpdateEnvelope) {
