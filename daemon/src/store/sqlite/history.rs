@@ -57,7 +57,7 @@ fn identify(item: &mut Value, update: &Value) {
         item["itemId"] = json!(key);
         item["turnId"] = json!(turn);
     } else if let Some(key) = update["messageId"].as_str().filter(|s| !s.is_empty()) {
-        item["id"] = json!(format!("acp:{key}"));
+        item["id"] = json!(format!("acp:{}", json!([item["role"], key])));
         item["itemId"] = json!(key);
     }
 }

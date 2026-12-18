@@ -1007,6 +1007,47 @@ mod tests {
     }
 
     #[test]
+    fn acp_thought_and_reply_can_share_a_message_id() {
+        use std::io::Write;
+
+        let dir = tempdir().unwrap();
+        let store = SqliteStore::open(&dir.path().join("state.db")).unwrap();
+        store.upsert_session(&sample_session("agy")).unwrap();
+
+        // Antigravity uses one step ID for both thought and answer chunks.
+        let mut replay = tempfile::tempfile().unwrap();
+        for (kind, text) in [
+            ("agent_thought_chunk", "thinking"),
+            ("agent_message_chunk", "answer"),
+        ] {
+            let update = json!({"sessionUpdate":kind,"messageId":"step-1","content":{"text":text}});
+            writeln!(replay, "{}", json!({"params":{"update":update}})).unwrap();
+        }
+        store.replace_acp("agy", replay, 10).unwrap();
+        let page = store.history("agy", &json!({})).unwrap();
+        let messages = page["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0]["role"], "thought");
+        assert_eq!(messages[0]["text"], "thinking");
+        assert_eq!(messages[1]["role"], "assistant");
+        assert_eq!(messages[1]["text"], "answer");
+        assert_ne!(messages[0]["id"], messages[1]["id"]);
+
+        let next = json!({"update":{"sessionUpdate":"agent_message_chunk",
+            "messageId":"step-1","content":{"text":"!"}}});
+        store
+            .append_event("agy", "session/update", &next, 10)
+            .unwrap();
+        let delta = store
+            .history("agy", &json!({"afterSeq":page["throughSeq"]}))
+            .unwrap();
+        let changed = delta["messages"].as_array().unwrap();
+        assert_eq!(changed.len(), 1);
+        assert_eq!(changed[0]["id"], messages[1]["id"]);
+        assert_eq!(changed[0]["text"], "answer!");
+    }
+
+    #[test]
     fn native_fork_can_publish_history_before_session_metadata() {
         let dir = tempdir().unwrap();
         let store = SqliteStore::open(&dir.path().join("state.db")).unwrap();
