@@ -12,22 +12,48 @@ import AppKit
 import UIKit
 #endif
 
+@Observable
+final class ComposerDraft {
+    var text = ""
+    var attachments: [PromptAttachment] = []
+    var isSending = false
+    var errorText: String?
+}
+
+#if os(iOS)
+@Observable
+final class MobileDrafts {
+    @ObservationIgnored private var sessions: [ScopedSessionID: ComposerDraft] = [:]
+
+    subscript(id: ScopedSessionID) -> ComposerDraft {
+        if let draft = sessions[id] { return draft }
+        let draft = ComposerDraft()
+        sessions[id] = draft
+        return draft
+    }
+
+    func retain(_ ids: Set<ScopedSessionID>) {
+        sessions = sessions.filter { ids.contains($0.key) }
+    }
+}
+#endif
+
 struct ComposerBarView: View {
+    @Bindable var draft: ComposerDraft
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    #endif
     let manager: MultiHostManager
     let scopedId: ScopedSessionID
     let summary: SessionSummary?
 
     @Environment(\.relativityFontScale) private var fontScale
     @Environment(\.colorScheme) private var scheme
-    @State private var draftText: String = ""
     @State private var macEditorHeight: CGFloat = 24
-    @State private var attachments: [PromptAttachment] = []
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
     @State private var showPhotoPicker = false
     @State private var showFileImporter = false
     @State private var showCamera = false
-    @State private var isSending = false
-    @State private var errorText: String?
     @State private var dictation = SpeechDictationController()
     @State private var dictationPrefix: String = ""
 
@@ -50,10 +76,10 @@ struct ComposerBarView: View {
     }
 
     private var matchingCommands: [AvailableCommand] {
-        guard draftText.hasPrefix("/") && !draftText.contains(" ") && !draftText.contains("\n") else {
+        guard draft.text.hasPrefix("/") && !draft.text.contains(" ") && !draft.text.contains("\n") else {
             return []
         }
-        let prefix = String(draftText.dropFirst()).lowercased()
+        let prefix = String(draft.text.dropFirst()).lowercased()
         if prefix.isEmpty {
             return Array(commands.prefix(6))
         }
@@ -85,11 +111,11 @@ struct ComposerBarView: View {
     }
 
     private var trimmedDraft: String {
-        draftText.trimmingCharacters(in: .whitespacesAndNewlines)
+        draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private var canSend: Bool {
-        isHostOnline && (!trimmedDraft.isEmpty || !attachments.isEmpty) && !isSending
+        isHostOnline && (!trimmedDraft.isEmpty || !draft.attachments.isEmpty) && !draft.isSending
     }
 
     var body: some View {
@@ -99,7 +125,7 @@ struct ComposerBarView: View {
                     HStack(spacing: 6) {
                         ForEach(matchingCommands) { cmd in
                             Button {
-                                draftText = "/\(cmd.name) "
+                                draft.text = "/\(cmd.name) "
                             } label: {
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text("/\(cmd.name)")
@@ -121,7 +147,7 @@ struct ComposerBarView: View {
                 }
             }
 
-            if let displayedError = errorText ?? dictation.errorMessage {
+            if let displayedError = draft.errorText ?? dictation.errorMessage {
                 Text(displayedError)
                     .font(.caption2)
                     .foregroundStyle(.red)
@@ -129,12 +155,12 @@ struct ComposerBarView: View {
             }
 
             VStack(alignment: .leading, spacing: 8) {
-                if !attachments.isEmpty {
+                if !draft.attachments.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
-                            ForEach(attachments) { att in
+                            ForEach(draft.attachments) { att in
                                 AttachmentChipView(attachment: att) {
-                                    attachments.removeAll(where: { $0.id == att.id })
+                                    draft.attachments.removeAll(where: { $0.id == att.id })
                                 }
                             }
                         }
@@ -152,7 +178,11 @@ struct ComposerBarView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
 
                     HStack(alignment: .center, spacing: 6) {
+                        #if os(iOS)
+                        if sizeClass == .regular { contextUsageBadge }
+                        #else
                         contextUsageBadge
+                        #endif
                         permissionModeMenu
                         voiceInputButton
 
@@ -165,8 +195,14 @@ struct ComposerBarView: View {
                                     .foregroundStyle(.white)
                                     .frame(width: 30, height: 30)
                                     .background(Circle().fill(Color.red))
+                                    #if os(iOS)
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Rectangle())
+                                    #endif
                             }
                             .buttonStyle(.plain)
+                            .keyboardShortcut(".", modifiers: .command)
+                            .accessibilityLabel("Cancel current turn")
                             .help("Cancel current turn (Cmd+.)")
                         }
 
@@ -178,9 +214,15 @@ struct ComposerBarView: View {
                 }
                 .frame(minHeight: 32)
             }
+            #if os(iOS)
+            .padding(.horizontal, 10)
+            .padding(.top, 14)
+            .padding(.bottom, 5)
+            #else
             .padding(.horizontal, 16)
             .padding(.top, 12)
             .padding(.bottom, 10)
+            #endif
             .relativityGlassCard(cornerRadius: 26, interactive: true)
             .shadow(color: .black.opacity(0.08), radius: 9, x: 0, y: 4)
         }
@@ -208,7 +250,7 @@ struct ComposerBarView: View {
         .sheet(isPresented: $showCamera) {
             CameraCaptureSheet { imageData in
                 if let imageData {
-                    attachments.append(
+                    draft.attachments.append(
                         PromptAttachment(
                             filename: "photo-\(Int(Date().timeIntervalSince1970)).jpg",
                             mimeType: "image/jpeg",
@@ -231,7 +273,7 @@ struct ComposerBarView: View {
     private var borderlessEditor: some View {
         #if os(macOS)
         AutoGrowingMacTextView(
-            text: $draftText,
+            text: $draft.text,
             measuredHeight: $macEditorHeight,
             placeholder: placeholderText,
             fontSize: 14 * fontScale,
@@ -244,9 +286,9 @@ struct ComposerBarView: View {
                 do {
                     guard let item = board.pasteboardItems?.first,
                           let image = try PromptAttachment.pastedImage(from: item) else { return false }
-                    attachments.append(image)
+                    draft.attachments.append(image)
                 } catch {
-                    errorText = error.localizedDescription
+                    draft.errorText = error.localizedDescription
                 }
                 return true
             },
@@ -256,12 +298,13 @@ struct ComposerBarView: View {
         #else
         TextField(
             "",
-            text: $draftText,
-            prompt: Text(placeholderText).foregroundStyle(.secondary),
+            text: $draft.text,
+            prompt: Text(placeholderText),
             axis: .vertical
         )
         .font(.body)
         .textFieldStyle(.plain)
+        .padding(.horizontal, 6)
         .lineLimit(1...7)
         .scrollIndicators(.automatic)
         .disabled(!isHostOnline)
@@ -278,6 +321,10 @@ struct ComposerBarView: View {
             .frame(width: 28, height: 28)
             #endif
             .background(Color.primary.opacity(0.08), in: Circle())
+            #if os(iOS)
+            .frame(width: 44, height: 44)
+            .accessibilityLabel("Add attachment")
+            #endif
             .contentShape(Circle())
     }
 
@@ -303,10 +350,13 @@ struct ComposerBarView: View {
         .help("Add screenshot, photo, or file")
         #else
         Menu {
-            Button {
-                showCamera = true
-            } label: {
-                Label("Take Photo", systemImage: "camera")
+            if sizeClass == .compact, let usage = manager.contextUsage[scopedId], usage.size > 0 {
+                Text("Context: \(usage.used) / \(usage.size) tokens")
+            }
+            if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                Button { showCamera = true } label: {
+                    Label("Take Photo", systemImage: "camera")
+                }
             }
 
             Button {
@@ -437,7 +487,13 @@ struct ComposerBarView: View {
                 .foregroundStyle(.secondary)
         }
         .padding(.horizontal, 8)
+        #if os(iOS)
+        .frame(minHeight: 44)
+        .accessibilityLabel("Model and reasoning")
+        .accessibilityValue([activeModelLabel, activeThoughtLabel].compactMap { $0 }.joined(separator: ", "))
+        #else
         .frame(minHeight: 28)
+        #endif
         .contentShape(Capsule())
     }
 
@@ -582,6 +638,11 @@ struct ComposerBarView: View {
             Image(systemName: "shield")
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(.secondary)
+            #if os(iOS)
+            if sizeClass == .regular {
+                Text(activeModeLabel ?? "Mode").font(.caption).lineLimit(1)
+            }
+            #else
             Text(activeModeLabel ?? "Mode")
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(.secondary)
@@ -589,20 +650,27 @@ struct ComposerBarView: View {
             Image(systemName: "chevron.down")
                 .font(.system(size: 8, weight: .semibold))
                 .foregroundStyle(.tertiary)
+            #endif
         }
         .padding(.horizontal, 6)
+        #if os(iOS)
+        .frame(minWidth: 44, minHeight: 44)
+        .accessibilityLabel("Permission mode")
+        .accessibilityValue(activeModeLabel ?? "Mode")
+        #else
         .frame(minHeight: 28)
+        #endif
         .contentShape(Capsule())
     }
 
     private var voiceInputButton: some View {
         Button {
             if !dictation.isRecording {
-                let existing = draftText.trimmingCharacters(in: .newlines)
+                let existing = draft.text.trimmingCharacters(in: .newlines)
                 dictationPrefix = existing.isEmpty ? "" : existing + " "
             }
             dictation.toggle { spoken in
-                draftText = dictationPrefix + spoken
+                draft.text = dictationPrefix + spoken
             }
         } label: {
             Image(systemName: dictation.isRecording ? "mic.fill" : "mic")
@@ -612,9 +680,14 @@ struct ComposerBarView: View {
                 .background(
                     Circle().fill(dictation.isRecording ? Color.red : Color.clear)
                 )
+                #if os(iOS)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+                #endif
         }
         .buttonStyle(.plain)
         .disabled(!isHostOnline)
+        .accessibilityLabel(dictation.isRecording ? "Stop voice input" : "Voice dictation")
         .help(dictation.isRecording ? "Stop voice input" : "Voice dictation")
     }
 
@@ -625,8 +698,14 @@ struct ComposerBarView: View {
                 .foregroundStyle(canSend ? (scheme == .dark ? Color.black : Color.white) : Color.secondary)
                 .frame(width: 32, height: 32)
                 .background(canSend ? Color.primary : Color.primary.opacity(0.12), in: Circle())
+                #if os(iOS)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+                #endif
         }
         .buttonStyle(.plain)
+        .keyboardShortcut(.return, modifiers: .command)
+        .accessibilityLabel(isRunning ? "Steer current turn" : "Send message")
         .disabled(!canSend)
         .help(isRunning ? "Steer current turn" : "Send message")
     }
@@ -636,14 +715,14 @@ struct ComposerBarView: View {
             dictation.stop()
         }
         guard canSend else { return }
-        let original = draftText
+        let original = draft.text
         let prompt = trimmedDraft
-        let outgoingAttachments = attachments
+        let outgoingAttachments = draft.attachments
 
-        draftText = ""
-        attachments = []
-        errorText = nil
-        isSending = true
+        draft.text = ""
+        draft.attachments = []
+        draft.errorText = nil
+        draft.isSending = true
         Task {
             do {
                 try await manager.sendPrompt(
@@ -652,11 +731,11 @@ struct ComposerBarView: View {
                     attachments: outgoingAttachments
                 )
             } catch {
-                draftText = draftText.isEmpty ? original : original + "\n" + draftText
-                attachments.insert(contentsOf: outgoingAttachments, at: 0)
-                errorText = error.localizedDescription
+                draft.text = draft.text.isEmpty ? original : original + "\n" + draft.text
+                draft.attachments.insert(contentsOf: outgoingAttachments, at: 0)
+                draft.errorText = error.localizedDescription
             }
-            isSending = false
+            draft.isSending = false
         }
     }
 
@@ -665,7 +744,7 @@ struct ComposerBarView: View {
             do {
                 try await manager.cancelSession(scopedId)
             } catch {
-                errorText = error.localizedDescription
+                draft.errorText = error.localizedDescription
             }
         }
     }
@@ -675,7 +754,7 @@ struct ComposerBarView: View {
             do {
                 try await manager.setConfigOption(on: scopedId, configId: configId, value: value)
             } catch {
-                errorText = error.localizedDescription
+                draft.errorText = error.localizedDescription
             }
         }
     }
@@ -706,7 +785,7 @@ struct ComposerBarView: View {
                     )
                 }
             } catch {
-                errorText = error.localizedDescription
+                draft.errorText = error.localizedDescription
             }
         }
     }
@@ -716,7 +795,7 @@ struct ComposerBarView: View {
             do {
                 try await manager.setMode(on: scopedId, modeId: modeId)
             } catch {
-                errorText = error.localizedDescription
+                draft.errorText = error.localizedDescription
             }
         }
     }
@@ -737,7 +816,7 @@ struct ComposerBarView: View {
                 )
             )
         }
-        attachments.append(contentsOf: added)
+        draft.attachments.append(contentsOf: added)
         selectedPhotoItems = []
     }
 
@@ -755,13 +834,13 @@ struct ComposerBarView: View {
                 do {
                     data = try Data(contentsOf: url)
                 } catch {
-                    errorText = error.localizedDescription
+                    draft.errorText = error.localizedDescription
                     continue
                 }
                 let utType = UTType(filenameExtension: url.pathExtension)
                 let isImage = utType?.conforms(to: .image) ?? false
                 let mime = utType?.preferredMIMEType ?? (isImage ? "image/png" : "application/octet-stream")
-                attachments.append(
+                draft.attachments.append(
                     PromptAttachment(
                         filename: url.lastPathComponent,
                         mimeType: mime,
@@ -771,7 +850,7 @@ struct ComposerBarView: View {
                 )
             }
         case .failure(let err):
-            errorText = err.localizedDescription
+            draft.errorText = err.localizedDescription
         }
     }
 
@@ -798,7 +877,7 @@ struct ComposerBarView: View {
                 isImage: true
             )
             await MainActor.run {
-                attachments.append(att)
+                draft.attachments.append(att)
             }
         }
     }

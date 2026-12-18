@@ -9,6 +9,14 @@ struct RelativityApp: App {
     @AppStorage(RelativityFontScale.storageKey) private var macFontScale: Double = RelativityFontScale.defaultScale
     #endif
 
+    private static var previewSession: Bool {
+        #if DEBUG && os(iOS) && targetEnvironment(simulator)
+        ProcessInfo.processInfo.arguments.contains("-relativity-preview")
+        #else
+        false
+        #endif
+    }
+
     init() {
         #if os(macOS)
         let label = Host.current().localizedName ?? "macOS"
@@ -16,6 +24,12 @@ struct RelativityApp: App {
         let label = UIDevice.current.name
         #else
         let label = "Apple"
+        #endif
+        #if DEBUG && os(iOS) && targetEnvironment(simulator)
+        if Self.previewSession {
+            _manager = State(initialValue: MultiHostManager.preview())
+            return
+        }
         #endif
         _manager = State(initialValue: MultiHostManager(clientLabel: label))
     }
@@ -93,12 +107,14 @@ struct RelativityApp: App {
         #else
         WindowGroup {
             AdaptiveMobileRootView(manager: manager)
-                .task { await manager.startAll() }
+                .task { if !Self.previewSession { await manager.startAll() } }
                 .onOpenURL { url in
+                    guard !Self.previewSession else { return }
                     Task { _ = try? await manager.pair(uriString: url.absoluteString) }
                 }
         }
         .onChange(of: scenePhase) { _, phase in
+            guard !Self.previewSession else { return }
             Task {
                 switch phase {
                 case .active:
@@ -144,6 +160,21 @@ private enum ActiveModal: Identifiable {
     }
 }
 
+private struct PairingWelcomeView: View {
+    let pair: () -> Void
+
+    var body: some View {
+        ContentUnavailableView {
+            Label("Welcome to Relativity", systemImage: "circle.circle")
+        } description: {
+            Text("Pair a macOS or Linux host running `relativityd` over Tailscale to get started.")
+        } actions: {
+            Button("Pair Host", action: pair)
+                .relativityGlassButton(prominent: true)
+        }
+    }
+}
+
 struct OverviewWorkspaceView: View {
     let manager: MultiHostManager
     let fixedHostId: String?
@@ -152,6 +183,7 @@ struct OverviewWorkspaceView: View {
     @Environment(\.openWindow) private var openWindow
     #endif
 
+    private let onSelectionChange: ((ScopedSessionID?) -> Void)?
     @State private var selectedSession: ScopedSessionID?
     @State private var selectedHostFilterId: String? = nil
     @State private var showDiffInspector = false
@@ -159,10 +191,23 @@ struct OverviewWorkspaceView: View {
     @State private var renamingSession: ScopedSession?
     @State private var deletingSession: ScopedSession?
 
-    init(manager: MultiHostManager, fixedHostId: String?, initialSession: ScopedSessionID? = nil) {
+    init(manager: MultiHostManager, fixedHostId: String?, initialSession: ScopedSessionID? = nil,
+         onSelectionChange: ((ScopedSessionID?) -> Void)? = nil) {
+        self.onSelectionChange = onSelectionChange
         self.manager = manager
         self.fixedHostId = fixedHostId
         _selectedSession = State(initialValue: initialSession)
+    }
+
+    private var inspectorPresentation: Binding<Bool> {
+        #if os(iOS)
+        // UIKit can restore the inspector on relaunch. Only explicit actions should open it.
+        Binding(get: { showDiffInspector }, set: { visible in
+            if !visible { showDiffInspector = false }
+        })
+        #else
+        $showDiffInspector
+        #endif
     }
 
     private var windowTitle: String {
@@ -210,6 +255,9 @@ struct OverviewWorkspaceView: View {
                     } label: {
                         Label("Quick Switcher", systemImage: "magnifyingglass")
                     }
+                    #if os(iOS)
+                    .keyboardShortcut("k", modifiers: .command)
+                    #endif
                     .help("Quick Switcher (Cmd+K)")
                 }
             }
@@ -232,16 +280,7 @@ struct OverviewWorkspaceView: View {
                 )
                 .id(selectedSession)
             } else if manager.hosts.isEmpty {
-                ContentUnavailableView {
-                    Label("Welcome to Relativity", systemImage: "circle.circle")
-                } description: {
-                    Text("Pair a macOS or Linux host running `relativityd` over Tailscale to get started.")
-                } actions: {
-                    Button("Pair Host") {
-                        activeModal = .pairHost
-                    }
-                    .relativityGlassButton(prominent: true)
-                }
+                PairingWelcomeView { activeModal = .pairHost }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background {
                     detailBackgroundColor
@@ -269,7 +308,13 @@ struct OverviewWorkspaceView: View {
         }
         .relativityFloatingToolbar()
         .navigationTitle(windowTitle)
-        .inspector(isPresented: $showDiffInspector) {
+        .onChange(of: selectedSession) { _, session in
+            onSelectionChange?(session)
+            if session.flatMap({ manager.sessionSummary(for: $0) })?.sessionKind != .workspace {
+                showDiffInspector = false
+            }
+        }
+        .inspector(isPresented: inspectorPresentation) {
             if let selectedSession,
                let summary = manager.sessionSummary(for: selectedSession) {
                 DiffInspectorView(
@@ -277,6 +322,7 @@ struct OverviewWorkspaceView: View {
                     scopedSessionId: selectedSession,
                     cwd: summary.cwd
                 )
+                .id(selectedSession)
                 .inspectorColumnWidth(min: 300, ideal: 380, max: 540)
             } else {
                 ContentUnavailableView("No Diff", systemImage: "doc.text")
@@ -605,6 +651,7 @@ struct AdaptiveMobileRootView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     let manager: MultiHostManager
 
+    @State private var drafts = MobileDrafts()
     @State private var selectedTab: MobileTab = .workspace
     @State private var selectedWorkspaceSession: ScopedSessionID?
     @State private var selectedChatSession: ScopedSessionID?
@@ -615,11 +662,42 @@ struct AdaptiveMobileRootView: View {
     @State private var renamingSession: ScopedSession?
     @State private var deletingSession: ScopedSession?
 
+    init(manager: MultiHostManager) {
+        self.manager = manager
+        if let active = manager.activeSessionId {
+            if manager.sessionSummary(for: active)?.sessionKind == .chat {
+                _selectedTab = State(initialValue: .chat)
+                _selectedChatSession = State(initialValue: active)
+            } else {
+                _selectedWorkspaceSession = State(initialValue: active)
+            }
+        }
+    }
+
     enum MobileTab: Hashable {
         case workspace
         case chat
         case hosts
         case search
+    }
+
+    private var visibleSession: ScopedSessionID? {
+        switch selectedTab {
+        case .workspace: return selectedWorkspaceSession
+        case .chat: return selectedChatSession
+        case .search: return selectedSearchSession
+        case .hosts: return nil
+        }
+    }
+
+    private func selectFromSidebar(_ session: ScopedSessionID?) {
+        if let session, manager.sessionSummary(for: session)?.sessionKind == .chat {
+            selectedTab = .chat
+            selectedChatSession = session
+        } else {
+            selectedTab = .workspace
+            selectedWorkspaceSession = session
+        }
     }
 
     private var activeRunningSession: ScopedSession? {
@@ -631,11 +709,12 @@ struct AdaptiveMobileRootView: View {
     var body: some View {
         Group {
             if sizeClass == .regular {
-                OverviewWorkspaceView(manager: manager, fixedHostId: nil)
+                OverviewWorkspaceView(manager: manager, fixedHostId: nil, initialSession: visibleSession,
+                                      onSelectionChange: selectFromSidebar)
             } else {
                 mobileTabView
                 .relativityTabBarMinimizeOnScroll()
-                .relativityTabBottomAccessory(isEnabled: activeRunningSession != nil || !manager.hosts.isEmpty) {
+                .relativityTabBottomAccessory(isEnabled: visibleSession == nil && !manager.hosts.isEmpty) {
                     if let active = activeRunningSession {
                         mobileActiveSessionAccessory(active)
                     } else if !manager.hosts.isEmpty {
@@ -709,6 +788,10 @@ struct AdaptiveMobileRootView: View {
                 })
             }
         }
+        .environment(drafts)
+        .onChange(of: manager.allScopedSessions.map(\.id)) { _, ids in
+            drafts.retain(Set(ids))
+        }
     }
 
     @ViewBuilder
@@ -751,35 +834,46 @@ struct AdaptiveMobileRootView: View {
                         Label("Hosts", systemImage: "server.rack")
                     }
                     .tag(MobileTab.hosts)
+                searchTabRoot
+                    .tabItem { Label("Search", systemImage: "magnifyingglass") }
+                    .tag(MobileTab.search)
             }
         }
     }
 
     private func workspaceTabRoot(showInlineSearch: Bool) -> some View {
         NavigationStack {
-            SidebarView(
-                manager: manager,
-                selection: $selectedWorkspaceSession,
-                scope: .workspacesOnly,
-                showInlineSearch: showInlineSearch,
-                onNewChat: { activeModal = .newChat },
-                onNewWorkspaceSession: { ws in activeModal = .newWorkspaceSession(ws) },
-                onAddWorkspace: { preferred in activeModal = .addWorkspace(preferredHostId: preferred) },
-                onEditWorkspace: { ws in activeModal = .editWorkspace(ws) },
-                onRenameSession: { sess in renamingSession = sess },
-                onDeleteSession: { sess in deletingSession = sess }
-            )
-            .navigationTitle("Workspace")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .primaryAction) {
-                    Button {
-                        activeModal = .addWorkspace(preferredHostId: nil)
-                    } label: {
-                        Image(systemName: "folder.badge.plus")
-                            .font(.system(size: 16, weight: .medium))
+            Group {
+                if manager.hosts.isEmpty {
+                    PairingWelcomeView { activeModal = .pairHost }
+                        .navigationTitle("Workspace")
+                        .navigationBarTitleDisplayMode(.inline)
+                } else {
+                    SidebarView(
+                        manager: manager,
+                        selection: $selectedWorkspaceSession,
+                        scope: .workspacesOnly,
+                        showInlineSearch: showInlineSearch,
+                        onNewChat: { activeModal = .newChat },
+                        onNewWorkspaceSession: { ws in activeModal = .newWorkspaceSession(ws) },
+                        onAddWorkspace: { preferred in activeModal = .addWorkspace(preferredHostId: preferred) },
+                        onEditWorkspace: { ws in activeModal = .editWorkspace(ws) },
+                        onRenameSession: { sess in renamingSession = sess },
+                        onDeleteSession: { sess in deletingSession = sess }
+                    )
+                    .navigationTitle("Workspace")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .primaryAction) {
+                            Button {
+                                activeModal = .addWorkspace(preferredHostId: nil)
+                            } label: {
+                                Image(systemName: "folder.badge.plus")
+                                    .font(.system(size: 16, weight: .medium))
+                            }
+                            .accessibilityLabel("Add Workspace")
+                        }
                     }
-                    .accessibilityLabel("Add Workspace")
                 }
             }
             .navigationDestination(item: $selectedWorkspaceSession) { sid in
@@ -790,29 +884,38 @@ struct AdaptiveMobileRootView: View {
 
     private func chatTabRoot(showInlineSearch: Bool) -> some View {
         NavigationStack {
-            SidebarView(
-                manager: manager,
-                selection: $selectedChatSession,
-                scope: .chatsOnly,
-                showInlineSearch: showInlineSearch,
-                onNewChat: { activeModal = .newChat },
-                onNewWorkspaceSession: { ws in activeModal = .newWorkspaceSession(ws) },
-                onAddWorkspace: { preferred in activeModal = .addWorkspace(preferredHostId: preferred) },
-                onEditWorkspace: { ws in activeModal = .editWorkspace(ws) },
-                onRenameSession: { sess in renamingSession = sess },
-                onDeleteSession: { sess in deletingSession = sess }
-            )
-            .navigationTitle("Chat")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .primaryAction) {
-                    Button {
-                        activeModal = .newChat
-                    } label: {
-                        Image(systemName: "plus")
-                            .font(.system(size: 16, weight: .semibold))
+            Group {
+                if manager.hosts.isEmpty {
+                    PairingWelcomeView { activeModal = .pairHost }
+                        .navigationTitle("Chat")
+                        .navigationBarTitleDisplayMode(.inline)
+                } else {
+                    SidebarView(
+                        manager: manager,
+                        selection: $selectedChatSession,
+                        scope: .chatsOnly,
+                        showInlineSearch: showInlineSearch,
+                        onNewChat: { activeModal = .newChat },
+                        onNewWorkspaceSession: { ws in activeModal = .newWorkspaceSession(ws) },
+                        onAddWorkspace: { preferred in activeModal = .addWorkspace(preferredHostId: preferred) },
+                        onEditWorkspace: { ws in activeModal = .editWorkspace(ws) },
+                        onRenameSession: { sess in renamingSession = sess },
+                        onDeleteSession: { sess in deletingSession = sess }
+                    )
+                    .navigationTitle("Chat")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .primaryAction) {
+                            Button {
+                                activeModal = .newChat
+                            } label: {
+                                Image(systemName: "plus")
+                                    .font(.system(size: 16, weight: .semibold))
+                            }
+                            .keyboardShortcut("n", modifiers: .command)
+                            .accessibilityLabel("New Chat")
+                        }
                     }
-                    .accessibilityLabel("New Chat")
                 }
             }
             .navigationDestination(item: $selectedChatSession) { sid in
@@ -869,6 +972,7 @@ struct AdaptiveMobileRootView: View {
                 }
             }
         )
+        .id(sid)
         .toolbar(.hidden, for: .tabBar)
         .sheet(isPresented: $showDiffSheet) {
             if let summary = manager.sessionSummary(for: sid) {
@@ -884,7 +988,7 @@ struct AdaptiveMobileRootView: View {
                         }
                     }
                 }
-                .presentationDetents([.large])
+                .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
             }
         }

@@ -1,9 +1,9 @@
-#if os(macOS)
+#if os(macOS) || os(iOS)
   import SwiftUI
   import WebKit
 
   /// The parent keys this view by ScopedSessionID. A detached page cannot send actions.
-  public struct TranscriptWebView: NSViewRepresentable {
+  @MainActor public struct TranscriptWebView {
     @Environment(\.colorScheme) private var scheme
     let entries: [ConversationTimelineEntry]
     let scale: CGFloat
@@ -36,27 +36,30 @@
 
     public func makeCoordinator() -> TranscriptBridge { TranscriptBridge(self) }
 
-    public func makeNSView(context: Context) -> WKWebView {
+    private func makeWebView(_ coordinator: TranscriptBridge) -> WKWebView {
       let config = WKWebViewConfiguration()
       config.websiteDataStore = .nonPersistent()
       let view = WKWebView(frame: .zero, configuration: config)
-      mount(view, coordinator: context.coordinator)
+      mount(view, coordinator: coordinator)
       return view
     }
 
     func mount(_ view: WKWebView, coordinator: TranscriptBridge) {
       view.configuration.userContentController.add(coordinator, name: "transcript")
       view.navigationDelegate = coordinator
-      view.underPageBackgroundColor = .windowBackgroundColor
+      #if os(macOS)
+        view.underPageBackgroundColor = .windowBackgroundColor
+      #else
+        view.scrollView.keyboardDismissMode = .interactive
+        view.scrollView.contentInsetAdjustmentBehavior = .never
+        view.isOpaque = false
+        view.backgroundColor = .clear
+      #endif
       coordinator.web = view
       coordinator.load()
     }
 
-    public func updateNSView(_ view: WKWebView, context: Context) {
-      context.coordinator.update(self, dark: scheme == .dark)
-    }
-
-    public static func dismantleNSView(_ view: WKWebView, coordinator: TranscriptBridge) {
+    private static func detach(_ view: WKWebView, coordinator: TranscriptBridge) {
       view.configuration.userContentController.removeScriptMessageHandler(forName: "transcript")
       view.navigationDelegate = nil
       coordinator.web = nil
@@ -229,4 +232,33 @@
       }
     }
   }
+  #if os(macOS)
+    extension TranscriptWebView: NSViewRepresentable {
+      public func makeNSView(context: Context) -> WKWebView {
+        makeWebView(context.coordinator)
+      }
+
+      public func updateNSView(_ view: WKWebView, context: Context) {
+        context.coordinator.update(self, dark: scheme == .dark)
+      }
+
+      public static func dismantleNSView(_ view: WKWebView, coordinator: TranscriptBridge) {
+        detach(view, coordinator: coordinator)
+      }
+    }
+  #else
+    extension TranscriptWebView: UIViewRepresentable {
+      public func makeUIView(context: Context) -> WKWebView {
+        makeWebView(context.coordinator)
+      }
+
+      public func updateUIView(_ view: WKWebView, context: Context) {
+        context.coordinator.update(self, dark: scheme == .dark)
+      }
+
+      public static func dismantleUIView(_ view: WKWebView, coordinator: TranscriptBridge) {
+        detach(view, coordinator: coordinator)
+      }
+    }
+  #endif
 #endif

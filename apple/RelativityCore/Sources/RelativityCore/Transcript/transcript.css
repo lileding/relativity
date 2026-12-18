@@ -70,3 +70,10 @@ details details summary { padding: 6px 12px; }
 @media (max-width: 600px) { main { padding: 14px 16px; } }
 footer:not(:empty) { max-width: 800px; padding: 0 24px 12px; margin: auto; font-size: .88rem; color: var(--muted); }
 @media (prefers-contrast: more) { :root { --muted: var(--ink); --line: currentColor; } }
+@media (any-pointer: coarse) {
+    html { -webkit-text-size-adjust: 100%; }
+    button, summary { box-sizing: border-box; min-height: 44px; min-width: 44px; touch-action: manipulation; }
+    summary, details details summary { padding-block: 11px; }
+    figcaption { padding-block: 0; }
+    .activity button { margin: 4px; }
+}

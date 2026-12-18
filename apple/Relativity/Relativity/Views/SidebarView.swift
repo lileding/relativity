@@ -230,6 +230,7 @@ struct SidebarView: View {
                         actionHelp: "New Global Chat",
                         onAction: onNewChat
                     )
+                    .keyboardShortcut("n", modifiers: .command)
                 }
                 #else
                 SidebarSectionHeader(
@@ -611,7 +612,7 @@ private struct SectionHeaderButton: View {
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(isHovered ? .primary : .secondary)
                 #if os(iOS)
-                .frame(width: 30, height: 28)
+                .frame(width: 44, height: 44)
                 #else
                 .frame(width: 24, height: 24)
                 #endif
@@ -655,6 +656,7 @@ private struct SidebarRowActionButton: View {
                 .frame(width: 30, height: 30)
                 .foregroundStyle(.primary.opacity(isDisabled ? 0.35 : 0.78))
                 .background(Color.primary.opacity(0.08), in: Circle())
+                .frame(width: 44, height: 44)
                 .contentShape(Circle())
                 #endif
                 .opacity(isDisabled ? 0.45 : 1)
@@ -886,11 +888,13 @@ private struct WorkspaceHeaderRow: View {
                             #if os(macOS)
                             .font(.system(size: 13 * sidebarScale, weight: .medium))
                             .foregroundStyle(isHostOnline ? .primary : .secondary)
+                            .lineLimit(nil)
                             #else
-                            .font(.system(size: 15.5, weight: .semibold))
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
                             .foregroundStyle(isHostOnline ? Color.primary : Color.primary.opacity(0.84))
                             #endif
-                            .lineLimit(nil)
                             .multilineTextAlignment(.leading)
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -949,23 +953,13 @@ private struct WorkspaceHeaderRow: View {
                 .padding(.trailing, -6)
             }
             #else
-            HStack(spacing: 4) {
-                if let onEditWorkspace {
-                    SidebarRowActionButton(
-                        symbol: "pencil",
-                        label: "Edit Workspace",
-                        helpText: "Edit Workspace...",
-                        action: onEditWorkspace
-                    )
-                }
-                SidebarRowActionButton(
-                    symbol: "plus",
-                    label: "New Conversation",
-                    helpText: "New Conversation",
-                    isDisabled: !isHostOnline,
-                    action: onNewSession
-                )
-            }
+            SidebarRowActionButton(
+                symbol: "plus",
+                label: "New Conversation",
+                helpText: "New Conversation",
+                isDisabled: !isHostOnline,
+                action: onNewSession
+            )
             #endif
         }
         #if os(macOS)

@@ -13,15 +13,9 @@ let package = Package(
             targets: ["RelativityCore"]
         )
     ],
-    dependencies: [
-        .package(url: "https://github.com/gonzalezreal/swift-markdown-ui.git", exact: "2.4.1")
-    ],
     targets: [
         .target(
             name: "RelativityCore",
-            dependencies: [
-                .product(name: "MarkdownUI", package: "swift-markdown-ui")
-            ],
             resources: [.copy("Transcript")]
         ),
         .testTarget(

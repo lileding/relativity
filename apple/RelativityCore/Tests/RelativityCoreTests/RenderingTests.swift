@@ -1,8 +1,4 @@
 import XCTest
-import SwiftUI
-#if os(macOS)
-import AppKit
-#endif
 @testable import RelativityCore
 
 final class RenderingTests: XCTestCase {
@@ -120,58 +116,7 @@ final class RenderingTests: XCTestCase {
         XCTAssertEqual(run1Updated.completedToolCount, 29)
     }
 
-    func testGFMTableParserPreservesAlignmentsAndEscapedPipes() {
-        let md = """
-        | Interface | Purpose | Metric |
-        | :--- | :---: | ---: |
-        | `en0` | Primary LAN \\| Wi-Fi | 1500 |
-        | `utun8` | Tunnel `a|b` | 1280 |
-        """
-        let parsed = GFMTableParser.parse(md)
-        XCTAssertEqual(parsed?.alignments, [.leading, .center, .trailing])
-        XCTAssertEqual(parsed?.rowCount, 3)
-        XCTAssertEqual(parsed?.rows[1], ["`en0`", "Primary LAN | Wi-Fi", "1500"])
-        XCTAssertEqual(parsed?.rows[2], ["`utun8`", "Tunnel `a|b`", "1280"])
-    }
-
-    @MainActor
-    func testTranscriptMarkdownHostsMultilineTableWithoutRowCollapse() {
-        let md = """
-        ## Driver Architecture
-
-        | Layer | Key Files | Responsibilities |
-        | :--- | :--- | :--- |
-        | Device Lifecycle | `nvgpu_device.c`, `nvgpu_chip.c`, `nvgpu_unload.c`, `nvgpu_intr.c` | Binds vgapci child DRM device; executes staged async boot sequence across BAR, firmware, GSP, and MSI interrupt handlers without blocking caller threads. |
-        | GSP-RM Backend (`nvgsp_*`) | `nvgsp_boot.c`, `nvgsp_rpc.c`, `nvgsp_vram.c`, `nvgsp_vmm.c`, `nvgsp_channel.c` | Manages RISC-V GSP firmware lifecycle, WPR/libOS bootstrapping, shared RPC queues, VRAM allocation, and channel command submission. |
-        | Services & Scheduling | `nvgpu_future.h`, `nvgpu_sched.c`, `nvgpu_proc.c`, `nvgpu_vm.c`, `nvgpu_bo.c`, `nvgpu_ttm.c` | Implements GPU virtual memory page tables, GEM buffer objects, timeline sync objects, and asynchronous kthread command scheduling. |
-        | DRM / KMS & ABI | `nvdrm_drv.c`, `nvdrm_ioctl.c`, `nvgpu_syscall.c`, `nvdrm_sync.c`, `nvdrm_prime.c`, `nvgpu_display.c` | Exposes Nouveau-compatible userspace IOCTLs, VM_BIND execution, PRIME dma-buf sharing, and atomic display KMS modesetting. |
-
-        ```c
-        int nvgpu_attach(device_t dev) {
-            return 0;
-        }
-        ```
-        """
-        let view = TranscriptMarkdown(text: md) { _ in }
-        XCTAssertEqual(view.text, md)
-
-        #if os(macOS)
-        let desktopHost = NSHostingView(
-            rootView: view.frame(width: 712, alignment: .leading)
-        )
-        desktopHost.frame = NSRect(x: 0, y: 0, width: 712, height: 1200)
-        desktopHost.layoutSubtreeIfNeeded()
-        // 5 wrapped rows (1 header + 4 long multi-line body rows) + heading + code block must exceed 360 pt.
-        XCTAssertGreaterThan(desktopHost.fittingSize.height, 360)
-
-        let narrowHost = NSHostingView(
-            rootView: view.frame(width: 320, alignment: .leading)
-        )
-        narrowHost.frame = NSRect(x: 0, y: 0, width: 320, height: 1400)
-        narrowHost.layoutSubtreeIfNeeded()
-        XCTAssertGreaterThan(narrowHost.fittingSize.height, 360)
-        #endif
-
+    func testReadableStepTitlePreservesRelativePath() {
         let readItem = TimelineItem(
             id: "r1",
             role: .tool,
@@ -364,34 +309,5 @@ final class RenderingTests: XCTestCase {
                Answer: Skipped
             """
         )
-    }
-
-    @MainActor
-    func testTranscriptMarkdownEquatableRespectsFontScaleAndScalesHeight() {
-        let md = """
-        ## Scaling Verification
-
-        | Column A | Column B |
-        | :--- | :--- |
-        | First item with enough text to wrap cleanly | Second column details for sizing checks |
-        """
-        let baseView = TranscriptMarkdown(text: md, fontScale: 1.0) { _ in }
-        let sameScale = TranscriptMarkdown(text: md, fontScale: 1.0) { _ in }
-        let largerView = TranscriptMarkdown(text: md, fontScale: 1.4) { _ in }
-
-        XCTAssertEqual(baseView, sameScale)
-        XCTAssertNotEqual(baseView, largerView)
-
-        #if os(macOS)
-        let baseHost = NSHostingView(rootView: baseView.frame(width: 712, alignment: .leading))
-        baseHost.frame = NSRect(x: 0, y: 0, width: 712, height: 800)
-        baseHost.layoutSubtreeIfNeeded()
-
-        let largerHost = NSHostingView(rootView: largerView.frame(width: 712, alignment: .leading))
-        largerHost.frame = NSRect(x: 0, y: 0, width: 712, height: 800)
-        largerHost.layoutSubtreeIfNeeded()
-
-        XCTAssertGreaterThan(largerHost.fittingSize.height, baseHost.fittingSize.height)
-        #endif
     }
 }

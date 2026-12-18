@@ -36,3 +36,16 @@ npm install --ignore-scripts markdown-it@14.1.1 highlight.js@11.11.1 esbuild@0.2
     echo 'window.hljs = hljs'
 } | node_modules/.bin/esbuild --bundle --minify --outfile=highlight.min.js
 ```
+
+## iPhone 和 iPad 对话回归检查
+
+在 Debug 模拟器中给 Relativity 添加启动参数 `-relativity-preview`，直接进入隔离的
+VM fault review 会话。预览使用内存中的主机和会话数据，不连接实际主机。
+关闭启动参数后再测试真实配对和收发消息。
+
+- 两端切换浅色、深色和动态字体。检查中文、代码高亮、横向滚动、表格及复制操作。
+- 无配对信息时，工作区和聊天页提供直接配对入口。iPhone 会话内隐藏底栏。返回后检查工作区、聊天、主机和搜索。Diff 从底部展开。
+- iPad 在侧栏选择会话。用 ⌘K 切换，⌘D 展开和收起 Diff，⌘N 新建聊天。
+  输入文字、添加附件，切到另一会话再返回，调整分屏宽度，检查草稿仍在对应会话。
+- 用 ⌘Return 发送，预览发送失败时应恢复内容。在测试主机用 ⌘. 停止生成。
+- 连接测试主机验证配对、模型切换、问题回答、跨设备审批、文件查看和断线后重连。

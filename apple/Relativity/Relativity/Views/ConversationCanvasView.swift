@@ -14,23 +14,22 @@ struct ConversationCanvasView: View {
     var onRenameSession: (() -> Void)? = nil
     var onDeleteSession: (() -> Void)? = nil
 
-    @Environment(\.relativityFontScale) private var fontScale
-    #if os(macOS)
     @Environment(\.colorScheme) private var colorScheme
+    #if os(macOS)
+    @Environment(\.relativityFontScale) private var fontScale
+    @State private var draft = ComposerDraft()
     @AppStorage(RelativityFontScale.storageKey) private var storedFontScale: Double = RelativityFontScale.defaultScale
+    #else
+    @Environment(MobileDrafts.self) private var drafts
+    private var draft: ComposerDraft { drafts[scopedId] }
+    @Environment(\.openURL) private var openURL
+    @ScaledMetric(relativeTo: .body) private var fontScale: CGFloat = 16.0 / 15.0
     #endif
 
     @State private var actionError: String?
-    #if os(macOS)
     @State private var jump = 0
     @State private var question: AskQuestionPrompt?
     @State private var file: ReadFileResponse?
-    #else
-    @State private var expandedRunIds: Set<String> = []
-    @State private var expandedStepIds: Set<String> = []
-    @State private var lastProgrammaticScrollAt: Date = .distantPast
-
-    #endif
     @State private var isPinnedToBottom = true
 
     private var summary: SessionSummary? {
@@ -65,13 +64,18 @@ struct ConversationCanvasView: View {
         return hostName
     }
 
-    #if os(macOS)
     private func handleAction(_ action: TranscriptWebView.Action) {
         switch action {
         case .pinned(let pinned): isPinnedToBottom = pinned
         case .copy(let text): PlatformClipboard.copy(text)
         case .link(let url):
+            #if os(macOS)
             if !NSWorkspace.shared.open(url) { actionError = "Could not open link." }
+            #else
+            openURL(url) { accepted in
+                if !accepted { actionError = "Could not open link." }
+            }
+            #endif
         case .diff: onToggleDiff?()
         case .question(let prompt): question = prompt
         case .error(let message): actionError = message
@@ -111,7 +115,13 @@ struct ConversationCanvasView: View {
                     }
                 }
             }
-            .padding().frame(width: 560, height: 450)
+            .padding()
+            #if os(macOS)
+            .frame(width: 560, height: 450)
+            #else
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+            #endif
         }
         .sheet(isPresented: Binding(get: { file != nil }, set: { if !$0 { file = nil } })) {
             if let file {
@@ -125,7 +135,13 @@ struct ConversationCanvasView: View {
                     ScrollView([.horizontal, .vertical]) {
                         Text(verbatim: file.content).font(.system(.body, design: .monospaced)).textSelection(.enabled)
                     }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                }.padding().frame(minWidth: 620, minHeight: 460)
+                }
+                .padding()
+                #if os(macOS)
+                .frame(minWidth: 620, minHeight: 460)
+                #else
+                .presentationDragIndicator(.visible)
+                #endif
             }
         }
     }
@@ -134,96 +150,10 @@ struct ConversationCanvasView: View {
         case alreadyAnswered
         var errorDescription: String? { "This question is no longer active." }
     }
-    #else
-    private var scrollFollowToken: String {
-        let last = items.last
-        return "\(items.count):\(last?.lastSeq ?? 0):\(last?.text.count ?? 0)"
-    }
-
-    #endif
 
     private var canvasBackgroundColor: Color {
-        #if os(macOS)
-        return colorScheme == .dark ? Color(red: 21 / 255, green: 22 / 255, blue: 25 / 255) : .white
-        #else
-        return Color(uiColor: .systemBackground)
-        #endif
+        colorScheme == .dark ? Color(red: 21 / 255, green: 22 / 255, blue: 25 / 255) : .white
     }
-
-    #if os(iOS)
-    private var transcript: some View {
-        let entries = projectedEntries
-
-        return ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    if entries.isEmpty {
-                        ContentUnavailableView(
-                            "Ready",
-                            systemImage: "sparkles",
-                            description: Text(summary?.cwd ?? "Start a turn below.")
-                        )
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, 48)
-                    } else {
-                        ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
-                            let topGap = topSpacing(at: index, in: entries)
-                            let isTrailingRun = index == entries.count - 1
-
-                            entryView(
-                                entry,
-                                isTrailingRun: isTrailingRun
-                            )
-                            .padding(.top, topGap)
-                        }
-                    }
-
-                    Color.clear
-                        .frame(height: 16)
-                        .id("BOTTOM_ANCHOR")
-                        .onAppear {
-                            isPinnedToBottom = true
-                        }
-                        .onDisappear {
-                            if #unavailable(iOS 18.0, macOS 15.0) {
-                                if Date().timeIntervalSince(lastProgrammaticScrollAt) > 0.35 {
-                                    isPinnedToBottom = false
-                                }
-                            }
-                        }
-                }
-                .frame(maxWidth: RelativityLayout.transcriptMaxWidth, alignment: .leading)
-                .padding(.horizontal, RelativityLayout.transcriptHorizontalPadding)
-                .padding(.top, 16)
-                .frame(maxWidth: .infinity, alignment: .center)
-            }
-            .relativityAutomaticScrollEdges(.top)
-            .relativitySoftScrollEdges(.bottom)
-            .relativityBottomPinDetector { nearBottom in
-                if nearBottom {
-                    if !isPinnedToBottom {
-                        isPinnedToBottom = true
-                    }
-                } else if Date().timeIntervalSince(lastProgrammaticScrollAt) > 0.35 {
-                    if isPinnedToBottom {
-                        isPinnedToBottom = false
-                    }
-                }
-            }
-            .onChange(of: scrollFollowToken) { _, _ in
-                guard isPinnedToBottom else { return }
-                lastProgrammaticScrollAt = Date()
-                withAnimation(.easeOut(duration: 0.15)) {
-                    proxy.scrollTo("BOTTOM_ANCHOR", anchor: .bottom)
-                }
-            }
-            .safeAreaInset(edge: .top, spacing: 0) { offlineNotice }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                composerContent { proxy.scrollTo("BOTTOM_ANCHOR", anchor: .bottom) }
-            }
-        }
-    }
-    #endif
 
     @ViewBuilder
     private var offlineNotice: some View {
@@ -242,21 +172,14 @@ struct ConversationCanvasView: View {
         }
     }
 
-    private func composerContent(jumpToLatest: (() -> Void)? = nil) -> some View {
+    private func composerContent() -> some View {
         VStack(spacing: 8) {
             if !isPinnedToBottom && !items.isEmpty {
                 HStack {
                     Spacer()
                     Button {
                         isPinnedToBottom = true
-                        #if os(macOS)
                         jump += 1
-                        #else
-                        lastProgrammaticScrollAt = Date()
-                        withAnimation(.easeOut(duration: 0.2)) {
-                            jumpToLatest?()
-                        }
-                        #endif
                     } label: {
                         Label("Jump to latest", systemImage: "arrow.down")
                             #if os(macOS)
@@ -283,7 +206,7 @@ struct ConversationCanvasView: View {
                     .relativityGlassCard(cornerRadius: 12, tint: .red.opacity(0.15))
             }
 
-            ComposerBarView(manager: manager, scopedId: scopedId, summary: summary)
+            ComposerBarView(draft: draft, manager: manager, scopedId: scopedId, summary: summary)
         }
         .frame(maxWidth: RelativityLayout.transcriptMaxWidth)
         .padding(.horizontal, RelativityLayout.transcriptHorizontalPadding)
@@ -294,14 +217,6 @@ struct ConversationCanvasView: View {
 
     var body: some View {
         transcript
-        #if os(iOS)
-        .overlay(alignment: .top) {
-            if #unavailable(iOS 26.0) {
-                TopTitleBarBlurBackdrop()
-                    .allowsHitTesting(false)
-            }
-        }
-        #endif
         .background {
             canvasBackgroundColor
                 .ignoresSafeArea()
@@ -321,6 +236,7 @@ struct ConversationCanvasView: View {
                         Button(action: onToggleDiff) {
                             Label("Diff", systemImage: "sidebar.right")
                         }
+                        .keyboardShortcut("d", modifiers: .command)
                         .disabled(!isHostOnline)
                     }
                 }
@@ -355,6 +271,9 @@ struct ConversationCanvasView: View {
                 Button(action: onToggleDiff) {
                     Label("Diff", systemImage: "sidebar.right")
                 }
+                #if os(iOS)
+                .keyboardShortcut("d", modifiers: .command)
+                #endif
                 .help("Toggle Diff Inspector")
                 .disabled(!isHostOnline)
             }
@@ -432,573 +351,7 @@ struct ConversationCanvasView: View {
         }
     }
 
-    #if os(iOS)
-    private func topSpacing(at index: Int, in entries: [ConversationTimelineEntry]) -> CGFloat {
-        guard index > 0 else { return 0 }
-        let current = entries[index]
-        let previous = entries[index - 1]
-        if case .message(let msg) = current, msg.role == .user {
-            return 24
-        }
-        if case .activityRun = previous, case .message(let msg) = current, msg.role == .assistant {
-            return 12
-        }
-        return 12
-    }
-
-    @ViewBuilder
-    private func entryView(_ entry: ConversationTimelineEntry, isTrailingRun: Bool) -> some View {
-        switch entry {
-        case .message(let item):
-            MessageEntryRow(item: item, fontScale: fontScale)
-                .equatable()
-        case .activityRun(let run):
-            ActivityRunView(
-                run: run,
-                isTrailingRun: isTrailingRun,
-                runState: summary?.runState ?? .idle,
-                pendingApprovalCount: summary?.pendingApprovalCount ?? 0,
-                isHostOnline: isHostOnline,
-                isExpanded: runExpansionBinding(for: run.id),
-                expandedStepIds: $expandedStepIds
-            )
-        case .questionPrompt(let prompt):
-            AskQuestionCardView(
-                prompt: prompt,
-                isHostOnline: isHostOnline
-            ) { answerText in
-                try await manager.sendPrompt(to: scopedId, text: answerText)
-            }
-            .id(prompt.id)
-        }
-    }
-
-    private func runExpansionBinding(for runId: String) -> Binding<Bool> {
-        Binding(
-            get: { expandedRunIds.contains(runId) },
-            set: { expanded in
-                if expanded {
-                    expandedRunIds.insert(runId)
-                } else {
-                    expandedRunIds.remove(runId)
-                }
-            }
-        )
-    }
-    #endif
 }
-
-#if os(iOS)
-private struct TopTitleBarBlurBackdrop: View {
-    var body: some View {
-        Rectangle()
-            .fill(.ultraThinMaterial)
-            .mask(
-                LinearGradient(
-                    stops: [
-                        .init(color: .black, location: 0.0),
-                        .init(color: .black, location: 0.72),
-                        .init(color: .black.opacity(0.55), location: 0.88),
-                        .init(color: .clear, location: 1.0)
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-            )
-            #if os(macOS)
-            .overlay(alignment: .bottom) {
-                Rectangle()
-                    .fill(Color.primary.opacity(0.06))
-                    .frame(height: 0.5)
-                    .padding(.bottom, 12)
-            }
-            .frame(height: 62)
-            #else
-            .frame(height: 96)
-            #endif
-            .ignoresSafeArea(.container, edges: .top)
-    }
-}
-
-private struct MessageEntryRow: View, Equatable {
-    let item: TimelineItem
-    let fontScale: CGFloat
-
-    static func == (lhs: MessageEntryRow, rhs: MessageEntryRow) -> Bool {
-        lhs.item.id == rhs.item.id
-            && lhs.item.role == rhs.item.role
-            && lhs.item.text == rhs.item.text
-            && Int((lhs.fontScale * 100).rounded()) == Int((rhs.fontScale * 100).rounded())
-    }
-
-    var body: some View {
-        switch item.role {
-        case .user:
-            HStack {
-                Spacer(minLength: 0)
-                Text(item.text)
-                    #if os(macOS)
-                    .font(.system(size: 15 * fontScale))
-                    .lineSpacing(3 * fontScale)
-                    #else
-                    .font(.body)
-                    #endif
-                    .textSelection(.enabled)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .frame(maxWidth: RelativityLayout.maxUserBubbleWidth, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .background(
-                        Color.accentColor.opacity(0.12),
-                        in: RoundedRectangle(
-                            cornerRadius: RelativityLayout.userBubbleCornerRadius,
-                            style: .continuous
-                        )
-                    )
-            }
-
-        case .assistant:
-            MarkdownContentView(text: item.text, fontScale: fontScale)
-                .equatable()
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-        case .system:
-            Text(item.text)
-                #if os(macOS)
-                .font(.system(size: 12 * fontScale))
-                #else
-                .font(.caption)
-                #endif
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .center)
-                .padding(.vertical, 4)
-
-        case .thought, .tool:
-            EmptyView()
-        }
-    }
-}
-
-private struct ActivityRunView: View {
-    @Environment(\.displayScale) private var displayScale
-    @Environment(\.relativityFontScale) private var fontScale
-
-    let run: ActivityRun
-    let isTrailingRun: Bool
-    let runState: SessionRunState
-    let pendingApprovalCount: Int
-    let isHostOnline: Bool
-    @Binding var isExpanded: Bool
-    @Binding var expandedStepIds: Set<String>
-
-    private var isLiveRun: Bool {
-        isTrailingRun && (runState == .running || runState == .waitingApproval || pendingApprovalCount > 0)
-    }
-
-    private var isWaitingApproval: Bool {
-        isTrailingRun && (runState == .waitingApproval || pendingApprovalCount > 0)
-    }
-
-    private var isLiveWorking: Bool {
-        isTrailingRun && isHostOnline && runState == .running && !isWaitingApproval
-    }
-
-    private var stepWord: String {
-        run.stepCount == 1 ? "step" : "steps"
-    }
-
-    private var primarySummaryText: String {
-        if isWaitingApproval {
-            return "Approval needed"
-        }
-        if isTrailingRun && !isHostOnline && runState == .running {
-            if let last = run.latestActiveItem {
-                let (title, _) = ConversationTimeline.readableStepTitle(for: last)
-                return "Offline · \(title)"
-            }
-            return "Offline · \(run.stepCount) \(stepWord)"
-        }
-        if isLiveWorking {
-            if run.activeToolCount > 0, let active = run.latestActiveItem {
-                let (title, _) = ConversationTimeline.readableStepTitle(for: active)
-                return "Working · \(title)"
-            }
-            if run.items.last?.role == .thought {
-                return "Thinking..."
-            }
-            let done = run.completedToolCount
-            if done > 0 {
-                return "Working · \(done) \(done == 1 ? "step" : "steps") finished"
-            }
-            return "Working..."
-        }
-        if isTrailingRun && runState == .crashed {
-            return "Interrupted · \(run.stepCount) \(stepWord)"
-        }
-        if run.failedToolCount > 0 {
-            return "\(run.stepCount) \(stepWord) · \(run.failedToolCount) failed"
-        }
-        return "\(run.stepCount) \(stepWord)"
-    }
-
-    private var activeSubtitleText: String? {
-        guard isLiveWorking || isWaitingApproval else { return nil }
-        let tools = run.toolItems
-        guard !tools.isEmpty else { return nil }
-        var parts: [String] = []
-        if run.completedToolCount > 0 {
-            parts.append("\(run.completedToolCount) finished")
-        }
-        if run.activeToolCount > 0 {
-            parts.append("\(run.activeToolCount) active")
-        }
-        if run.failedToolCount > 0 {
-            parts.append("\(run.failedToolCount) failed")
-        }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
-    }
-
-    private var hairlineWidth: CGFloat {
-        1.0 / max(displayScale, 1.0)
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Button {
-                withAnimation(.easeOut(duration: 0.16)) {
-                    isExpanded.toggle()
-                }
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.tertiary)
-                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
-                        .frame(width: 12)
-
-                    leadingStatusIcon
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(primarySummaryText)
-                            #if os(macOS)
-                            .font(.system(size: 13 * fontScale, weight: isLiveWorking || isWaitingApproval ? .medium : .regular))
-                            #else
-                            .font(.subheadline.weight(isLiveWorking || isWaitingApproval ? .medium : .regular))
-                            #endif
-                            .foregroundStyle(isWaitingApproval ? AnyShapeStyle(.orange) : (isLiveWorking ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary)))
-                            .lineLimit(1)
-
-                        if let subtitle = activeSubtitleText {
-                            Text(subtitle)
-                                #if os(macOS)
-                                .font(.system(size: 11 * fontScale))
-                                #else
-                                .font(.caption)
-                                #endif
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                    }
-
-                    Spacer(minLength: 8)
-
-                    if isLiveWorking, let startedAt = run.startedAt {
-                        LiveElapsedView(startedAt: startedAt)
-                    } else if run.failedToolCount > 0 && !isLiveWorking {
-                        Image(systemName: "exclamationmark.circle")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.red.opacity(0.85))
-                    }
-                }
-                .padding(.vertical, 5)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            if isExpanded {
-                HStack(alignment: .top, spacing: 10) {
-                    Rectangle()
-                        .fill(Color.primary.opacity(0.12))
-                        .frame(width: hairlineWidth)
-                        .padding(.leading, 5)
-
-                    VStack(alignment: .leading, spacing: 0) {
-                        ForEach(run.items) { step in
-                            ActivityStepView(
-                                item: step,
-                                isLiveSession: isLiveRun && isHostOnline,
-                                isExpanded: stepExpansionBinding(for: step.id)
-                            )
-                        }
-                    }
-                }
-                .padding(.bottom, 4)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var leadingStatusIcon: some View {
-        if isWaitingApproval {
-            Image(systemName: "hand.raised.fill")
-                .font(.system(size: 12))
-                .foregroundStyle(.orange)
-        } else if isLiveWorking {
-            ProgressView()
-                .controlSize(.mini)
-        } else if isTrailingRun && !isHostOnline && runState == .running {
-            Image(systemName: "wifi.slash")
-                .font(.system(size: 11))
-                .foregroundStyle(.orange)
-        } else if isTrailingRun && runState == .crashed {
-            Image(systemName: "exclamationmark.triangle")
-                .font(.system(size: 11))
-                .foregroundStyle(.red)
-        }
-    }
-
-    private func stepExpansionBinding(for stepId: String) -> Binding<Bool> {
-        Binding(
-            get: { expandedStepIds.contains(stepId) },
-            set: { expanded in
-                if expanded {
-                    expandedStepIds.insert(stepId)
-                } else {
-                    expandedStepIds.remove(stepId)
-                }
-            }
-        )
-    }
-}
-
-private struct LiveElapsedView: View {
-    let startedAt: Date
-
-    var body: some View {
-        TimelineView(.periodic(from: startedAt, by: 1.0)) { context in
-            let elapsed = max(0, Int(context.date.timeIntervalSince(startedAt)))
-            Text(formatElapsed(elapsed))
-                #if os(macOS)
-                .font(.system(size: 11, design: .monospaced))
-                #else
-                .font(.caption.monospacedDigit())
-                #endif
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    private func formatElapsed(_ seconds: Int) -> String {
-        let hrs = seconds / 3600
-        let mins = (seconds % 3600) / 60
-        let secs = seconds % 60
-        if hrs > 0 {
-            return String(format: "%d:%02d:%02d", hrs, mins, secs)
-        }
-        return String(format: "%d:%02d", mins, secs)
-    }
-}
-
-private struct ActivityStepView: View {
-    @Environment(\.displayScale) private var displayScale
-    @Environment(\.relativityFontScale) private var fontScale
-
-    let item: TimelineItem
-    let isLiveSession: Bool
-    @Binding var isExpanded: Bool
-
-    private var stepInfo: (title: String, detail: String?) {
-        ConversationTimeline.readableStepTitle(for: item)
-    }
-
-    private var hasDetails: Bool {
-        if item.role == .thought {
-            return !item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }
-        guard let tc = item.toolCall else { return false }
-        return tc.rawInput != nil || tc.rawOutput != nil || tc.diffText != nil
-    }
-
-    private var stepSymbol: String {
-        if item.role == .thought {
-            return "brain"
-        }
-        guard let tc = item.toolCall else {
-            return "circle"
-        }
-        let kind = tc.kind?.lowercased() ?? ""
-        let name = tc.name.lowercased()
-        if kind == "read" || name.contains("read") || name.contains("view") || (tc.title?.hasPrefix("File ") ?? false) {
-            return "doc.text"
-        }
-        if kind == "edit" || kind == "write" || name.contains("edit") || name.contains("write") || name.contains("replace") {
-            return "pencil"
-        }
-        if kind == "execute" || name.contains("command") || name.contains("bash") || name.contains("shell") || name.contains("exec") {
-            return "terminal"
-        }
-        if kind == "search" || name.contains("search") || name.contains("grep") || name.contains("find") || name.contains("glob") {
-            return "magnifyingglass"
-        }
-        return "wrench"
-    }
-
-    private var hairlineWidth: CGFloat {
-        1.0 / max(displayScale, 1.0)
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .top, spacing: 8) {
-                Image(systemName: stepSymbol)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 16, height: 18)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Button {
-                            guard hasDetails else { return }
-                            withAnimation(.easeOut(duration: 0.14)) {
-                                isExpanded.toggle()
-                            }
-                        } label: {
-                            HStack(spacing: 5) {
-                                Text(stepInfo.title)
-                                    #if os(macOS)
-                                    .font(.system(size: 13 * fontScale, weight: .medium))
-                                    #else
-                                    .font(.callout.weight(.medium))
-                                    #endif
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(1)
-
-                                if hasDetails {
-                                    Image(systemName: "chevron.right")
-                                        .font(.system(size: 9, weight: .semibold))
-                                        .foregroundStyle(.tertiary)
-                                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
-                                }
-                            }
-                        }
-                        .buttonStyle(.plain)
-
-                        Spacer(minLength: 6)
-
-                        stepStatusTrailing
-                    }
-
-                    if let detail = stepInfo.detail, !detail.isEmpty {
-                        Text(detail)
-                            #if os(macOS)
-                            .font(.system(size: 12 * fontScale, design: .monospaced))
-                            #else
-                            .font(.caption.monospaced())
-                            #endif
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
-                            .lineLimit(isExpanded ? nil : 2)
-                    }
-                }
-            }
-
-            if isExpanded {
-                expandedDetailBlock
-                    .padding(.leading, 24)
-            }
-        }
-        .padding(.vertical, 6)
-    }
-
-    @ViewBuilder
-    private var stepStatusTrailing: some View {
-        if let tc = item.toolCall {
-            switch tc.status {
-            case "completed":
-                Image(systemName: "checkmark")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.green)
-                    .accessibilityLabel("Completed")
-            case "failed":
-                HStack(spacing: 4) {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 11))
-                    Text("failed")
-                        .font(.system(size: 11, weight: .medium))
-                }
-                .foregroundStyle(.red)
-            default:
-                if isLiveSession {
-                    HStack(spacing: 4) {
-                        ProgressView()
-                            .controlSize(.mini)
-                        Text(tc.status == "pending" ? "pending" : "running")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.secondary)
-                    }
-                } else {
-                    Text(tc.status)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var expandedDetailBlock: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if item.role == .thought {
-                Text(item.text)
-                    #if os(macOS)
-                    .font(.system(size: 13 * fontScale))
-                    .lineSpacing(2)
-                    #else
-                    .font(.callout)
-                    #endif
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
-            } else if let tc = item.toolCall {
-                if let rawInput = tc.rawInput {
-                    detailSection(label: "Input", text: rawInput.prettyPrinted)
-                }
-                if let rawOutput = tc.rawOutput {
-                    detailSection(label: "Output", text: rawOutput.prettyPrinted)
-                }
-                if let diffText = tc.diffText {
-                    detailSection(label: "Diff", text: diffText)
-                }
-            }
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.primary.opacity(0.04))
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.1), lineWidth: hairlineWidth)
-        )
-    }
-
-    private func detailSection(label: String, text: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(label)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.secondary)
-            ScrollView(.horizontal, showsIndicators: true) {
-                Text(text)
-                    #if os(macOS)
-                    .font(.system(size: 12 * fontScale, design: .monospaced))
-                    .lineSpacing(2)
-                    #else
-                    .font(.caption.monospaced())
-                    #endif
-                    .textSelection(.enabled)
-            }
-        }
-    }
-}
-
-#endif
 
 private struct AskQuestionCardView: View {
     @Environment(\.relativityFontScale) private var fontScale

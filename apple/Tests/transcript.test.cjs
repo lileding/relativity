@@ -75,3 +75,43 @@ test('isolated transcript: rendering, incremental updates, scrolling and actions
   assert.ok(Math.abs(await top()-before)<1, 'upstream edits must preserve the reading position')
   assert.deepEqual(errors,[])
 })
+
+test('touch transcript keeps controls tappable and isolates wide content', async t => {
+  const browser = await chromium.launch({
+    executablePath: process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    chromiumSandbox: true,
+  })
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 320, height: 600 }, hasTouch: true, isMobile: true })
+  await page.addInitScript(() => {
+    window.events = []
+    window.webkit = { messageHandlers: { transcript: { postMessage: event => events.push(event) } } }
+  })
+  await page.goto(pathToFileURL(path.join(__dirname, '../RelativityCore/Sources/RelativityCore/Transcript/index.html')).href)
+  const apply = packet => page.evaluate(message => window.transcript.apply(message), packet)
+  const table = '| Left | Centre | Right |\n| :--- | :---: | ---: |\n| primary \\| alternate | ' + '多行内容'.repeat(15) + ' | 42 |'
+  const text = table + '\n\n```swift\n' + 'let value = 42; '.repeat(18) + '\n```'
+  await apply({ reset:true, dark:true, online:true, entries:[
+    {role:'assistant', id:'msg:a', text},
+    {role:'activity', id:'run:a', steps:[{id:'s1', title:'Read file', text:'ok', status:'completed', path:'a', diff:true}]},
+    {role:'question', id:'ask:1', text:'Continue?'}
+  ]})
+  assert.deepEqual(await page.locator('td').evaluateAll(cells => cells.map(c => c.align)), ['left','center','right'])
+  assert.equal(await page.locator('td').first().textContent(), 'primary | alternate')
+  const height = async () => (await page.locator('tr').last().boundingBox()).height
+  const before = await height()
+  await apply({scale:1.4})
+  assert.ok(await height() > before)
+  await page.locator('summary').first().tap()
+  await page.locator('details details summary').tap()
+  await page.getByText('Open file').tap()
+  await page.getByText('Open diff').tap()
+  await page.getByText('Answer').tap()
+  assert.deepEqual(await page.evaluate(() => events.map(e => e.action).filter(a => /^(open|answer)/.test(a))),
+    ['openFile','openDiff','answerQuestion'])
+  for (const width of [320, 820]) {
+    await page.setViewportSize({width, height:480})
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+    assert.ok(await page.locator('summary,button').evaluateAll(nodes => nodes.every(n => n.offsetHeight >= 44 && n.offsetWidth >= 44)), 'touch targets must be at least 44pt')
+  }
+})

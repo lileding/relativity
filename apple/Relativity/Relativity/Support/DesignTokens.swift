@@ -68,7 +68,6 @@ enum RelativityLayout {
     static let sidebarIdealWidth: CGFloat = 260
     static let sidebarMaxWidth: CGFloat = 340
     static let transcriptMaxWidth: CGFloat = 800
-    static let userBubbleCornerRadius: CGFloat = 14
 
     static var transcriptHorizontalPadding: CGFloat {
         #if os(macOS)
@@ -83,14 +82,6 @@ enum RelativityLayout {
         return 14
         #else
         return 10
-        #endif
-    }
-
-    static var maxUserBubbleWidth: CGFloat {
-        #if os(macOS)
-        return 560
-        #else
-        return 320
         #endif
     }
 }
@@ -446,20 +437,6 @@ extension View {
     func relativityNavigationSubtitle(_ subtitle: String) -> some View {
         if #available(iOS 26.0, macOS 11.0, *) {
             navigationSubtitle(subtitle)
-        } else {
-            self
-        }
-    }
-
-    @ViewBuilder
-    func relativityBottomPinDetector(onNearBottomChanged: @escaping (Bool) -> Void) -> some View {
-        if #available(iOS 18.0, macOS 15.0, *) {
-            onScrollGeometryChange(for: Bool.self) { geo in
-                let maxVisibleY = geo.contentOffset.y + geo.visibleRect.height
-                return geo.contentSize.height - maxVisibleY <= 48
-            } action: { _, nearBottom in
-                onNearBottomChanged(nearBottom)
-            }
         } else {
             self
         }

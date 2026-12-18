@@ -15,7 +15,6 @@
 		100000000000000000000006 /* ConversationCanvasView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000006 /* ConversationCanvasView.swift */; };
 		100000000000000000000007 /* DiffInspectorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000007 /* DiffInspectorView.swift */; };
 		100000000000000000000008 /* HostsAndPairingViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000008 /* HostsAndPairingViews.swift */; };
-		100000000000000000000009 /* MarkdownContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000009 /* MarkdownContentView.swift */; };
 		10000000000000000000000A /* NewSessionSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20000000000000000000000A /* NewSessionSheet.swift */; };
 		10000000000000000000000B /* QRScannerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20000000000000000000000B /* QRScannerView.swift */; };
 		10000000000000000000000C /* QuickSwitcherSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20000000000000000000000C /* QuickSwitcherSheet.swift */; };
@@ -33,7 +32,6 @@
 		200000000000000000000006 /* ConversationCanvasView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views/ConversationCanvasView.swift; sourceTree = "<group>"; };
 		200000000000000000000007 /* DiffInspectorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views/DiffInspectorView.swift; sourceTree = "<group>"; };
 		200000000000000000000008 /* HostsAndPairingViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views/HostsAndPairingViews.swift; sourceTree = "<group>"; };
-		200000000000000000000009 /* MarkdownContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views/MarkdownContentView.swift; sourceTree = "<group>"; };
 		20000000000000000000000A /* NewSessionSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views/NewSessionSheet.swift; sourceTree = "<group>"; };
 		20000000000000000000000B /* QRScannerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views/QRScannerView.swift; sourceTree = "<group>"; };
 		20000000000000000000000C /* QuickSwitcherSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views/QuickSwitcherSheet.swift; sourceTree = "<group>"; };
@@ -78,7 +76,6 @@
 				200000000000000000000006 /* ConversationCanvasView.swift */,
 				200000000000000000000007 /* DiffInspectorView.swift */,
 				200000000000000000000008 /* HostsAndPairingViews.swift */,
-				200000000000000000000009 /* MarkdownContentView.swift */,
 				20000000000000000000000A /* NewSessionSheet.swift */,
 				20000000000000000000000B /* QRScannerView.swift */,
 				20000000000000000000000C /* QuickSwitcherSheet.swift */,
@@ -178,7 +175,6 @@
 				100000000000000000000006 /* ConversationCanvasView.swift in Sources */,
 				100000000000000000000007 /* DiffInspectorView.swift in Sources */,
 				100000000000000000000008 /* HostsAndPairingViews.swift in Sources */,
-				100000000000000000000009 /* MarkdownContentView.swift in Sources */,
 				10000000000000000000000A /* NewSessionSheet.swift in Sources */,
 				10000000000000000000000B /* QRScannerView.swift in Sources */,
 				10000000000000000000000C /* QuickSwitcherSheet.swift in Sources */,

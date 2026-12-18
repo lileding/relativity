@@ -21,19 +21,21 @@ final class TranscriptTests: XCTestCase {
   }
 }
 
-#if os(macOS)
+#if os(macOS) || os(iOS)
   import SwiftUI
   import WebKit
 
   extension TranscriptTests {
     @MainActor
     func testWebKitRoundTrip() async throws {
-      guard ProcessInfo.processInfo.environment["RELATIVITY_WEBKIT_TEST"] == "1" else {
-        throw XCTSkip(
-          "Set RELATIVITY_WEBKIT_TEST=1 in a graphical login to run the WKWebView test.")
-      }
+      #if os(macOS)
+        guard ProcessInfo.processInfo.environment["RELATIVITY_WEBKIT_TEST"] == "1" else {
+          throw XCTSkip(
+            "Set RELATIVITY_WEBKIT_TEST=1 in a graphical login to run the WKWebView test.")
+        }
+      #endif
       let page = try XCTUnwrap(TranscriptResources.page)
-      let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 900, height: 700))
+      let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 375, height: 700))
       let entry = ConversationTimelineEntry.message(
         TimelineItem(id: "1", role: .assistant, text: "**hello**"))
       var errors = [String]()
@@ -44,7 +46,11 @@ final class TranscriptTests: XCTestCase {
       }
       let bridge = screen.makeCoordinator()
       screen.mount(web, coordinator: bridge)
-      defer { TranscriptWebView.dismantleNSView(web, coordinator: bridge) }
+      #if os(macOS)
+        defer { TranscriptWebView.dismantleNSView(web, coordinator: bridge) }
+      #else
+        defer { TranscriptWebView.dismantleUIView(web, coordinator: bridge) }
+      #endif
       for _ in 0..<100 {
         try await Task.sleep(for: .milliseconds(50))
         if !web.isLoading && web.url == page {

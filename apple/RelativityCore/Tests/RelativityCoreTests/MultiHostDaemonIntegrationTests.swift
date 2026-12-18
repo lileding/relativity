@@ -1,3 +1,4 @@
+#if os(macOS)
 import Darwin
 import Foundation
 import XCTest
@@ -362,3 +363,4 @@ final class MultiHostDaemonIntegrationTests: XCTestCase {
         await manager.stopAll()
     }
 }
+#endif

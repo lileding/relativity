@@ -639,7 +639,14 @@ extension MultiHostManager {
                 cwd: index < 6 ? "/src/DragonFlyBSD" : "/src/Project-\(index / 10)",
                 additionalDirectories: [], sourceRepoPath: nil, worktreeBranch: "main", worktreeBaseRef: nil,
                 title: index < titles.count ? titles[index] : "工作区 \(index) · A very long conversation title",
-                configOptions: nil, modes: nil,
+                configOptions: index == 0 ? [
+                    ConfigOption(id: "model", name: "Model", currentValue: "codex",
+                                 options: [.init(value: "codex", name: "GPT-5.4")]),
+                    ConfigOption(id: "thought", name: "Reasoning", currentValue: "high",
+                                 options: [.init(value: "high", name: "High")]),
+                    ConfigOption(id: "mode", name: "Mode", currentValue: "standard",
+                                 options: [.init(value: "standard", name: "Default")])
+                ] : nil, modes: nil,
                 runState: index == 3 ? .waitingApproval : index == 2 ? .running : index == 4 ? .crashed : .idle,
                 latestSeq: 0, closed: false, pendingApprovalCount: index == 3 ? 1 : 0,
                 createdAt: "2026-12-18T00:00:00Z", updatedAt: "2026-12-18T00:00:00Z"
