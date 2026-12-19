@@ -4,6 +4,17 @@
 
   final class PreviewTests: XCTestCase {
     @MainActor
+    func testDiscoveredProjectsWithEqualTimestampsKeepTheirOrder() {
+      let manager = MultiHostManager.preview()
+      let sessions = manager.allScopedSessions
+      let expected = manager.discoveredProjects.map(\.id).sorted()
+      XCTAssertGreaterThan(expected.count, 1)
+      let regrouped = WorkspaceGroupingEngine.group(
+        sessions: sessions.reversed(), workspaces: manager.workspaces)
+      XCTAssertEqual(regrouped.discoveredProjects.map(\.id), expected)
+    }
+
+    @MainActor
     func testIsolatedWorkspace() async throws {
       let manager = MultiHostManager.preview()
       XCTAssertEqual(manager.allScopedSessions.count, 200)

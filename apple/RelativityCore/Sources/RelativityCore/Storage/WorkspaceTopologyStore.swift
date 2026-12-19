@@ -411,7 +411,7 @@ public enum WorkspaceGroupingEngine {
         }.sorted { lhs, rhs in
             let lTime = lhs.sessions.first?.summary.updatedAt ?? ""
             let rTime = rhs.sessions.first?.summary.updatedAt ?? ""
-            return lTime > rTime
+            return lTime == rTime ? lhs.id < rhs.id : lTime > rTime
         }
 
         return WorkspaceGroupingResult(

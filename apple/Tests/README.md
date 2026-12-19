@@ -10,12 +10,18 @@ npm install --prefix "$scratch" --ignore-scripts playwright-core@1.56.1
 NODE_PATH="$scratch/node_modules" node --test apple/Tests/transcript.test.cjs
 ```
 
-在 Xcode 中打开 RelativityApp.swift 的 Light、Dark 和 Approval 预览。前两项使用
-1440 × 900 的工作区、两台模拟主机和 200 个会话，不连接真实守护进程。
-在已登录的 macOS 桌面核对以下交互。
+在 Xcode 中选择 Mac 的 Debug 配置，在 Scheme 的 Run → Arguments 中添加
+`-relativity-preview`，运行后应直接打开「VM fault review」。预览使用两台模拟主机
+和 200 个会话，启动时不连接实际主机，忽略外部配对链接。验收完毕后取消该参数。
+也可在 RelativityApp.swift 中查看 Light、Dark 和 Approval 三个 SwiftUI 预览。
+
+在已登录并解锁的 macOS 桌面核对以下交互。
 
 - 检查亮暗模式下的工具栏、侧栏选中态、输入框玻璃材质和降低透明度设置。
-- 检查默认收起的检查器、⌘D、⌘K、⌘N、字体缩放和窄窗口布局。
+- 首屏检查器应收起，工具栏不应出现刷新 Diff 的按钮。按 ⌘D 展开后应出现刷新按钮，使用“New Window”新建窗口，确认新窗口的检查器仍收起。再用 ⌘D 展开和关闭。
+- 按 ⌘N 应出现“New Global Chat”面板，工作区窗口数量不变。取消后按 ⌘K，检查快速切换器和 Esc 关闭操作。
+- 同时打开两个工作区，在前台窗口依次使用 ⌘D、⌘K、⌘N，另一个窗口的检查器和面板都应保持原状。
+- 分别在 1440 × 900 和 910 × 710 的窗口下检查字体缩放、侧栏和正文宽度。
 - 在输入框用中文输入法回车确认候选，Shift+回车换行，粘贴截图并拖入文件。
   预览中的主机没有实际连接，发送失败应恢复文字和附件。
 - 在测试主机核对目录浏览、添加、调整主目录、保存后重开，以及审批、问答、查看文件和 diff。

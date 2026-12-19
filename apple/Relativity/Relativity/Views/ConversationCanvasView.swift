@@ -300,6 +300,7 @@ struct ConversationCanvasView: View {
                 Label(branch, systemImage: "arrow.triangle.branch")
                     .labelStyle(.titleAndIcon).lineLimit(1).truncationMode(.middle)
                     .frame(maxWidth: 180)
+                    .padding(.leading, 8)
             }
             #endif
             if let summary, summary.sessionKind == .workspace, let onToggleDiff {

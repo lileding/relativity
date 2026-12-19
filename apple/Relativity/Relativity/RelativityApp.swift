@@ -10,7 +10,7 @@ struct RelativityApp: App {
     #endif
 
     private static var previewSession: Bool {
-        #if DEBUG && os(iOS) && targetEnvironment(simulator)
+        #if DEBUG && (os(macOS) || (os(iOS) && targetEnvironment(simulator)))
         ProcessInfo.processInfo.arguments.contains("-relativity-preview")
         #else
         false
@@ -25,7 +25,7 @@ struct RelativityApp: App {
         #else
         let label = "Apple"
         #endif
-        #if DEBUG && os(iOS) && targetEnvironment(simulator)
+        #if DEBUG
         if Self.previewSession {
             _manager = State(initialValue: MultiHostManager.preview())
             return
@@ -37,34 +37,21 @@ struct RelativityApp: App {
     var body: some Scene {
         #if os(macOS)
         WindowGroup("Relativity", id: "overview") {
-            OverviewWorkspaceView(manager: manager, fixedHostId: nil)
-                .environment(\.relativityFontScale, CGFloat(RelativityFontScale.clamped(macFontScale)))
-                .task { await manager.startAll() }
-                .onOpenURL { url in
-                    Task { _ = try? await manager.pair(uriString: url.absoluteString) }
-                }
+            OverviewWorkspaceView(
+                manager: manager, fixedHostId: nil,
+                initialSession: Self.previewSession ? manager.activeSessionId : nil
+            )
+            .environment(\.relativityFontScale, CGFloat(RelativityFontScale.clamped(macFontScale)))
+            .task { if !Self.previewSession { await manager.startAll() } }
+            .onOpenURL { url in
+                guard !Self.previewSession else { return }
+                Task { _ = try? await manager.pair(uriString: url.absoluteString) }
+            }
         }
         .defaultSize(width: 1440, height: 900)
         .commands {
-            CommandGroup(after: .newItem) {
-                Button("New Global Chat") {
-                    NotificationCenter.default.post(name: .relativityNewChat, object: nil)
-                }
-                .keyboardShortcut("n", modifiers: .command)
-
-                Button("Quick Switcher") {
-                    NotificationCenter.default.post(name: .relativityQuickSwitch, object: nil)
-                }
-                .keyboardShortcut("k", modifiers: .command)
-            }
+            WorkspaceCommands()
             CommandGroup(after: .toolbar) {
-                Button("Toggle Diff Inspector") {
-                    NotificationCenter.default.post(name: .relativityToggleDiff, object: nil)
-                }
-                .keyboardShortcut("d", modifiers: .command)
-
-                Divider()
-
                 Button("Zoom In") {
                     macFontScale = RelativityFontScale.zoomIn(macFontScale)
                 }
@@ -130,11 +117,54 @@ struct RelativityApp: App {
     }
 }
 
-extension Notification.Name {
-    static let relativityQuickSwitch = Notification.Name("relativityQuickSwitch")
-    static let relativityNewChat = Notification.Name("relativityNewChat")
-    static let relativityToggleDiff = Notification.Name("relativityToggleDiff")
+#if os(macOS)
+private struct WorkspaceActions: FocusedValueKey {
+    typealias Value = WorkspaceActions
+    let modal: Binding<ActiveModal?>
+    let inspector: Binding<Bool>?
 }
+
+extension FocusedValues {
+    fileprivate var workspaceActions: WorkspaceActions? {
+        get { self[WorkspaceActions.self] }
+        set { self[WorkspaceActions.self] = newValue }
+    }
+}
+
+private struct WorkspaceCommands: Commands {
+    @Environment(\.openWindow) private var openWindow
+    @FocusedValue(\.workspaceActions) private var workspace
+
+    var body: some Commands {
+        CommandGroup(replacing: .newItem) {
+            Button("New Global Chat") {
+                workspace?.modal.wrappedValue = .newChat
+            }
+            .keyboardShortcut("n", modifiers: .command)
+            .disabled(workspace == nil)
+
+            Button("New Window") {
+                openWindow(id: "overview")
+            }
+            .keyboardShortcut("n", modifiers: [.command, .shift])
+
+            Button("Quick Switcher") {
+                workspace?.modal.wrappedValue = .quickSwitcher
+            }
+            .keyboardShortcut("k", modifiers: .command)
+            .disabled(workspace == nil)
+        }
+        CommandGroup(after: .toolbar) {
+            Button("Toggle Diff Inspector") {
+                workspace?.inspector?.wrappedValue.toggle()
+            }
+            .keyboardShortcut("d", modifiers: .command)
+            .disabled(workspace?.inspector == nil)
+            Divider()
+        }
+    }
+}
+#endif
 
 private enum ActiveModal: Identifiable {
     case newChat
@@ -199,15 +229,18 @@ struct OverviewWorkspaceView: View {
         _selectedSession = State(initialValue: initialSession)
     }
 
+    private var isWorkspaceSession: Bool {
+        selectedSession.flatMap { manager.sessionSummary(for: $0) }?.sessionKind == .workspace
+    }
+
     private var inspectorPresentation: Binding<Bool> {
-        #if os(iOS)
-        // UIKit can restore the inspector on relaunch. Only explicit actions should open it.
-        Binding(get: { showDiffInspector }, set: { visible in
-            if !visible { showDiffInspector = false }
-        })
-        #else
-        $showDiffInspector
-        #endif
+        // Only explicit actions may open the inspector, including in restored windows.
+        Binding(
+            get: { showDiffInspector },
+            set: { visible in
+                if !visible { showDiffInspector = false }
+            }
+        )
     }
 
     private var windowTitle: String {
@@ -310,12 +343,12 @@ struct OverviewWorkspaceView: View {
         .navigationTitle(windowTitle)
         .onChange(of: selectedSession) { _, session in
             onSelectionChange?(session)
-            if session.flatMap({ manager.sessionSummary(for: $0) })?.sessionKind != .workspace {
+            if !isWorkspaceSession {
                 showDiffInspector = false
             }
         }
         .inspector(isPresented: inspectorPresentation) {
-            if let selectedSession,
+            if showDiffInspector, let selectedSession,
                let summary = manager.sessionSummary(for: selectedSession) {
                 DiffInspectorView(
                     manager: manager,
@@ -337,18 +370,12 @@ struct OverviewWorkspaceView: View {
                 .frame(maxWidth: 680)
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .relativityQuickSwitch)) { _ in
-            activeModal = .quickSwitcher
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .relativityNewChat)) { _ in
-            activeModal = .newChat
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .relativityToggleDiff)) { _ in
-            if let selectedSession,
-               manager.sessionSummary(for: selectedSession)?.sessionKind == .workspace {
-                showDiffInspector.toggle()
-            }
-        }
+        #if os(macOS)
+        .focusedSceneValue(
+            \.workspaceActions,
+            WorkspaceActions(modal: $activeModal, inspector: isWorkspaceSession ? $showDiffInspector : nil)
+        )
+        #endif
         .sheet(item: $activeModal) { modal in
             switch modal {
             case .newChat:
@@ -387,10 +414,7 @@ struct OverviewWorkspaceView: View {
                     onNewChat: { activeModal = .newChat },
                     onAddWorkspace: { activeModal = .addWorkspace(preferredHostId: selectedHostFilterId) },
                     onToggleDiff: {
-                        if let selectedSession,
-                           manager.sessionSummary(for: selectedSession)?.sessionKind == .workspace {
-                            showDiffInspector.toggle()
-                        }
+                        if isWorkspaceSession { showDiffInspector.toggle() }
                     },
                     onManageHosts: { activeModal = .hostsManager }
                 )
