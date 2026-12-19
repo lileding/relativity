@@ -6,6 +6,7 @@ struct RelativityApp: App {
     @Environment(\.scenePhase) private var scenePhase
     @State private var manager: MultiHostManager
     #if os(macOS)
+    @State private var workspace: WorkspaceActions?
     @AppStorage(RelativityFontScale.storageKey) private var macFontScale: Double = RelativityFontScale.defaultScale
     #endif
 
@@ -42,6 +43,7 @@ struct RelativityApp: App {
                 initialSession: Self.previewSession ? manager.activeSessionId : nil
             )
             .environment(\.relativityFontScale, CGFloat(RelativityFontScale.clamped(macFontScale)))
+            .environment(\.activeWorkspace, $workspace)
             .task { if !Self.previewSession { await manager.startAll() } }
             .onOpenURL { url in
                 guard !Self.previewSession else { return }
@@ -50,7 +52,7 @@ struct RelativityApp: App {
         }
         .defaultSize(width: 1440, height: 900)
         .commands {
-            WorkspaceCommands()
+            WorkspaceCommands(workspace: $workspace)
             CommandGroup(after: .toolbar) {
                 Button("Zoom In") {
                     macFontScale = RelativityFontScale.zoomIn(macFontScale)
@@ -76,6 +78,7 @@ struct RelativityApp: App {
             if let hostId {
                 OverviewWorkspaceView(manager: manager, fixedHostId: hostId)
                     .environment(\.relativityFontScale, CGFloat(RelativityFontScale.clamped(macFontScale)))
+                    .environment(\.activeWorkspace, $workspace)
             } else {
                 ContentUnavailableView("Select a Host", systemImage: "server.rack")
             }
@@ -118,22 +121,20 @@ struct RelativityApp: App {
 }
 
 #if os(macOS)
-private struct WorkspaceActions: FocusedValueKey {
-    typealias Value = WorkspaceActions
+private struct WorkspaceActions {
+    let id: UUID
     let modal: Binding<ActiveModal?>
     let inspector: Binding<Bool>?
 }
 
-extension FocusedValues {
-    fileprivate var workspaceActions: WorkspaceActions? {
-        get { self[WorkspaceActions.self] }
-        set { self[WorkspaceActions.self] = newValue }
-    }
+extension EnvironmentValues {
+    @Entry fileprivate var activeWorkspace: Binding<WorkspaceActions?> = .constant(nil)
 }
 
 private struct WorkspaceCommands: Commands {
     @Environment(\.openWindow) private var openWindow
-    @FocusedValue(\.workspaceActions) private var workspace
+    // Resolve the target when the command runs. The menu can be built before a window becomes active.
+    @Binding var workspace: WorkspaceActions?
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
@@ -141,7 +142,6 @@ private struct WorkspaceCommands: Commands {
                 workspace?.modal.wrappedValue = .newChat
             }
             .keyboardShortcut("n", modifiers: .command)
-            .disabled(workspace == nil)
 
             Button("New Window") {
                 openWindow(id: "overview")
@@ -152,14 +152,13 @@ private struct WorkspaceCommands: Commands {
                 workspace?.modal.wrappedValue = .quickSwitcher
             }
             .keyboardShortcut("k", modifiers: .command)
-            .disabled(workspace == nil)
         }
         CommandGroup(after: .toolbar) {
             Button("Toggle Diff Inspector") {
                 workspace?.inspector?.wrappedValue.toggle()
             }
             .keyboardShortcut("d", modifiers: .command)
-            .disabled(workspace?.inspector == nil)
+            .disabled(workspace != nil && workspace?.inspector == nil)
             Divider()
         }
     }
@@ -211,6 +210,9 @@ struct OverviewWorkspaceView: View {
 
     #if os(macOS)
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.appearsActive) private var appearsActive
+    @Environment(\.activeWorkspace) private var activeWorkspace
+    @State private var windowID = UUID()
     #endif
 
     private let onSelectionChange: ((ScopedSessionID?) -> Void)?
@@ -228,6 +230,14 @@ struct OverviewWorkspaceView: View {
         self.fixedHostId = fixedHostId
         _selectedSession = State(initialValue: initialSession)
     }
+
+    #if os(macOS)
+    private func clearWorkspaceActions() {
+        if activeWorkspace.wrappedValue?.id == windowID {
+            activeWorkspace.wrappedValue = nil
+        }
+    }
+    #endif
 
     private var isWorkspaceSession: Bool {
         selectedSession.flatMap { manager.sessionSummary(for: $0) }?.sessionKind == .workspace
@@ -371,10 +381,16 @@ struct OverviewWorkspaceView: View {
             }
         }
         #if os(macOS)
-        .focusedSceneValue(
-            \.workspaceActions,
-            WorkspaceActions(modal: $activeModal, inspector: isWorkspaceSession ? $showDiffInspector : nil)
-        )
+        .onChange(of: appearsActive ? isWorkspaceSession : nil, initial: true) { _, available in
+            if let available {
+                activeWorkspace.wrappedValue = WorkspaceActions(
+                    id: windowID, modal: $activeModal, inspector: available ? $showDiffInspector : nil
+                )
+            } else {
+                clearWorkspaceActions()
+            }
+        }
+        .onDisappear(perform: clearWorkspaceActions)
         #endif
         .sheet(item: $activeModal) { modal in
             switch modal {
