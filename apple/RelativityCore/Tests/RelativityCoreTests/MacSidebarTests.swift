@@ -36,6 +36,25 @@ final class MacSidebarTests: XCTestCase {
         XCTAssertEqual(singleHost.recent, [remote])
     }
 
+    func testChatsKeepOlderAndPinnedConversationsAcrossHosts() {
+        let older = session("shared", host: "dfly", time: "00", kind: .chat)
+        let pinned = session("shared", time: "01", kind: .chat)
+        let recent = (10...16).map { session("work-\($0)", time: String($0)) }
+        var project = session("project")
+        project.summary.projectId = "kernel"
+        var closed = session("closed", kind: .chat)
+        closed.summary.closed = true
+        let rows = [older, pinned, project, closed] + recent
+        let sections = MacSidebarSections(sessions: rows, pinnedIDs: [pinned.id])
+        XCTAssertEqual(sections.pinned, [pinned])
+        XCTAssertFalse(sections.recent.prefix(6).contains(older))
+        XCTAssertEqual(sections.projects.chatSessions, Array(recent.reversed()) + [pinned, older])
+        let search = MacSidebarSections(sessions: rows, pinnedIDs: [pinned.id], query: "shared")
+        XCTAssertEqual(search.projects.chatSessions, [pinned, older])
+        let remote = MacSidebarSections(sessions: rows.filter { $0.hostId == "dfly" }, pinnedIDs: [pinned.id])
+        XCTAssertEqual(remote.projects.chatSessions, [older])
+    }
+
     func testProjectsAreIndependentOfWorkingDirectories() {
         var first = session("one")
         var second = session("two")

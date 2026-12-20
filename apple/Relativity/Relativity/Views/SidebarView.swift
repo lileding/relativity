@@ -30,7 +30,7 @@ enum SidebarLayout {
 #if os(macOS)
 // A session can be visible in several sections, but only one row owns selection.
 private enum SidebarSource: Hashable {
-    case approval, pinned, recent
+    case approval, pinned, recent, chats
     case project(String)
 }
 private struct SidebarSelection: Hashable {
@@ -83,6 +83,7 @@ struct SidebarView: View {
     @AppStorage("relativity.sidebar.showPinned") private var showPinned = true
     @AppStorage("relativity.sidebar.showRecent") private var showRecent = true
     @AppStorage("relativity.sidebar.showProjects") private var showProjects = true
+    @AppStorage("relativity.sidebar.showChats") private var showChats = true
     @State private var pins: [ScopedSessionID] = []
     @State private var expanded: Set<String> = []
     @State private var showAllRecent = false
@@ -172,6 +173,11 @@ struct SidebarView: View {
             if showProjects || searching {
                 projectRows(sections.projects, active: active)
             }
+
+            sectionHeader("Chats", isOpen: $showChats)
+            if showChats || searching {
+                conversations(sections.projects.chatSessions, source: .chats, active: active)
+            }
         }
         .listStyle(.sidebar)
         .environment(\.defaultMinListRowHeight, rowHeight)
@@ -209,6 +215,9 @@ struct SidebarView: View {
             for project in sections.projects.discoveredProjects where expanded.contains(project.id) {
                 if project.sessions.contains(where: { $0.id == selection }) { locations.append(.project(project.id)) }
             }
+        }
+        if (showChats || searching) && sections.projects.chatSessions.contains(where: { $0.id == selection }) {
+            locations.append(.chats)
         }
         if sections.approvals.contains(where: { $0.id == selection }) { locations.append(.approval) }
         if let clickedRow, clickedRow.session == selection, locations.contains(clickedRow.source) { return clickedRow }
