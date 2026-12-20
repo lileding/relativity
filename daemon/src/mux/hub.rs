@@ -523,6 +523,7 @@ impl Hub {
             "x-relativity/session.refresh" => self.refresh_session(client_id, &params).await,
             "x-relativity/session.history" => self.rpc_history(client_id, &params).await,
             "x-relativity/session.message" => self.rpc_message(&params),
+            "x-relativity/session.attachment" => self.rpc_attachment(params).await,
             "x-relativity/session.subscribe" => self.rpc_session_subscribe(client_id, params).await,
             "x-relativity/session.unsubscribe" => {
                 self.rpc_session_unsubscribe(client_id, params).await
@@ -743,6 +744,37 @@ impl Hub {
             "sessions": sessions,
             "pendingApprovals": pending_approvals
         }))
+    }
+
+    async fn rpc_attachment(&self, params: Value) -> Result<Value, RpcError> {
+        let store = self.store.clone();
+        tokio::task::spawn_blocking(move || {
+            let session = require_str(&params, "sessionId")?;
+            let id = require_str(&params, "id")?;
+            let path = require_str(&params, "path")?;
+            let offset = params["offset"]
+                .as_u64()
+                .ok_or_else(|| RpcError::new(-32602, "Invalid attachment offset"))?;
+            let record = store
+                .get_session(session)
+                .map_err(|e| RpcError::new(-32603, e.to_string()))?
+                .ok_or_else(|| RpcError::new(-32602, "Unknown session"))?;
+            let message = store
+                .message(session, id)
+                .map_err(|e| RpcError::new(-32602, e.to_string()))?;
+            if message["role"] != "assistant" {
+                return Err(RpcError::new(-32602, "Expected an assistant message"));
+            }
+            crate::workspace::attachment::chunk(
+                Path::new(&record.cwd),
+                message["text"].as_str().unwrap_or_default(),
+                path,
+                offset,
+            )
+            .map_err(|e| RpcError::new(-32602, e.to_string()))
+        })
+        .await
+        .map_err(|e| RpcError::new(-32603, e.to_string()))?
     }
 
     fn rpc_message(&self, params: &Value) -> Result<Value, RpcError> {

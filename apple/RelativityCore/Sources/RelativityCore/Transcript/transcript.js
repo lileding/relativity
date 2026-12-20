@@ -5,9 +5,23 @@ const statusLine = element('footer')
 statusLine.setAttribute('role','status')
 document.body.append(statusLine)
 const markdown = window.markdownit({ html: false, linkify: false })
-markdown.renderer.rules.image = (tokens, index) => markdown.utils.escapeHtml(tokens[index].content)
+const imagePath = /\.(png|jpe?g|gif|webp)$/i
+function attachmentPath(url) {
+    try {
+        const path = decodeURIComponent(url)
+        if (/^(?:[a-z][\w+.-]*:|\/\/)|[\\\x00-\x1f]|\.\.(\/|$)/i.test(path)) return null
+        return imagePath.test(path) || /\.(zip|pdf|txt|md|csv)$/i.test(path) ? path : null
+    } catch { return null }
+}
 const validateLink = markdown.validateLink
-markdown.validateLink = url => /^https?:\/\//i.test(url) && validateLink(url)
+markdown.validateLink = url => validateLink(url) && (/^https?:\/\//i.test(url) || !!attachmentPath(url))
+markdown.renderer.rules.image = (tokens, index) => {
+    const token = tokens[index]
+    const path = attachmentPath(token.attrGet('src'))
+    const alt = markdown.utils.escapeHtml(token.content)
+    if (!path || !imagePath.test(path)) return alt
+    return '<button class="thumbnail" data-path="' + markdown.utils.escapeHtml(path) + '">' + alt + '</button>'
+}
 // Table alignment is emitted by markdown-it as inline CSS. Use safe HTML attributes under CSP.
 for (const name of ['td_open', 'th_open']) {
     markdown.renderer.rules[name] = (tokens, index, options, env, renderer) => {
@@ -53,13 +67,68 @@ function copyButton(label, text) {
         () => post('copyCode', {text}))
 }
 
-function renderMarkdown(row, text) {
+// A placeholder reserves its final size before the native thumbnail arrives.
+const waitingImages = new Set()
+let inFlight = 0
+function loadImages() {
+    while (online && waitingImages.size && inFlight < 2) {
+        const control = waitingImages.values().next().value
+        waitingImages.delete(control)
+        if (!control.isConnected) continue
+        mediaObserver.unobserve(control)
+        inFlight++
+        loadThumbnail(control).finally(() => { inFlight--; loadImages() })
+    }
+}
+async function loadThumbnail(control) {
+    try {
+        const src = await window.webkit.messageHandlers.thumbnail.postMessage(control.attachment)
+        if (!control.isConnected) return
+        const image = new Image()
+        image.alt = control.textContent
+        image.decoding = 'async'
+        image.src = src
+        await image.decode()
+        if (control.isConnected) control.replaceChildren(image)
+    } catch {
+        control.textContent = 'Preview unavailable · ' + control.attachment.path.split('/').pop()
+    }
+}
+const mediaObserver = new IntersectionObserver(entries => {
+    for (const {target, isIntersecting} of entries) {
+        if (isIntersecting) waitingImages.add(target)
+        else waitingImages.delete(target)
+    }
+    loadImages()
+}, {rootMargin:'400px'})
+
+// Defer expensive highlighting off screen. Plain code already has its final geometry.
+const codeObserver = new IntersectionObserver(entries => {
+    for (const {target, isIntersecting} of entries) {
+        if (!isIntersecting || !target.isConnected) continue
+        codeObserver.unobserve(target)
+        target.innerHTML = hljs.highlight(target.textContent, {language:target.dataset.language}).value
+    }
+}, {rootMargin:'160px'})
+function release(row) {
+    for (const control of row.querySelectorAll('.thumbnail')) {
+        mediaObserver.unobserve(control)
+        waitingImages.delete(control)
+    }
+    for (const code of row.querySelectorAll('code[data-language]')) codeObserver.unobserve(code)
+}
+
+function renderMarkdown(row, text, id) {
     row.innerHTML = markdown.render(text)
     for (const code of row.querySelectorAll('pre > code')) {
         const source = code.textContent
         const language = code.className.replace(/^language-/, '')
         if (language && hljs.getLanguage(language) && source.length < 80000) {
-            code.innerHTML = hljs.highlight(source, {language}).value
+            if (source.length < 256) code.innerHTML = hljs.highlight(source, {language}).value
+            else {
+                code.dataset.language = language
+                codeObserver.observe(code)
+            }
         }
         const frame = element('figure')
         const header = element('figcaption')
@@ -75,7 +144,23 @@ function renderMarkdown(row, text) {
         table.replaceWith(wrapper)
         wrapper.append(table)
     }
+    for (const control of row.querySelectorAll('.thumbnail')) {
+        control.attachment = {id, path:control.dataset.path}
+        control.onclick = () => post('preview', control.attachment)
+        control.title = control.dataset.path.split('/').pop()
+        if (!control.textContent) control.textContent = control.title
+        mediaObserver.observe(control)
+    }
     for (const link of row.querySelectorAll('a')) {
+        const path = attachmentPath(link.getAttribute('href'))
+        if (path) {
+            const control = button(link.textContent || path.split('/').pop(),
+                () => post(imagePath.test(path) ? 'preview' : 'download', {id, path}))
+            control.className = 'attachment'
+            control.title = path.split('/').pop()
+            link.replaceWith(control)
+            continue
+        }
         link.onclick = event => {
             event.preventDefault()
             post('openLink', {url: link.href})
@@ -120,17 +205,18 @@ function renderRun(row, entry) {
     row.replaceChildren(run)
 }
 
-function render(entry) {
+function render(entry, order) {
     let row = rows.get(entry.id)
     if (!row) {
         row = element('article')
         row.dataset.id = entry.id
         rows.set(entry.id, row)
-        main.append(row)
+        if (!order) main.append(row)
     }
+    if (row.className === 'assistant') release(row)
     row.className = entry.role
     switch (entry.role) {
-    case 'assistant': renderMarkdown(row, entry.text); break
+    case 'assistant': renderMarkdown(row, entry.text, entry.messageID); break
     case 'activity': renderRun(row, entry); break
     case 'question':
         row.replaceChildren(element('p', entry.text))
@@ -159,6 +245,7 @@ const newerButton = iconButton('Load newer messages', 'M5 9L12 16L19 9', () => p
 function pin(value) {
     if (pinned === value) return
     pinned = value
+    if (pinned) { clearTimeout(positionTimer); positionTimer = null; lastAnchor = null }
     post('scrollStateChanged', {pinned})
 }
 window.addEventListener('scroll', () => {
@@ -167,9 +254,14 @@ window.addEventListener('scroll', () => {
         requestAnimationFrame(() => { if (following && pinned) restore(null) })
         return
     }
+    const wasPinned = pinned
     pin(!hasNewer && remaining <= 48)
-    if (online && hasOlder && scrollY < 180 && !pinned) post('older')
-    else if (online && hasNewer && remaining < 180) post('newer')
+    if (wasPinned && !pinned) savePosition()
+    const edge = !online ? null : hasOlder && scrollY < 180 && !pinned ? 'older'
+        : hasNewer && remaining < 180 ? 'newer' : null
+    if (edge && pageEdge !== edge) post(edge)
+    pageEdge = edge
+    if (!pinned && !positionTimer) positionTimer = setTimeout(savePosition, 120)
 }, {passive:true})
 
 function anchor() {
@@ -185,11 +277,14 @@ function anchor() {
     const node = main.children[low]
     return node && {node, y:node.getBoundingClientRect().top}
 }
-let lastAnchor
-window.addEventListener('scroll', () => {
+let lastAnchor, positionTimer, pageEdge
+function savePosition() {
+    clearTimeout(positionTimer)
+    positionTimer = null
     lastAnchor = anchor()
     if (lastAnchor) post('position', {pinned, id:lastAnchor.node.dataset.id, y:lastAnchor.y})
-}, {passive:true})
+}
+window.addEventListener('pagehide', () => { if (positionTimer) savePosition() })
 function restore(position) {
     if (pinned) window.scrollTo(0,document.body.scrollHeight)
     else if (position?.node.isConnected) window.scrollBy(0,position.node.getBoundingClientRect().top-position.y)
@@ -202,7 +297,11 @@ main.addEventListener('toggle', event => {
 window.transcript = {
     apply(packet) {
         let position = anchor()
+        if (packet.reset || packet.order || packet.remove?.length || packet.entries?.length) pageEdge = null
         if (packet.reset) {
+            waitingImages.clear()
+            mediaObserver.disconnect()
+            codeObserver.disconnect()
             main.replaceChildren()
             rows.clear()
             pin(true)
@@ -214,12 +313,17 @@ window.transcript = {
         if (packet.bottomInset !== undefined) document.body.style.paddingBottom = packet.bottomInset + 'px'
         if (packet.dark !== undefined) document.documentElement.classList.toggle('dark', packet.dark)
         if (packet.scale) document.documentElement.style.fontSize = 15*packet.scale+'px'
-        if (packet.online !== undefined) online = packet.online
+        const onlineChanged = packet.online !== undefined && online !== packet.online
+        if (onlineChanged) {
+            online = packet.online
+            if (online) loadImages()
+        }
         // A run's ID follows its first step. Keep the DOM anchor across page boundaries.
         const removedSteps = new Map()
         for (const id of packet.remove || []) {
             const row = rows.get(id)
             for (const step of row?.stepIDs || []) removedSteps.set(step, row)
+            if (row) release(row)
             rows.delete(id)
             if (!row?.stepIDs) row?.remove()
         }
@@ -236,7 +340,7 @@ window.transcript = {
             }
             for (const row of detached) row.remove()
         }
-        for (const entry of packet.entries || []) render(entry)
+        for (const entry of packet.entries || []) render(entry, packet.order)
         if (packet.order) {
             let next = main.firstChild
             for (const id of packet.order) {
@@ -245,7 +349,7 @@ window.transcript = {
                 next = row.nextSibling
             }
         }
-        if (packet.online !== undefined || packet.entries?.length) {
+        if (onlineChanged || (!online && packet.entries?.length)) {
             for (const control of main.querySelectorAll('.question button, .activity button')) control.disabled = !online
         }
         if (packet.state) {
@@ -254,10 +358,10 @@ window.transcript = {
         }
         if (packet.hasOlder !== undefined) hasOlder = packet.hasOlder
         if (packet.hasNewer !== undefined) hasNewer = packet.hasNewer
-        if (hasOlder && online) main.before(olderButton)
-        else olderButton.remove()
-        if (hasNewer && online) main.after(newerButton)
-        else newerButton.remove()
+        if (!hasOlder || !online) olderButton.remove()
+        else if (!olderButton.isConnected) main.before(olderButton)
+        if (!hasNewer || !online) newerButton.remove()
+        else if (!newerButton.isConnected) main.after(newerButton)
         if (packet.anchor && rows.has(packet.anchor)) {
             pin(false)
             position = {node:rows.get(packet.anchor), y:packet.offset}

@@ -1,5 +1,6 @@
 import RelativityCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 #if os(macOS)
 import AppKit
@@ -32,6 +33,9 @@ struct ConversationCanvasView: View {
     @State private var unread = false
     @State private var question: AskQuestionPrompt?
     @State private var file: ReadFileResponse?
+    @State private var imagePreview: AttachmentDocument?
+    @State private var download: AttachmentDocument?
+    @State private var loadingAttachment = false
     @State private var isPinnedToBottom = true
 
     private var summary: SessionSummary? {
@@ -64,6 +68,13 @@ struct ConversationCanvasView: View {
             }
         }
         return hostName
+    }
+
+    private func attachment(_ id: String, _ path: String) async throws -> Data {
+        guard let connection = manager.connection(for: scopedId.hostId) else {
+            throw HostConnectionError.notConnected
+        }
+        return try await connection.attachment(sessionID: scopedId.sessionId, id: id, path: path)
     }
 
     private func handleAction(_ action: TranscriptWebView.Action) {
@@ -100,6 +111,23 @@ struct ConversationCanvasView: View {
         case .diff: onToggleDiff?()
         case .question(let prompt): question = prompt
         case .error(let message): actionError = message
+        case .preview(let id, let path), .download(let id, let path):
+            guard !loadingAttachment else { return }
+            actionError = nil
+            loadingAttachment = true
+            Task {
+                defer { loadingAttachment = false }
+                do {
+                    let data = try await attachment(id, path)
+                    let name = URL(fileURLWithPath: path).lastPathComponent
+                    if case .preview = action {
+                        let image = try await TranscriptImage.decode(data, maxPixels: 4096)
+                        imagePreview = AttachmentDocument(name: name, data: data, image: image)
+                    } else {
+                        download = AttachmentDocument(name: name, data: data)
+                    }
+                } catch { actionError = error.localizedDescription }
+            }
         case .file(let path):
             guard let connection = manager.connection(for: scopedId.hostId), let summary else {
                 actionError = "Host disconnected."
@@ -121,7 +149,7 @@ struct ConversationCanvasView: View {
             state: summary?.runState ?? .idle, jump: jump,
             hasOlder: manager.hasOlder(scopedId), hasNewer: manager.hasNewer(scopedId),
             topInset: topInset, bottomInset: bottomInset,
-            initialPosition: manager.readingPositions[scopedId], onAction: handleAction
+            initialPosition: manager.readingPositions[scopedId], attachment: attachment, onAction: handleAction
         )
         .id(scopedId)
         .onChange(of: manager.cachedSeq(for: scopedId)) { old, new in
@@ -177,6 +205,16 @@ struct ConversationCanvasView: View {
     private var transcript: some View {
         Group {
             conversation
+        }
+        .overlay { if loadingAttachment { ProgressView().padding().background(.regularMaterial, in: Circle()) } }
+        .sheet(item: $imagePreview) { document in
+            AttachmentPreview(document: document) { imagePreview = nil }
+        }
+        .fileExporter(
+            isPresented: Binding(get: { download != nil }, set: { if !$0 { download = nil } }),
+            document: download, contentType: download?.type ?? .data, defaultFilename: download?.name
+        ) { result in
+            if case .failure(let error) = result { actionError = error.localizedDescription }
         }
         .sheet(item: $question) { prompt in
             VStack(alignment: .trailing) {
@@ -831,6 +869,83 @@ private struct AskQuestionCardView: View {
                     isSubmitting = false
                 }
             }
+        }
+    }
+}
+
+private struct AttachmentDocument: FileDocument, Identifiable {
+    static var readableContentTypes: [UTType] { [.data] }
+    let name: String
+    let data: Data
+    let image: CGImage?
+    var id: String { name }
+    var type: UTType { UTType(filenameExtension: (name as NSString).pathExtension) ?? .data }
+
+    init(name: String, data: Data, image: CGImage? = nil) {
+        self.name = name
+        self.data = data
+        self.image = image
+    }
+
+    init(configuration: ReadConfiguration) throws {
+        guard let bytes = configuration.file.regularFileContents else { throw CocoaError(.fileReadCorruptFile) }
+        self.init(name: configuration.file.filename ?? "Attachment", data: bytes)
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
+    }
+}
+
+private struct AttachmentPreview: View {
+    let document: AttachmentDocument
+    let close: () -> Void
+    @State private var zoom = false
+    @State private var saving = false
+    @State private var saveError: String?
+
+    var body: some View {
+        VStack(spacing: 12) {
+            HStack {
+                Text(document.name).lineLimit(1).truncationMode(.middle)
+                Spacer()
+                Button {
+                    zoom.toggle()
+                } label: {
+                    Label(
+                        zoom ? "Fit" : "Actual Size",
+                        systemImage: zoom ? "minus.magnifyingglass" : "plus.magnifyingglass")
+                }
+                Button {
+                    saving = true
+                } label: {
+                    Label("Save", systemImage: "square.and.arrow.down")
+                }
+                Button(action: close) { Label("Close", systemImage: "xmark") }.keyboardShortcut(.cancelAction)
+            }
+            .labelStyle(.iconOnly)
+            .controlSize(.large)
+            if let saveError { Text(saveError).foregroundStyle(.red) }
+            if let image = document.image {
+                let picture = Image(decorative: image, scale: 1)
+                Group {
+                    if zoom {
+                        ScrollView([.horizontal, .vertical]) { picture }
+                    } else {
+                        picture.resizable().scaledToFit().frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                }
+                .onTapGesture(count: 2) { zoom.toggle() }
+            }
+        }
+        .padding()
+        #if os(macOS)
+        .frame(width: 880, height: 630)
+        #endif
+        .fileExporter(
+            isPresented: $saving, document: document, contentType: document.type, defaultFilename: document.name
+        ) { result in
+            if case .failure(let error) = result { saveError = error.localizedDescription }
         }
     }
 }

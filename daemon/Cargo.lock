@@ -906,12 +906,14 @@ name = "relativityd"
 version = "0.2.0"
 dependencies = [
  "axum",
+ "base64",
  "chrono",
  "clap",
  "futures-util",
  "percent-encoding",
  "qrcode",
  "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

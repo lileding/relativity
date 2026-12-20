@@ -13,6 +13,8 @@ name = "relativityd"
 path = "src/main.rs"
 
 [dependencies]
+base64 = "0.22"
+rustix = { version = "1", features = ["fs"] }
 axum = { version = "0.8", features = ["ws", "macros"] }
 tokio = { version = "1", features = ["full"] }
 futures-util = "0.3"

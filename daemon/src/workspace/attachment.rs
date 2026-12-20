@@ -1,0 +1,160 @@
+use base64::{engine::general_purpose::STANDARD, Engine};
+use rustix::fs::{open, openat, Mode, OFlags};
+use serde_json::{json, Value};
+use std::fs::File;
+use std::io::{self, Read, Seek, SeekFrom};
+use std::path::{Component, Path};
+
+const MAX_BYTES: u64 = 16 * 1024 * 1024;
+const CHUNK_SIZE: usize = 384 * 1024;
+
+#[derive(Debug, thiserror::Error)]
+pub enum AttachmentError {
+    #[error("Attachment is not an allowed file in this session")]
+    Invalid,
+    #[error("Attachment exceeds the 16 MiB limit")]
+    TooLarge,
+    #[error("Cannot open attachment: {0}")]
+    Open(#[from] rustix::io::Errno),
+    #[error("Cannot read attachment: {0}")]
+    Read(#[from] io::Error),
+}
+
+fn references(text: &str, path: &str) -> bool {
+    text.match_indices("](").any(|(index, _)| {
+        let tail = &text[index + 2..];
+        let Some(end) = tail.find(['\r', '\n', ')']) else {
+            return false;
+        };
+        if tail.as_bytes()[end] != b')' {
+            return false;
+        }
+        let destination = tail[..end].trim();
+        let destination = destination
+            .strip_prefix('<')
+            .and_then(|s| s.strip_suffix('>'))
+            .unwrap_or(destination);
+        percent_encoding::percent_decode_str(destination)
+            .decode_utf8()
+            .is_ok_and(|s| s == path)
+    })
+}
+
+pub(crate) fn chunk(
+    root: &Path,
+    text: &str,
+    path: &str,
+    offset: u64,
+) -> Result<Value, AttachmentError> {
+    if !root.is_absolute()
+        || root.parent().is_none()
+        || path.len() > 4096
+        || !references(text, path)
+    {
+        return Err(AttachmentError::Invalid);
+    }
+    let requested = Path::new(path);
+    let extension = requested
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if !matches!(
+        extension.as_str(),
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "zip" | "pdf" | "txt" | "md" | "csv"
+    ) {
+        return Err(AttachmentError::Invalid);
+    }
+    let relative = if requested.is_absolute() {
+        requested
+            .strip_prefix(root)
+            .map_err(|_| AttachmentError::Invalid)?
+    } else {
+        requested
+    };
+    // Walk from the stored session directory. Do not follow symlinks between validation and open.
+    let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
+    let mut parent = open(
+        root,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    let mut components = relative.components().peekable();
+    while let Some(component) = components.next() {
+        if component == Component::CurDir {
+            continue;
+        }
+        let Component::Normal(name) = component else {
+            return Err(AttachmentError::Invalid);
+        };
+        if name.as_encoded_bytes().starts_with(b".") {
+            return Err(AttachmentError::Invalid);
+        }
+        let mode = if components.peek().is_some() {
+            flags | OFlags::DIRECTORY
+        } else {
+            flags
+        };
+        parent = openat(&parent, name, mode, Mode::empty())?;
+    }
+    let mut file = File::from(parent);
+    let metadata = file.metadata()?;
+    let total = metadata.len();
+    if !metadata.is_file() || offset > total {
+        return Err(AttachmentError::Invalid);
+    }
+    if total > MAX_BYTES {
+        return Err(AttachmentError::TooLarge);
+    }
+    file.seek(SeekFrom::Start(offset))?;
+    let mut bytes = vec![0; CHUNK_SIZE.min((total - offset) as usize)];
+    file.read_exact(&mut bytes)?;
+    Ok(json!({"total": total, "data": STANDARD.encode(bytes)}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_serves_referenced_workspace_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let file = root.join("a b.png");
+        std::fs::write(&file, b"sample").unwrap();
+        let text = format!(
+            "![test](a%20b.png) [same]({})",
+            file.display().to_string().replace(' ', "%20")
+        );
+        assert_eq!(
+            chunk(root, &text, "a b.png", 1).unwrap()["data"],
+            "YW1wbGU="
+        );
+        assert_eq!(
+            chunk(root, &text, file.to_str().unwrap(), 0).unwrap()["total"],
+            6
+        );
+        assert!(chunk(root, "plain a b.png", "a b.png", 0).is_err());
+        assert!(chunk(root, &text, "a b.png", 8).is_err());
+        std::fs::write(root.join("key"), b"private").unwrap();
+        assert!(chunk(root, "[key](key)", "key", 0).is_err());
+        assert!(chunk(root, "[x](../a.png)", "../a.png", 0).is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&file, root.join("other.png")).unwrap();
+            assert!(chunk(root, "[x](other.png)", "other.png", 0).is_err());
+        }
+    }
+
+    #[test]
+    fn chunks_are_bounded() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("test.zip");
+        let handle = std::fs::File::create(file).unwrap();
+        handle.set_len(CHUNK_SIZE as u64 + 1).unwrap();
+        let last = chunk(dir.path(), "[zip](test.zip)", "test.zip", CHUNK_SIZE as u64).unwrap();
+        assert_eq!(last["data"], "AA==");
+        handle.set_len(MAX_BYTES + 1).unwrap();
+        assert!(chunk(dir.path(), "[zip](test.zip)", "test.zip", 0).is_err());
+    }
+}

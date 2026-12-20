@@ -146,3 +146,46 @@ test('touch transcript keeps controls tappable and isolates wide content', async
     assert.ok(await page.locator('summary,button').evaluateAll(nodes => nodes.every(n => n.offsetHeight >= 44 && n.offsetWidth >= 44)), 'touch targets must be at least 44pt')
   }
 })
+
+test('session images, downloads and scroll bridge traffic', async t => {
+  const browser = await chromium.launch({
+    executablePath: process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    chromiumSandbox: true,
+  })
+  t.after(() => browser.close())
+  const page = await browser.newPage({viewport:{width:800,height:600}})
+  await page.addInitScript(() => {
+    window.events = []
+    window.webkit = {messageHandlers:{
+      transcript:{postMessage:event => events.push(event)},
+      thumbnail:{postMessage:async event => {
+        events.push({action:'thumbnail', ...event})
+        return 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+      }}
+    }}
+  })
+  await page.goto(pathToFileURL(path.join(__dirname, '../RelativityCore/Sources/RelativityCore/Transcript/index.html')).href)
+  await page.evaluate(() => {
+    const entries = Array.from({length:150},(_,i)=>({role:'assistant',id:'msg:'+i,messageID:String(i),text:'Line '+i}))
+    entries[0].text = '![older](earlier.png)'
+    entries.at(-1).text = '![preview](/Users/example/work/My%20Screenshot.png) [archive](shots.zip) ![external](https://example.org/no.png) [bad](file:///tmp/x)'
+    window.transcript.apply({reset:true,online:true,entries})
+  })
+  await page.waitForFunction(()=>document.querySelector('article:last-child img')?.naturalWidth===1,null,{timeout:2500})
+  assert.deepEqual(await page.evaluate(()=>events.filter(e=>e.action==='thumbnail').map(e=>[e.id,e.path])),[['149','/Users/example/work/My Screenshot.png']])
+  assert.equal(await page.locator('a, img[src^="http"]').count(),0)
+  await page.getByText('archive',{exact:true}).click()
+  assert.ok(await page.evaluate(()=>events.some(e=>e.action==='download'&&e.path==='shots.zip'&&e.id==='149')))
+  await page.locator('article:last-child img').click()
+  assert.ok(await page.evaluate(()=>events.some(e=>e.action==='preview'&&e.id==='149')))
+  const count=await page.evaluate(async()=>{
+    events.length=0
+    for(let i=0;i<45;i++) {
+      window.scrollBy(0,-24)
+      await new Promise(requestAnimationFrame)
+    }
+    await new Promise(resolve=>setTimeout(resolve,250))
+    return events.filter(e=>e.action==='position').length
+  })
+  assert.ok(count>0 && count<20, 'position messages: '+count)
+})

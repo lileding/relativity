@@ -15,6 +15,7 @@
     let topInset: CGFloat
     let bottomInset: CGFloat
     let initialPosition: (String, Double)?
+    let attachment: (@MainActor (String, String) async throws -> Data)?
     let onAction: (Action) -> Void
 
     public enum Action {
@@ -26,6 +27,8 @@
       case copy(String)
       case link(URL)
       case file(String)
+      case preview(String, String)
+      case download(String, String)
       case diff
       case question(AskQuestionPrompt)
       case error(String)
@@ -35,7 +38,9 @@
       entries: [ConversationTimelineEntry], scale: CGFloat, online: Bool,
       state: SessionRunState, jump: Int, hasOlder: Bool = false, hasNewer: Bool = false,
       topInset: CGFloat = 0, bottomInset: CGFloat = 0,
-      initialPosition: (String, Double)? = nil, onAction: @escaping (Action) -> Void
+      initialPosition: (String, Double)? = nil,
+      attachment: (@MainActor (String, String) async throws -> Data)? = nil,
+      onAction: @escaping (Action) -> Void
     ) {
       self.entries = entries
       self.scale = scale
@@ -47,6 +52,7 @@
       self.topInset = topInset
       self.bottomInset = bottomInset
       self.initialPosition = initialPosition
+      self.attachment = attachment
       self.onAction = onAction
     }
 
@@ -62,6 +68,8 @@
 
     func mount(_ view: WKWebView, coordinator: TranscriptBridge) {
       view.configuration.userContentController.add(coordinator, name: "transcript")
+      view.configuration.userContentController.addScriptMessageHandler(
+        coordinator, contentWorld: .page, name: "thumbnail")
       view.navigationDelegate = coordinator
       #if os(macOS)
         view.underPageBackgroundColor = .windowBackgroundColor
@@ -77,6 +85,8 @@
 
     private static func detach(_ view: WKWebView, coordinator: TranscriptBridge) {
       view.configuration.userContentController.removeScriptMessageHandler(forName: "transcript")
+      view.configuration.userContentController.removeScriptMessageHandler(
+        forName: "thumbnail", contentWorld: .page)
       view.navigationDelegate = nil
       coordinator.web = nil
       coordinator.pending?.cancel()
@@ -84,7 +94,9 @@
     }
 
     @MainActor
-    public final class TranscriptBridge: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+    public final class TranscriptBridge: NSObject, WKNavigationDelegate, WKScriptMessageHandler,
+      WKScriptMessageHandlerWithReply
+    {
       fileprivate weak var web: WKWebView?
       fileprivate var pending: Task<Void, Never>?
       private var current: TranscriptWebView
@@ -229,6 +241,42 @@
         }
       }
 
+      private func ownsMessage(_ id: String) -> Bool {
+        current.online
+          && current.entries.contains { entry in
+            guard case .message(let item) = entry else { return false }
+            return item.role == .assistant && item.id == id
+          }
+      }
+
+      public func userContentController(
+        _ controller: WKUserContentController, didReceive message: WKScriptMessage,
+        replyHandler: @escaping @MainActor (Any?, String?) -> Void
+      ) {
+        guard let web, message.webView === web, message.frameInfo.isMainFrame,
+          let body = message.body as? [String: Any], let id = body["id"] as? String,
+          let path = body["path"] as? String, ownsMessage(id), let fetch = current.attachment
+        else {
+          replyHandler(nil, "Attachment unavailable")
+          return
+        }
+        let version = generation
+        Task { [weak self] in
+          do {
+            let bytes = try await fetch(id, path)
+            guard let self, self.web != nil, self.generation == version, self.ownsMessage(id)
+            else {
+              replyHandler(nil, "Message removed")
+              return
+            }
+            let image = try await TranscriptImage.thumbnail(bytes)
+            replyHandler(image, nil)
+          } catch {
+            replyHandler(nil, error.localizedDescription)
+          }
+        }
+      }
+
       public func userContentController(
         _ controller: WKUserContentController, didReceive message: WKScriptMessage
       ) {
@@ -251,6 +299,10 @@
           if let pinned = body["pinned"] as? Bool { current.onAction(.pinned(pinned)) }
         case "copyCode":
           if let text = body["text"] as? String { current.onAction(.copy(text)) }
+        case "preview", "download":
+          guard let id = body["id"] as? String, let path = body["path"] as? String, ownsMessage(id)
+          else { return }
+          current.onAction(action == "preview" ? .preview(id, path) : .download(id, path))
         case "openLink":
           if let string = body["url"] as? String, let url = URL(string: string),
             let scheme = url.scheme?.lowercased(), ["https", "http"].contains(scheme),
