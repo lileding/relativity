@@ -231,6 +231,9 @@ fn save(
     tool: Option<&str>,
     update: &Value,
 ) -> Result<()> {
+    if item["role"] == "assistant" && update["questions"].is_array() {
+        item["questions"] = update["questions"].clone();
+    }
     item["lastSeq"] = json!(seq);
     let position = item["position"].as_i64().expect("message position");
     let inputs = prepare_inputs(db, id, &mut item, update)?;

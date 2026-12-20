@@ -140,18 +140,55 @@ public struct AskQuestionPrompt: Identifiable, Equatable, Sendable {
     public let status: String
     public let questions: [AskQuestionItem]
     public let isResolved: Bool
+    public let isCodex: Bool
 
     public init(
         toolCallId: String,
         status: String,
         questions: [AskQuestionItem],
-        isResolved: Bool
+        isResolved: Bool,
+        isCodex: Bool = false
     ) {
         self.id = toolCallId
         self.toolCallId = toolCallId
         self.status = status
         self.questions = questions
         self.isResolved = isResolved
+        self.isCodex = isCodex
+    }
+}
+
+private struct CodexReply: Codable {
+    let questionItemId: String
+    let question: String
+    let answer: String
+
+    static let opening = "<send_user_message_question_reply>"
+    static let closing = "</send_user_message_question_reply>"
+
+    // A reply can arrive in another turn or on another history page.
+    static func decode(_ text: String) -> (call: String, rows: [CodexReply])? {
+        let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard body.hasPrefix(opening), body.hasSuffix(closing) else { return nil }
+        let payload = body.dropFirst(opening.count).dropLast(closing.count)
+        let decoder = JSONDecoder()
+        do {
+            let rows = try decoder.decode([CodexReply].self, from: Data(payload.utf8))
+            var call: String?
+            for (index, row) in rows.enumerated() {
+                let key = try decoder.decode([JSONValue].self, from: Data(row.questionItemId.utf8))
+                guard key.count == 3, key[0] == .string("request_user_input_async"),
+                    let id = key[1].stringValue, !id.isEmpty, call == nil || call == id,
+                    key[2] == .number(Double(index))
+                else { return nil }
+                call = id
+            }
+            guard let call else { return nil }
+            return (call, rows)
+        } catch {
+            // Preserve literal user text when the envelope does not match the protocol.
+            return nil
+        }
     }
 }
 
@@ -164,6 +201,26 @@ public enum AskQuestionAnswerFormatter {
             self.selectedIndices = selectedIndices.sorted()
             self.skipped = skipped
         }
+    }
+
+    public static func codexReply(prompt: AskQuestionPrompt, answers: [Int: Answer], custom: [Int: String]) throws
+        -> String
+    {
+        let encoder = JSONEncoder()
+        let rows = try prompt.questions.map { question in
+            let index = question.index
+            let key: [JSONValue] = [
+                .string("request_user_input_async"), .string(prompt.toolCallId), .number(Double(index)),
+            ]
+            let selection = answers[index]?.selectedIndices.first
+            let text = custom[index]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let choice = question.options.first { $0.index == selection }?.rawText
+            return CodexReply(
+                questionItemId: String(decoding: try encoder.encode(key), as: UTF8.self),
+                question: question.question, answer: text.isEmpty ? (choice ?? "") : text)
+        }
+        let payload = String(decoding: try encoder.encode(rows), as: UTF8.self)
+        return "\(CodexReply.opening)\n\(payload)\n\(CodexReply.closing)"
     }
 
     public static func format(prompt: AskQuestionPrompt, answers: [Int: Answer]) -> String {
@@ -224,9 +281,45 @@ public enum ConversationTimeline {
             buffer.removeAll(keepingCapacity: true)
         }
 
+        var replies: [String: [CodexReply]] = [:]
+        var cleanAnswers: [String: String] = [:]
+        for item in items where item.role == .user && item.text.contains("<send_user_message_question_reply>") {
+            guard let reply = CodexReply.decode(item.text) else { continue }
+            replies[reply.call] = reply.rows
+            cleanAnswers[item.id] = reply.rows.map { row in
+                let answer = row.answer.isEmpty ? "Skipped" : row.answer
+                return reply.rows.count == 1 ? answer : "\(row.question)\n\(answer)"
+            }.joined(separator: "\n\n")
+        }
+
         var idx = 0
         while idx < items.count {
-            let item = items[idx]
+            var item = items[idx]
+            if let answer = cleanAnswers[item.id] { item.text = answer }
+            if item.role == .assistant, let call = item.itemId,
+                let questions = item.questions
+                    ?? replies[call]?.map({
+                        TimelineItem.CodexQuestion(title: $0.question, options: nil)
+                    }),
+                !questions.isEmpty
+            {
+                flushBuffer()
+                let resolved = replies[call] != nil
+                let prompts = questions.enumerated().map { index, question in
+                    AskQuestionItem(
+                        index: index, question: question.title,
+                        options: (question.options ?? []).enumerated().map {
+                            AskQuestionOption(index: $0, rawText: $1)
+                        },
+                        isMultiSelect: false)
+                }
+                let prompt = AskQuestionPrompt(
+                    toolCallId: call, status: resolved ? "completed" : "pending",
+                    questions: prompts, isResolved: resolved, isCodex: true)
+                entries.append(.questionPrompt(prompt))
+                idx += 1
+                continue
+            }
             if item.role == .tool,
                let prompt = parseAskQuestion(from: item, itemIndex: idx, allItems: items) {
                 flushBuffer()

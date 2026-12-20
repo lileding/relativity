@@ -898,7 +898,13 @@ fn history_cursor(res: &Value) -> Option<Value> {
 fn item_update(item: &Value, turn: Option<&str>) -> Result<Option<Value>> {
     let kind = str_field(item, "type")?;
     let mut update = match kind {
-        "agentMessage" => chunk("agent_message_chunk", str_field(item, "text")?),
+        "agentMessage" => {
+            let mut message = chunk("agent_message_chunk", str_field(item, "text")?);
+            if let Some(questions) = item["questions"].as_array().filter(|q| !q.is_empty()) {
+                message["questions"] = json!(questions);
+            }
+            message
+        }
         "userMessage" => crate::workspace::attachment::user_message(
             item["content"]
                 .as_array()
@@ -965,6 +971,30 @@ fn item_update(item: &Value, turn: Option<&str>) -> Result<Option<Value>> {
 mod tests {
     use super::*;
     use crate::store::sqlite::SqliteStore;
+
+    #[test]
+    fn async_questions_survive_live_and_native_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteStore::open(&dir.path().join("history.db")).unwrap();
+        store
+            .sync_discovered_session("s", "codex", "/tmp", None, None)
+            .unwrap();
+        let questions = json!([{"title":"Choose","options":["A","B"]},{"title":"Why?"}]);
+        let item = json!({"type":"agentMessage","id":"call_1","text":"Choose\n- A\n- B",
+            "questions":questions});
+        let update = item_update(&item, Some("turn")).unwrap().unwrap();
+        store
+            .append_event("s", "session/update", &json!({"update":update}), 10)
+            .unwrap();
+        let live = store.history("s", &json!({})).unwrap();
+        assert_eq!(live["messages"][0]["questions"], questions);
+        store
+            .native_history("s", None, &json!({"items":[update]}))
+            .unwrap();
+        let page = store.history("s", &json!({})).unwrap();
+        assert_eq!(page["messages"][0]["questions"], questions);
+        assert_eq!(page["messages"][0]["text"], item["text"]);
+    }
 
     #[test]
     fn input_images_survive_snapshots_and_are_scoped_to_the_message() {

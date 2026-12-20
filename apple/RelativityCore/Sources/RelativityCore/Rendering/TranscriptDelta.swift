@@ -18,6 +18,7 @@ struct TranscriptDelta: Encodable {
     var text: String?
     var steps: [Step]?
     var resolved: Bool?
+    var options: [String]?
     var hasDetail: Bool?
     var messageID: String?
     var images: [String]?
@@ -37,6 +38,9 @@ struct TranscriptDelta: Encodable {
       case .questionPrompt(let prompt):
         role = "question"
         resolved = prompt.isResolved
+        if prompt.isCodex && !prompt.isResolved && prompt.questions.count == 1 {
+          options = prompt.questions.first?.options.map(\.displayText)
+        }
         text =
           (prompt.isResolved ? "Answered · " : "")
           + prompt.questions.map(\.question).joined(separator: "\n")
@@ -74,9 +78,14 @@ struct TranscriptDelta: Encodable {
     }
   }
 
-  static func firstPaint(_ entries: [ConversationTimelineEntry]) -> [ConversationTimelineEntry] {
-    // A screenful of recent messages can render while the rest of the page is prepared.
-    entries.count > 12 ? Array(entries.suffix(12)) : entries
+  static func firstPaint(_ entries: [ConversationTimelineEntry], anchor: String? = nil)
+    -> [ConversationTimelineEntry]
+  {
+    guard entries.count > 12 else { return entries }
+    guard let anchor else { return Array(entries.suffix(12)) }
+    guard let index = entries.firstIndex(where: { $0.id == anchor }) else { return entries }
+    let start = min(max(0, index - 2), entries.count - 12)
+    return Array(entries[start..<(start + 12)])
   }
 
   static func encoded(

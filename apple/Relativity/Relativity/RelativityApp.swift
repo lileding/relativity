@@ -244,6 +244,7 @@ struct OverviewWorkspaceView: View {
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var drafts = MobileDrafts()
+    @State private var transcriptPreloader = TranscriptPreloader()
     @State private var visibility: NavigationSplitViewVisibility = .all
     #endif
     @State private var selectedSession: ScopedSessionID?
@@ -519,6 +520,18 @@ struct OverviewWorkspaceView: View {
             }
         }
         .environment(drafts)
+        .environment(transcriptPreloader)
+        .task(id: selectedSession) {
+            // Keep setup out of the navigation transition.
+            do {
+                try await Task.sleep(for: .milliseconds(600))
+                transcriptPreloader.prepare()
+            } catch is CancellationError {
+                return
+            } catch {
+                assertionFailure(error.localizedDescription)
+            }
+        }
         .focusedSceneValue(\.mobileModal, $activeModal)
     }
     #endif

@@ -245,6 +245,11 @@ function render(entry, order) {
     case 'activity': renderRun(row, entry); break
     case 'question':
         row.replaceChildren(element('p', entry.text))
+        if (entry.options?.length) {
+            const list = element('ol')
+            for (const option of entry.options) list.append(element('li', option))
+            row.append(list)
+        }
         if (!entry.resolved) row.append(button('Answer', () => post('answerQuestion', {id:entry.id})))
         break
     default: row.textContent = entry.text
@@ -291,8 +296,8 @@ function prefetch() {
 }
 window.addEventListener('scroll', () => {
     const remaining = document.documentElement.scrollHeight - scrollY - innerHeight
-    if (following && pinned && remaining > 48) {
-        requestAnimationFrame(() => { if (following && pinned) restore(null) })
+    if (following && scrollY !== previousY && (pinned ? remaining > 48 : lastAnchor)) {
+        requestAnimationFrame(() => { if (following) restore(lastAnchor) })
         return
     }
     if (scrollY === previousY) return
@@ -338,7 +343,7 @@ main.addEventListener('toggle', event => {
 },true)
 window.transcript = {
     apply(packet) {
-        let position = anchor()
+        let position = following && lastAnchor ? lastAnchor : anchor()
         if (packet.reset || packet.order || packet.remove?.length || packet.entries?.length) pageEdge = null
         if (packet.reset || packet.scrollToBottom) direction = null
         if (packet.reset) {
@@ -410,7 +415,7 @@ window.transcript = {
             position = {node:rows.get(packet.anchor), y:packet.offset}
         }
         if (packet.scrollToBottom) pin(true)
-        if (packet.reset || packet.scrollToBottom) following = !!packet.touchScrolling && pinned
+        if (packet.reset || packet.scrollToBottom) following = !!packet.touchScrolling
         restore(position)
         // A short page (often one collapsed tool run) cannot produce a scroll event.
         if (online && pinned && hasOlder && !hasNewer && main.childElementCount &&

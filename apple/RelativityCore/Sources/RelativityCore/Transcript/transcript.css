@@ -77,6 +77,11 @@ summary:hover, button:hover { color: var(--ink); }
 details details { margin: 6px 0; }
 details details summary { padding: 6px 12px; }
 .failed { color: light-dark(#ad311a, #ff9988); }
+.question { border-radius: 14px; border: 1px solid var(--line); padding: 14px 16px; background: var(--panel); }
+.question p { margin: 0; font-weight: 600; white-space: pre-wrap; }
+.question ol { margin: 10px 0; }
+.question li + li { margin-top: 6px; }
+.question button { margin-top: 8px; font-size: inherit; min-height: 44px; }
 .question button, .activity button { border: 1px solid var(--line); padding: 6px 12px; color: var(--accent); }
 @media (max-width: 600px) { main { padding: 14px 16px; } }
 footer:not(:empty) { max-width: 800px; padding: 0 24px 12px; margin: auto; font-size: .88rem; color: var(--muted); }

@@ -134,6 +134,73 @@ final class RenderingTests: XCTestCase {
         XCTAssertEqual(detail, "../../dfly-gpu/DragonFlyBSD/README.md")
     }
 
+    func testCodexQuestionsAndHistoricalReply() throws {
+        let message = #"""
+            {"id":"q","role":"assistant","text":"Which?\n- A\n- B","itemId":"call_a","turnId":"origin",
+             "questions":[{"title":"Which?","options":["A","B"]},{"title":"Why?"}]}
+            """#
+        let item = try JSONDecoder().decode(TimelineItem.self, from: Data(message.utf8))
+        guard case .questionPrompt(let prompt) = ConversationTimeline.project([item]).first else {
+            return XCTFail("Expected a selectable Codex question")
+        }
+        XCTAssertFalse(prompt.isResolved)
+        XCTAssertEqual(prompt.questions.map(\.question), ["Which?", "Why?"])
+        XCTAssertEqual(prompt.questions[0].options.map(\.rawText), ["A", "B"])
+        XCTAssertTrue(prompt.questions[1].options.isEmpty)
+        let reply = TimelineItem(
+            id: "r", role: .user,
+            text: #"""
+                <send_user_message_question_reply>
+                [{"questionItemId":"[\"request_user_input_async\",\"call_a\",0]","question":"Which?","answer":"B"},
+                 {"questionItemId":"[\"request_user_input_async\",\"call_a\",1]","question":"Why?","answer":"补充说明"}]
+                </send_user_message_question_reply>
+                """#)
+        let step = TimelineItem(role: .tool, text: "Read")
+        let entries = ConversationTimeline.project([item, step, reply])
+        guard case .questionPrompt(let answered) = entries.first, case .message(let result) = entries.last else {
+            return XCTFail("Expected resolved prompt and clean reply")
+        }
+        XCTAssertTrue(answered.isResolved)
+        XCTAssertEqual(result.text, "Which?\nB\n\nWhy?\n补充说明")
+        XCTAssertEqual(result.id, reply.id)
+        XCTAssertEqual(ConversationTimeline.project([reply]).first, .message(result))
+        var old = TimelineItem(id: "old", role: .assistant, text: item.text)
+        old.itemId = "call_a"
+        XCTAssertEqual(ConversationTimeline.project([old]), [.message(old)])
+        guard case .questionPrompt(let restored) = ConversationTimeline.project([old, step, reply]).first else {
+            return XCTFail("Legacy prompt must match by call ID across tool steps")
+        }
+        XCTAssertTrue(restored.isResolved)
+        var malformed = reply
+        malformed.text += " examples"
+        XCTAssertEqual(ConversationTimeline.project([malformed]), [.message(malformed)])
+    }
+
+    func testCodexSubmitUsesIndexedReplyAndCustomText() throws {
+        let prompt = AskQuestionPrompt(
+            toolCallId: "call_1", status: "pending",
+            questions: [
+                AskQuestionItem(
+                    index: 0, question: "Which?", options: [AskQuestionOption(index: 0, rawText: "A")],
+                    isMultiSelect: false),
+                AskQuestionItem(index: 1, question: "Why?", options: [], isMultiSelect: false),
+            ], isResolved: false, isCodex: true)
+        let answer = try AskQuestionAnswerFormatter.codexReply(
+            prompt: prompt, answers: [0: .init(selectedIndices: [0], skipped: false)],
+            custom: [1: "中文 \"test\"\nsecond line"])
+        XCTAssertTrue(answer.hasPrefix("<send_user_message_question_reply>\n"))
+        let data = Data(try XCTUnwrap(answer.split(separator: "\n").dropFirst().first).utf8)
+        let rows = try JSONDecoder().decode([[String: String]].self, from: data)
+        XCTAssertEqual(rows[0]["answer"], "A")
+        XCTAssertEqual(rows[1]["answer"], "中文 \"test\"\nsecond line")
+        XCTAssertEqual(rows[1]["questionItemId"], #"["request_user_input_async","call_1",1]"#)
+        let reply = TimelineItem(role: .user, text: answer)
+        guard case .message(let clean) = ConversationTimeline.project([reply]).first else {
+            return XCTFail("Expected a readable answer")
+        }
+        XCTAssertEqual(clean.text, "Which?\nA\n\nWhy?\n中文 \"test\"\nsecond line")
+    }
+
     func testConversationTimelineExtractsAskQuestionAndSuppressesFallbackDump() {
         let rawQuestions: JSONValue = .array([
             .object([

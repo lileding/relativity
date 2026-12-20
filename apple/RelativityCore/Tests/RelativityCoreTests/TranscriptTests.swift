@@ -39,6 +39,17 @@ final class TranscriptTests: XCTestCase {
     XCTAssertEqual(backfill.entries.map(\.id) + first.map(\.id), entries.map(\.id))
   }
 
+  func testFirstPaintIncludesSavedReadingPosition() {
+    let entries = (0..<100).map {
+      ConversationTimelineEntry.message(TimelineItem(id: String($0), role: .assistant, text: "row"))
+    }
+    let first = TranscriptDelta.firstPaint(entries, anchor: "msg:48")
+    XCTAssertTrue(first.contains(entries[48]))
+    XCTAssertLessThan(first.count, entries.count)
+    XCTAssertEqual(TranscriptDelta(previous: first, current: entries).order, entries.map(\.id))
+    XCTAssertEqual(TranscriptDelta.firstPaint(entries, anchor: "missing"), entries)
+  }
+
   func testIncrementalTranscript() throws {
     let a = ConversationTimelineEntry.message(TimelineItem(id: "a", role: .user, text: "hi"))
     let b = ConversationTimelineEntry.message(

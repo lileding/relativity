@@ -61,6 +61,33 @@ test('isolated transcript: rendering, incremental updates, scrolling and actions
   await answer.click()
   assert.equal(await page.evaluate(() => events.some(e => e.action==='answerQuestion' && e.id==='ask:1')),true)
 
+  await apply({reset:true,online:true,entries:[{
+    role:'question',id:'ask:2',text:'Choose',options:['A','B <test>'],resolved:false
+  }]})
+  assert.deepEqual(await page.locator('.question li').allTextContents(), ['A','B <test>'])
+  await apply({entries:[{role:'question',id:'ask:2',text:'Answered · Choose',resolved:true}]})
+  assert.equal(await page.locator('.question button, .question li').count(),0)
+
+  const history = Array.from({length:50},(_,i)=>({...second,id:'history'+i,text:'Row '+i}))
+  await apply({reset:true,entries:history,topInset:110,bottomInset:140,touchScrolling:true})
+  const lastBottom = () => page.evaluate(() => innerHeight-document.querySelector('main').lastChild.getBoundingClientRect().bottom)
+  assert.ok(await lastBottom() >= 140)
+  await apply({bottomInset:230})
+  assert.ok(await lastBottom() >= 230)
+  await apply({reset:true,entries:history,anchor:'history20',offset:100,touchScrolling:true,topInset:110,bottomInset:140})
+  const savedTop = () => page.locator('[data-id="history20"]').evaluate(row=>row.getBoundingClientRect().top)
+  assert.ok(Math.abs(await savedTop()-100)<1)
+  // WebKit may restore an old scroll offset just after attaching the page.
+  await page.evaluate(() => window.scrollTo(0,0))
+  await page.waitForTimeout(150)
+  assert.ok(Math.abs(await savedTop()-100)<1)
+  await apply({bottomInset:220})
+  assert.ok(Math.abs(await savedTop()-100)<1)
+  await page.evaluate(() => { window.dispatchEvent(new Event('touchstart')); window.scrollTo(0,50) })
+  await page.waitForTimeout(150)
+  assert.equal(await page.evaluate(() => window.scrollY),50)
+  await apply({reset:true,entries:[],topInset:0,bottomInset:0})
+
   // Right-aligned bubbles and inter-row gaps can leave the viewport centre empty.
   const bubbles = Array.from({length:50},(_,i)=>({role:'user', id:'user:'+i, text:'short'}))
   await apply({reset:true,scale:1,entries:bubbles})

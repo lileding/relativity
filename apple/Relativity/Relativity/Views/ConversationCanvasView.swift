@@ -19,7 +19,6 @@ struct ConversationCanvasView: View {
     #if os(macOS)
     @Environment(\.relativityFontScale) private var fontScale
     @State private var draft = ComposerDraft()
-    @State private var composerHeight: CGFloat = 0
     @AppStorage(RelativityFontScale.storageKey) private var storedFontScale: Double = RelativityFontScale.defaultScale
     #else
     @State private var showingInfo = false
@@ -30,6 +29,8 @@ struct ConversationCanvasView: View {
     @ScaledMetric(relativeTo: .body) private var fontScale: CGFloat = 16.0 / 15.0
     #endif
 
+    @State private var composerHeight: CGFloat = 0
+    @State private var noticeHeight: CGFloat = 0
     @State private var actionError: String?
     @State private var jump = 0
     @State private var unread = false
@@ -175,32 +176,44 @@ struct ConversationCanvasView: View {
 
     @ViewBuilder
     private var conversation: some View {
-        #if os(macOS)
         GeometryReader { bounds in
-            messages(topInset: bounds.safeAreaInsets.top, bottomInset: composerHeight)
-                .overlay(alignment: .top) {
-                    LinearGradient(
-                        colors: [canvasBackgroundColor.opacity(0.94), canvasBackgroundColor.opacity(0)],
-                        startPoint: .top, endPoint: .bottom
-                    )
-                    .frame(height: bounds.safeAreaInsets.top + 24)
-                    .allowsHitTesting(false)
-                }
-                .overlay(alignment: .bottom) {
-                    LinearGradient(
-                        stops: [
-                            .init(color: canvasBackgroundColor.opacity(0), location: 0),
-                            .init(color: canvasBackgroundColor.opacity(0.28), location: 0.51),
-                            .init(color: canvasBackgroundColor, location: 1),
-                        ],
-                        startPoint: .top, endPoint: .bottom
-                    )
-                    .frame(height: composerHeight)
-                    .allowsHitTesting(false)
-                }
-                .ignoresSafeArea(.container, edges: .top)
+            let top = bounds.safeAreaInsets.top + noticeHeight
+            GeometryReader { page in
+                // The keyboard already shortens the page. Only reserve the exposed home indicator area.
+                let extensionHeight = page.size.height - bounds.size.height - bounds.safeAreaInsets.top
+                let bottom = composerHeight + max(0, extensionHeight)
+                messages(topInset: top, bottomInset: bottom)
+                    .overlay(alignment: .top) {
+                        LinearGradient(
+                            colors: [canvasBackgroundColor.opacity(0.94), canvasBackgroundColor.opacity(0)],
+                            startPoint: .top, endPoint: .bottom
+                        )
+                        .frame(height: top + 24)
+                        .allowsHitTesting(false)
+                    }
+                    .overlay(alignment: .bottom) {
+                        LinearGradient(
+                            stops: [
+                                .init(color: canvasBackgroundColor.opacity(0), location: 0),
+                                .init(color: canvasBackgroundColor.opacity(0.28), location: 0.51),
+                                .init(color: canvasBackgroundColor, location: 1),
+                            ],
+                            startPoint: .top, endPoint: .bottom
+                        )
+                        .frame(height: bottom)
+                        .allowsHitTesting(false)
+                    }
+            }
+            .ignoresSafeArea(.container, edges: .vertical)
         }
-        .overlay(alignment: .top) { offlineNotice }
+        .overlay(alignment: .top) {
+            VStack(spacing: 0) { offlineNotice }
+                .onGeometryChange(for: CGFloat.self) {
+                    $0.size.height
+                } action: {
+                    noticeHeight = $0
+                }
+        }
         .overlay(alignment: .bottom) {
             composerContent()
                 .onGeometryChange(for: CGFloat.self) {
@@ -209,11 +222,11 @@ struct ConversationCanvasView: View {
                     composerHeight = $0
                 }
         }
-        #else
-        VStack(spacing: 0) {
-            offlineNotice
-            messages()
-            composerContent()
+        #if os(iOS)
+        .overlay(alignment: .bottom) {
+            if !isPinnedToBottom && !items.isEmpty {
+                jumpButton.padding(.bottom, composerHeight + 2)
+            }
         }
         #endif
     }
@@ -235,13 +248,12 @@ struct ConversationCanvasView: View {
         .sheet(item: $question) { prompt in
             VStack(alignment: .trailing) {
                 Button("Close") { question = nil }.keyboardShortcut(.cancelAction)
-                ScrollView {
-                    AskQuestionCardView(prompt: prompt, isHostOnline: isHostOnline) { answer in
-                        guard case .questionPrompt(let active) = projectedEntries.first(where: { $0.id == "ask:" + prompt.id }),
-                              !active.isResolved else { throw QuestionError.alreadyAnswered }
-                        try await manager.sendPrompt(to: scopedId, text: answer)
-                        question = nil
+                AskQuestionCardView(prompt: prompt, isHostOnline: isHostOnline) { answer in
+                    guard projectedEntries.contains(.questionPrompt(prompt)), !prompt.isResolved else {
+                        throw QuestionError.alreadyAnswered
                     }
+                    try await manager.sendPrompt(to: scopedId, text: answer)
+                    question = nil
                 }
             }
             .padding()
@@ -341,7 +353,6 @@ struct ConversationCanvasView: View {
     private func composerContent() -> some View {
         VStack(spacing: 8) {
             #if os(iOS)
-            if !isPinnedToBottom && !items.isEmpty { jumpButton }
             if let approval = manager.pendingApprovals.first(where: {
                 $0.hostId == scopedId.hostId && $0.sessionId == scopedId.sessionId
             }) {
@@ -445,6 +456,7 @@ struct ConversationCanvasView: View {
             .presentationDragIndicator(.visible)
         }
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(.hidden, for: .navigationBar)
         #endif
         .toolbar {
             #if os(iOS)
@@ -457,7 +469,9 @@ struct ConversationCanvasView: View {
                         Text(conversationSubtitle).font(.caption).foregroundStyle(.secondary)
                     }
                     .lineLimit(1)
+                    .padding(.horizontal, 12)
                     .frame(minHeight: 44)
+                    .relativityGlassCapsule(interactive: true)
                 }
                 .buttonStyle(.plain)
                 .accessibilityHint("Conversation details")
@@ -595,6 +609,7 @@ private struct AskQuestionCardView: View {
 
     @State private var currentIndex: Int = 0
     @State private var selectionsByQuestion: [Int: Set<Int>] = [:]
+    @State private var customAnswers: [Int: String] = [:]
     @State private var skippedQuestions: Set<Int> = []
     @State private var isSubmitting: Bool = false
     @State private var submitError: String? = nil
@@ -611,7 +626,7 @@ private struct AskQuestionCardView: View {
 
     var body: some View {
         if prompt.isResolved {
-            resolvedView
+            ScrollView { resolvedView }
         } else if let q = currentQuestion {
             activeWizardView(q)
         }
@@ -679,11 +694,8 @@ private struct AskQuestionCardView: View {
         }
     }
 
-    private func activeWizardView(_ q: AskQuestionItem) -> some View {
-        let selected = selectionsByQuestion[safeIndex] ?? []
-        let canSubmitCurrent = !selected.isEmpty && !isSubmitting && isHostOnline
-        let isLastQuestion = safeIndex + 1 >= prompt.questions.count
-
+    private func questionOptions(_ q: AskQuestionItem) -> some View {
+        let selected = selectionsByQuestion[q.index] ?? []
         return VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 8) {
                 Text("Question \(safeIndex + 1) of \(prompt.questions.count)")
@@ -694,7 +706,7 @@ private struct AskQuestionCardView: View {
                     .background(Color.accentColor.opacity(0.14), in: Capsule())
 
                 Label(
-                    q.isMultiSelect ? "Multi-select" : "Single choice",
+                    q.options.isEmpty ? "Text" : (q.isMultiSelect ? "Multi-select" : "Single choice"),
                     systemImage: q.isMultiSelect ? "checklist" : "circle.inset.filled"
                 )
                 .font(.system(size: 11, weight: .medium))
@@ -709,7 +721,9 @@ private struct AskQuestionCardView: View {
                     HStack(spacing: 5) {
                         ForEach(0..<prompt.questions.count, id: \.self) { idx in
                             let isCurrent = idx == safeIndex
-                            let hasAnswer = !(selectionsByQuestion[idx]?.isEmpty ?? true)
+                            let hasAnswer =
+                                !(selectionsByQuestion[idx]?.isEmpty ?? true)
+                                || !customAnswers[idx, default: ""].isEmpty
                             let isSkipped = skippedQuestions.contains(idx)
                             Capsule()
                                 .fill(
@@ -813,6 +827,36 @@ private struct AskQuestionCardView: View {
                     .disabled(isSubmitting)
                 }
             }
+        }
+    }
+
+    private func activeWizardView(_ q: AskQuestionItem) -> some View {
+        let selected = selectionsByQuestion[safeIndex] ?? []
+        let custom = customAnswers[q.index, default: ""].trimmingCharacters(in: .whitespacesAndNewlines)
+        let canSubmitCurrent = (!selected.isEmpty || !custom.isEmpty) && !isSubmitting && isHostOnline
+        let isLastQuestion = safeIndex + 1 >= prompt.questions.count
+
+        return VStack(alignment: .leading, spacing: 14) {
+            ScrollView {
+                questionOptions(q)
+            }
+            .id(q.id)
+
+            if prompt.isCodex {
+                TextField(
+                    "Your answer",
+                    text: Binding(
+                        get: { customAnswers[q.index, default: ""] },
+                        set: { text in
+                            customAnswers[q.index] = text
+                            selectionsByQuestion[q.index] = []
+                            skippedQuestions.remove(q.index)
+                        }), axis: .vertical
+                )
+                .textFieldStyle(.roundedBorder)
+                .lineLimit(1...6)
+                .disabled(isSubmitting)
+            }
 
             if let submitError {
                 Text(submitError)
@@ -883,6 +927,7 @@ private struct AskQuestionCardView: View {
     private func toggleOption(_ optionIndex: Int, for q: AskQuestionItem) {
         submitError = nil
         skippedQuestions.remove(q.index)
+        customAnswers[q.index] = nil
         if q.isMultiSelect {
             var current = selectionsByQuestion[q.index] ?? []
             if current.contains(optionIndex) {
@@ -899,6 +944,7 @@ private struct AskQuestionCardView: View {
     private func skipQuestion(at idx: Int) {
         submitError = nil
         selectionsByQuestion[idx] = []
+        customAnswers[idx] = nil
         skippedQuestions.insert(idx)
         advanceOrSubmit(from: idx)
     }
@@ -914,17 +960,21 @@ private struct AskQuestionCardView: View {
         var answerMap: [Int: AskQuestionAnswerFormatter.Answer] = [:]
         for q in prompt.questions {
             let chosen = Array(selectionsByQuestion[q.index] ?? []).sorted()
-            let skipped = skippedQuestions.contains(q.index) || chosen.isEmpty
+            let skipped = skippedQuestions.contains(q.index) || (chosen.isEmpty && customAnswers[q.index] == nil)
             answerMap[q.index] = AskQuestionAnswerFormatter.Answer(
                 selectedIndices: skipped ? [] : chosen,
                 skipped: skipped
             )
         }
-        let formatted = AskQuestionAnswerFormatter.format(prompt: prompt, answers: answerMap)
         submitError = nil
         isSubmitting = true
         Task {
             do {
+                let formatted =
+                    prompt.isCodex
+                    ? try AskQuestionAnswerFormatter.codexReply(
+                        prompt: prompt, answers: answerMap, custom: customAnswers)
+                    : AskQuestionAnswerFormatter.format(prompt: prompt, answers: answerMap)
                 try await onSubmit(formatted)
                 await MainActor.run {
                     isSubmitting = false

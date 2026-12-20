@@ -2,9 +2,47 @@
   import SwiftUI
   import WebKit
 
+  #if os(iOS)
+    /// A window may keep one unused local page. Never recycle a page containing session data.
+    @MainActor @Observable public final class TranscriptPreloader: NSObject, WKNavigationDelegate {
+      @ObservationIgnored private var page: WKWebView?
+      @ObservationIgnored private var ready = false
+
+      public func prepare() {
+        guard page == nil, let url = TranscriptResources.page else { return }
+        let view = TranscriptWebView.newPage()
+        page = view
+        view.navigationDelegate = self
+        view.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
+      }
+
+      public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if webView === page { ready = true }
+      }
+
+      public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        if webView === page {
+          page = nil
+          ready = false
+        }
+      }
+
+      fileprivate func take() -> WKWebView? {
+        defer {
+          page = nil
+          ready = false
+        }
+        return ready ? page : nil
+      }
+    }
+  #endif
+
   /// The parent keys this view by ScopedSessionID. A detached page cannot send actions.
   @MainActor public struct TranscriptWebView {
     @Environment(\.colorScheme) private var scheme
+    #if os(iOS)
+      @Environment(TranscriptPreloader.self) private var preloader: TranscriptPreloader?
+    #endif
     let entries: [ConversationTimelineEntry]
     let scale: CGFloat
     let online: Bool
@@ -58,10 +96,21 @@
 
     public func makeCoordinator() -> TranscriptBridge { TranscriptBridge(self) }
 
-    private func makeWebView(_ coordinator: TranscriptBridge) -> WKWebView {
+    fileprivate static func newPage() -> WKWebView {
       let config = WKWebViewConfiguration()
       config.websiteDataStore = .nonPersistent()
       let view = WKWebView(frame: .zero, configuration: config)
+      return view
+    }
+
+    private func makeWebView(_ coordinator: TranscriptBridge) -> WKWebView {
+      #if os(iOS)
+        if let prepared = preloader?.take() {
+          mount(prepared, coordinator: coordinator)
+          return prepared
+        }
+      #endif
+      let view = Self.newPage()
       mount(view, coordinator: coordinator)
       return view
     }
@@ -82,7 +131,11 @@
         view.backgroundColor = .clear
       #endif
       coordinator.web = view
-      coordinator.load()
+      if let url = TranscriptResources.page, view.url == url, !view.isLoading {
+        coordinator.pageReady()
+      } else {
+        coordinator.load()
+      }
     }
 
     private static func detach(_ view: WKWebView, coordinator: TranscriptBridge) {
@@ -180,6 +233,11 @@
         }
       }
 
+      fileprivate func pageReady() {
+        ready = true
+        schedule()
+      }
+
       private func schedule() {
         guard ready, pending == nil else { return }
         let version = generation
@@ -200,8 +258,8 @@
             let appearance = dark
             var entries = snapshot.entries
             #if os(iOS)
-              if sent?.isEmpty ?? true, snapshot.initialPosition == nil, !snapshot.hasNewer {
-                entries = TranscriptDelta.firstPaint(entries)
+              if sent?.isEmpty ?? true, !snapshot.hasNewer {
+                entries = TranscriptDelta.firstPaint(entries, anchor: snapshot.initialPosition?.0)
               }
             #endif
             let partial = entries.count < snapshot.entries.count
@@ -215,7 +273,7 @@
             packet["hasNewer"] = snapshot.hasNewer
             packet["topInset"] = Double(snapshot.topInset)
             packet["bottomInset"] = Double(snapshot.bottomInset)
-            if sent == nil, let (id, y) = snapshot.initialPosition {
+            if sent?.isEmpty ?? true, let (id, y) = snapshot.initialPosition {
               packet["anchor"] = id
               packet["offset"] = y
             }
@@ -302,9 +360,7 @@
           let body = message.body as? [String: Any], let action = body["action"] as? String
         else { return }
         switch action {
-        case "ready":
-          ready = true
-          schedule()
+        case "ready": pageReady()
         case "position":
           if let id = body["id"] as? String, let y = body["y"] as? Double {
             current.onAction(.position(id, y))

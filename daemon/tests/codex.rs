@@ -64,6 +64,9 @@ async fn next_event(rx: &mut tokio::sync::mpsc::Receiver<String>, key: &str) -> 
 }
 #[tokio::test]
 async fn shared_thread_history_live_turn_approval_and_cancel() {
+    const REPLY: &str = r#"<send_user_message_question_reply>
+[{"questionItemId":"[\"request_user_input_async\",\"call_q\",0]","question":"Which?","answer":"B"}]
+</send_user_message_question_reply>"#;
     let tmp = tempfile::tempdir().unwrap();
     let control = tmp.path().join("app-server-control");
     std::fs::create_dir(&control).unwrap();
@@ -109,7 +112,7 @@ async fn shared_thread_history_live_turn_approval_and_cancel() {
                 }
                 "turn/steer" => {
                     assert_eq!(p["expectedTurnId"], "t");
-                    assert_eq!(p["input"][0]["text"], "follow-up");
+                    assert_eq!(p["input"][0]["text"], REPLY);
                     json!({})
                 }
                 "turn/start" => {
@@ -126,6 +129,13 @@ async fn shared_thread_history_live_turn_approval_and_cancel() {
                     send(&mut ws,json!({"method":"item/agentMessage/delta","params":{"threadId":"other","itemId":"a","delta":"foreign"}})).await;
                     send(&mut ws,json!({"method":"item/agentMessage/delta","params":{"threadId":"shared","itemId":"b","delta":"answer"}})).await;
                     send(&mut ws,json!({"method":"item/completed","params":{"threadId":"shared","item":{"type":"agentMessage","id":"b","text":"answer"}}})).await;
+                    send(
+                        &mut ws,
+                        json!({"method":"item/completed","params":{"threadId":"shared","turnId":"t",
+                            "item":{"type":"agentMessage","id":"call_q","text":"Which?\n- A\n- B",
+                            "questions":[{"title":"Which?","options":["A","B"]}]}}}),
+                    )
+                    .await;
                     send(&mut ws,json!({"id":"approval","method":"item/commandExecution/requestApproval","params":{"threadId":"shared","turnId":"t","itemId":"c","command":"pwd"}})).await;
                     continue;
                 }
@@ -204,6 +214,19 @@ async fn shared_thread_history_live_turn_approval_and_cancel() {
         }
     };
     assert_eq!(answers, 1);
+    let page = call(
+        &h,
+        "x-relativity/session.history",
+        json!({"sessionId":"shared"}),
+    )
+    .await;
+    let question = page["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["itemId"] == "call_q")
+        .unwrap();
+    assert_eq!(question["questions"][0]["options"], json!(["A", "B"]));
     call(
         &h,
         "x-relativity/permission.respond",
@@ -213,7 +236,7 @@ async fn shared_thread_history_live_turn_approval_and_cancel() {
     call(
         &h,
         "session/prompt",
-        json!({"sessionId":"shared","prompt":[{"type":"text","text":"follow-up"}]}),
+        json!({"sessionId":"shared","prompt":[{"type":"text","text":REPLY}]}),
     )
     .await;
     call(&h, "session/cancel", json!({"sessionId":"shared"})).await;

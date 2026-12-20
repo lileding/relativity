@@ -151,6 +151,11 @@ public struct TimelineItem: Codable, Sendable, Equatable, Identifiable {
     public let role: TimelineRole
     public var text: String
     public var toolCall: TimelineToolCall?
+    struct CodexQuestion: Codable, Equatable, Sendable {
+        let title: String
+        let options: [String]?
+    }
+    var questions: [CodexQuestion]?
     public var turnId: String?
     public var itemId: String?
     public var firstSeq: UInt64?
