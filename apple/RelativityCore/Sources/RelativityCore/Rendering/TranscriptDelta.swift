@@ -20,6 +20,7 @@ struct TranscriptDelta: Encodable {
     var resolved: Bool?
     var hasDetail: Bool?
     var messageID: String?
+    var images: [String]?
 
     init(_ entry: ConversationTimelineEntry) {
       id = entry.id
@@ -29,6 +30,7 @@ struct TranscriptDelta: Encodable {
         text = item.text
         hasDetail = item.hasDetail
         messageID = item.id
+        images = item.images
       case .activityRun(let run):
         role = "activity"
         steps = run.items.map(Step.init)

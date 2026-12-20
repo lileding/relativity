@@ -174,7 +174,13 @@ impl Hub {
         }
     }
 
-    pub async fn broadcast_session_subscribers(&self, session_id: &str, method: &str, params: Value) {
+    pub async fn broadcast_session_subscribers(
+        &self,
+        session_id: &str,
+        method: &str,
+        mut params: Value,
+    ) {
+        crate::workspace::attachment::strip_input_data(&mut params);
         let mut legacy = None;
         let mut guard = self.clients.write().await;
         guard.retain(|client, slot| {
@@ -320,15 +326,22 @@ impl Hub {
     }
 
     fn discover_codex(&self, item: &Value) -> Result<bool, RpcError> {
-        self.store
+        let id = require_str(item, "sessionId")?;
+        let inserted = self
+            .store
             .sync_discovered_session(
-                require_str(item, "sessionId")?,
+                id,
                 "codex",
                 require_str(item, "cwd")?,
                 item["title"].as_str(),
                 item["updatedAt"].as_str(),
             )
-            .map_err(|e| RpcError::new(-32603, e.to_string()))
+            .map_err(|e| RpcError::new(-32603, e.to_string()))?;
+        let changed = self
+            .store
+            .sync_project(id, "codex", item)
+            .map_err(|e| RpcError::new(-32603, e.to_string()))?;
+        Ok(inserted || changed)
     }
 
     async fn codex_event(&self, method: &str, params: &Value) -> Result<(), RpcError> {
@@ -762,6 +775,11 @@ impl Hub {
             let message = store
                 .message(session, id)
                 .map_err(|e| RpcError::new(-32602, e.to_string()))?;
+            if message["role"] == "user" {
+                return store
+                    .input_image(session, id, path, offset)
+                    .map_err(|_| RpcError::new(-32602, "Input image unavailable"));
+            }
             if message["role"] != "assistant" {
                 return Err(RpcError::new(-32602, "Expected an assistant message"));
             }
@@ -1368,10 +1386,15 @@ impl Hub {
                 let cwd = item.get("cwd").and_then(|v| v.as_str()).unwrap_or("");
                 let title = item.get("title").and_then(|v| v.as_str());
                 let updated = item.get("updatedAt").and_then(|v| v.as_str());
-                if let Ok(true) =
-                    self.store
-                        .sync_discovered_session(sid, &harness_id, cwd, title, updated)
-                {
+                let inserted = self
+                    .store
+                    .sync_discovered_session(sid, &harness_id, cwd, title, updated)
+                    .map_err(|e| RpcError::new(-32603, e.to_string()))?;
+                let changed = self
+                    .store
+                    .sync_project(sid, &harness_id, item)
+                    .map_err(|e| RpcError::new(-32603, e.to_string()))?;
+                if inserted || changed {
                     self.broadcast_session_summary(sid).await;
                 }
             }
@@ -1780,27 +1803,11 @@ impl Hub {
         }
 
         // Persist user prompt event so reconnects see the prompt in sequence
-        if let Some(prompt_blocks) = params.get("prompt") {
-            let user_update = json!({
-                "sessionId": session_id,
-                "update": {
-                    "sessionUpdate": "user_message_chunk",
-                    "content": prompt_blocks.get(0).cloned().unwrap_or(json!({"type": "text", "text": ""}))
-                }
-            });
-            if let Ok((seq, ts)) = self.store.append_event(
-                &session_id,
-                "session/update",
-                &user_update,
-                self.config.max_events_per_session,
-            ) {
-                let mut enriched = user_update;
-                if let Some(obj) = enriched.as_object_mut() {
-                    obj.insert("_meta".into(), json!({ "relativitySeq": seq, "ts": ts }));
-                }
-                self.broadcast_session_subscribers(&session_id, "session/update", enriched)
-                    .await;
-            }
+        if let Some(blocks) = params["prompt"].as_array() {
+            let mut update = crate::workspace::attachment::user_message(blocks);
+            update["messageId"] = json!(uuid::Uuid::new_v4().to_string());
+            self.handle_session_update(json!({"sessionId":session_id,"update":update}))
+                .await;
         }
 
         let _ = self

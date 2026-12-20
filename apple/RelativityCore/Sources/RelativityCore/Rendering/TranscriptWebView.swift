@@ -245,11 +245,12 @@
         }
       }
 
-      private func ownsMessage(_ id: String) -> Bool {
+      private func ownsMessage(_ id: String, path: String) -> Bool {
         current.online
           && current.entries.contains { entry in
             guard case .message(let item) = entry else { return false }
-            return item.role == .assistant && item.id == id
+            return item.id == id
+              && (item.role == .assistant || (item.role == .user && item.images?.contains(path) == true))
           }
       }
 
@@ -272,7 +273,7 @@
           replyHandler(nil, "Step unavailable")
           return
         }
-        guard let path = body["path"] as? String, ownsMessage(id), let fetch = current.attachment
+        guard let path = body["path"] as? String, ownsMessage(id, path: path), let fetch = current.attachment
         else {
           replyHandler(nil, "Attachment unavailable")
           return
@@ -281,7 +282,7 @@
         Task { [weak self] in
           do {
             let bytes = try await fetch(id, path)
-            guard let self, self.web != nil, self.generation == version, self.ownsMessage(id)
+            guard let self, self.web != nil, self.generation == version, self.ownsMessage(id, path: path)
             else {
               replyHandler(nil, "Message removed")
               return
@@ -317,7 +318,7 @@
         case "copyCode":
           if let text = body["text"] as? String { current.onAction(.copy(text)) }
         case "preview", "download":
-          guard let id = body["id"] as? String, let path = body["path"] as? String, ownsMessage(id)
+          guard let id = body["id"] as? String, let path = body["path"] as? String, ownsMessage(id, path: path)
           else { return }
           current.onAction(action == "preview" ? .preview(id, path) : .download(id, path))
         case "openLink":

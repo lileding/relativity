@@ -10,7 +10,7 @@ function attachmentPath(url) {
     try {
         const path = decodeURIComponent(url)
         if (/^(?:[a-z][\w+.-]*:|\/\/)|[\\\x00-\x1f]|\.\.(\/|$)/i.test(path)) return null
-        return imagePath.test(path) || /\.(zip|pdf|txt|md|csv)$/i.test(path) ? path : null
+        return imagePath.test(path) || /\.(zip|pdf|txt|md|csv|json)$/i.test(path) ? path : null
     } catch { return null }
 }
 const validateLink = markdown.validateLink
@@ -118,6 +118,30 @@ function release(row) {
     for (const code of row.querySelectorAll('code[data-language]')) codeObserver.unobserve(code)
 }
 
+function observeImage(control, id, path) {
+    control.attachment = {id, path}
+    control.onclick = () => post('preview', control.attachment)
+    control.title = path.split('/').pop()
+    if (!control.textContent) control.textContent = control.title
+    mediaObserver.observe(control)
+}
+
+function renderUser(row, entry) {
+    row.replaceChildren()
+    if (entry.images?.length) {
+        const images = element('div')
+        images.className = 'input-images'
+        row.append(images)
+        for (const path of entry.images) {
+            const control = element('button', 'Image')
+            control.className = 'thumbnail'
+            images.append(control)
+            observeImage(control, entry.messageID, path)
+        }
+    }
+    if (entry.text) row.append(element('div', entry.text))
+}
+
 function renderMarkdown(row, text, id) {
     row.innerHTML = markdown.render(text)
     for (const code of row.querySelectorAll('pre > code')) {
@@ -145,11 +169,7 @@ function renderMarkdown(row, text, id) {
         wrapper.append(table)
     }
     for (const control of row.querySelectorAll('.thumbnail')) {
-        control.attachment = {id, path:control.dataset.path}
-        control.onclick = () => post('preview', control.attachment)
-        control.title = control.dataset.path.split('/').pop()
-        if (!control.textContent) control.textContent = control.title
-        mediaObserver.observe(control)
+        observeImage(control, id, control.dataset.path)
     }
     for (const link of row.querySelectorAll('a')) {
         const path = attachmentPath(link.getAttribute('href'))
@@ -217,9 +237,10 @@ function render(entry, order) {
         rows.set(entry.id, row)
         if (!order) main.append(row)
     }
-    if (row.className === 'assistant') release(row)
+    if (row.className === 'assistant' || row.className === 'user') release(row)
     row.className = entry.role
     switch (entry.role) {
+    case 'user': renderUser(row, entry); break
     case 'assistant': renderMarkdown(row, entry.text, entry.messageID); break
     case 'activity': renderRun(row, entry); break
     case 'question':

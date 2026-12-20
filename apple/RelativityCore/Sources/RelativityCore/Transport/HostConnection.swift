@@ -315,20 +315,22 @@ public actor HostConnection {
         text: String,
         attachments: [PromptAttachment] = []
     ) async throws -> JSONValue {
-        var displayText = text
-        if !attachments.isEmpty {
-            let names = attachments.map(\.filename).joined(separator: ", ")
-            let suffix = "[Attachments: \(names)]"
-            displayText = text.isEmpty ? suffix : "\(text)\n\n\(suffix)"
+        let promptBlocks = Self.promptBlocks(text: text, attachments: attachments)
+        return try await call(
+            method: "session/prompt",
+            params: .object([
+                "sessionId": .string(sessionId),
+                "prompt": .array(promptBlocks)
+            ]),
+            timeoutSeconds: 600
+        )
+    }
+
+    static func promptBlocks(text: String, attachments: [PromptAttachment]) -> [JSONValue] {
+        var promptBlocks: [JSONValue] = []
+        if !text.isEmpty {
+            promptBlocks.append(.object(["type": .string("text"), "text": .string(text)]))
         }
-
-        var promptBlocks: [JSONValue] = [
-            .object([
-                "type": .string("text"),
-                "text": .string(displayText)
-            ])
-        ]
-
         for attachment in attachments {
             if attachment.isImage {
                 promptBlocks.append(.object([
@@ -354,14 +356,7 @@ public actor HostConnection {
             }
         }
 
-        return try await call(
-            method: "session/prompt",
-            params: .object([
-                "sessionId": .string(sessionId),
-                "prompt": .array(promptBlocks)
-            ]),
-            timeoutSeconds: 600
-        )
+        return promptBlocks
     }
 
     public func cancelSession(sessionId: String) async throws {

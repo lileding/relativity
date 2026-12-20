@@ -29,7 +29,7 @@ final class StorageAndGroupingTests: XCTestCase {
         XCTAssertEqual(store2.token(for: "h-a"), "tok-a")
     }
 
-    func testFourTierWorkspaceGroupingIncludingWorktreeAndDiscovered() throws {
+    func testWorkspaceGroupingIncludingWorktreeAndUnassigned() throws {
         let kv = InMemoryKVBackend()
         let topo = WorkspaceTopologyStore(backend: kv)
 
@@ -90,7 +90,7 @@ final class StorageAndGroupingTests: XCTestCase {
             makeSession(id: "s-wt", mode: .worktree, cwd: "/Users/dev/.local/share/relativity/worktrees/relativity/1234", sourceRepo: "/Users/dev/relativity", runState: .waitingApproval),
             // Tier 3: legacy CLI session matching secondary workspace directory
             makeSession(id: "s-legacy", cwd: "/Users/dev/shared-lib"),
-            // Tier 4: unmatched -> Discovered Projects
+            // Unassigned sessions stay in chat history
             makeSession(id: "s-unmatched", hostId: "h-linux", cwd: "/srv/other-repo")
         ]
 
@@ -100,13 +100,11 @@ final class StorageAndGroupingTests: XCTestCase {
         )
 
         XCTAssertEqual(result.attentionSessions.map(\.summary.sessionId), ["s-wt", "s-chat"])
-        XCTAssertEqual(result.chatSessions.map(\.summary.sessionId), ["s-chat"])
+        XCTAssertEqual(Set(result.chatSessions.map(\.summary.sessionId)), ["s-chat", "s-unmatched"])
         XCTAssertEqual(result.groupedWorkspaces.count, 1)
         let wsSessions = Set(result.groupedWorkspaces[0].sessions.map(\.summary.sessionId))
         XCTAssertEqual(wsSessions, Set(["s-exact", "s-wt", "s-legacy"]))
-        XCTAssertEqual(result.discoveredProjects.count, 1)
-        XCTAssertEqual(result.discoveredProjects[0].path, "/srv/other-repo")
-        XCTAssertEqual(result.discoveredProjects[0].hostId, "h-linux")
+        XCTAssertTrue(result.discoveredProjects.isEmpty)
 
         let shared = WorkspaceDirectory(path: "/Users/dev/shared-lib/")
         let second = WorkspaceRecord(id: "ws-2", hostId: "h-mac", displayName: "Second", directories: [shared])

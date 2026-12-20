@@ -247,17 +247,6 @@ public final class MultiHostManager {
         }
     }
 
-    @discardableResult
-    public func pinDiscoveredProject(_ discovered: DiscoveredProject) throws -> WorkspaceRecord {
-        let record = WorkspaceRecord(
-            hostId: discovered.hostId,
-            displayName: discovered.displayName,
-            directories: [WorkspaceDirectory(path: discovered.path)]
-        )
-        try upsertWorkspace(record)
-        return record
-    }
-
     // MARK: - Two-Tier Session Subscriptions
 
     public func openSession(_ scopedId: ScopedSessionID) async {
@@ -782,7 +771,10 @@ extension MultiHostManager {
             let host = index < 100 ? "preview-0" : "preview-1"
             let session = SessionSummary(
                 sessionId: "sample-\(index)", harnessId: "codex", sessionKind: .workspace,
-                workspaceId: index < 6 ? workspace.id : nil, executionMode: .local,
+                workspaceId: index < 6 ? workspace.id : nil,
+                projectId: (6..<26).contains(index) ? "preview-\(index / 10)" : nil,
+                projectName: (6..<26).contains(index) ? "Project \(index / 10)" : nil,
+                executionMode: .local,
                 cwd: index < 6 ? "/src/DragonFlyBSD" : "/src/Project-\(index / 10)",
                 additionalDirectories: [], sourceRepoPath: nil, worktreeBranch: "main", worktreeBaseRef: nil,
                 title: index < titles.count ? titles[index] : "工作区 \(index) · A very long conversation title",

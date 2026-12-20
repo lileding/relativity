@@ -25,9 +25,15 @@ main { margin: auto; max-width: 800px; padding: 20px 24px; }
 article + article { margin-top: 12px; }
 article.user {
     margin-left: auto; width: fit-content; max-width: 80%;
+}
+.user > div:not(.input-images) {
+    width: fit-content; max-width: 100%; margin-left: auto;
     background: var(--bubble); border-radius: 14px;
     white-space: pre-wrap; padding: 8px 14px; box-sizing: border-box;
 }
+.input-images { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+.input-images:not(:last-child) { margin-bottom: 8px; }
+.input-images button.thumbnail { width: min(144px, 100%); aspect-ratio: 1; margin: 0; }
 article + .user { margin-top: 24px; }
 p, ol, ul, h1, h2, h3, h4, blockquote, figure, .table { margin: 12px 0; }
 article > :first-child { margin-top: 0; }

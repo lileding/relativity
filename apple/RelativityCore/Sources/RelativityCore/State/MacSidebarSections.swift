@@ -25,6 +25,7 @@ public struct MacSidebarSections {
             let members = Set(named.flatMap(\.sessions).map(\.id))
             matches = active.filter {
                 members.contains($0.id) || $0.summary.title.localizedCaseInsensitiveContains(term)
+                    || $0.summary.projectName?.localizedCaseInsensitiveContains(term) == true
                     || $0.summary.cwd.localizedCaseInsensitiveContains(term)
                     || $0.summary.sourceRepoPath?.localizedCaseInsensitiveContains(term) == true
             }

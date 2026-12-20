@@ -1,5 +1,7 @@
 // Message positions are immutable. Revisions track updates even for off-screen tools.
 use super::{now_rfc3339, SqliteStore, StoreError};
+use crate::workspace::attachment::{input_bytes, CHUNK_SIZE};
+use base64::{engine::general_purpose::STANDARD, Engine};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Seek};
@@ -14,6 +16,10 @@ pub(super) fn initialize(db: &mut Connection) -> Result<()> {
             session TEXT NOT NULL, position INTEGER NOT NULL, revision INTEGER NOT NULL,
             tool TEXT, preview TEXT NOT NULL, detail TEXT,
             PRIMARY KEY(session, position), UNIQUE(session,tool));
+        CREATE TABLE IF NOT EXISTS input_images (
+            session TEXT NOT NULL, position INTEGER NOT NULL, name TEXT NOT NULL, bytes BLOB NOT NULL,
+            PRIMARY KEY(session,position,name),
+            FOREIGN KEY(session,position) REFERENCES messages(session,position) ON UPDATE CASCADE ON DELETE CASCADE);
         CREATE UNIQUE INDEX IF NOT EXISTS message_identity ON messages(session,json_extract(preview,'$.id'));
         CREATE INDEX IF NOT EXISTS message_revisions ON messages(session,revision);
         CREATE TABLE IF NOT EXISTS history_state (
@@ -112,9 +118,11 @@ pub(super) fn record(db: &Connection, id: &str, seq: i64, ts: &str, update: &Val
         apply_tool(&mut item, update);
         tool = Some(key);
     } else {
-        let Some(text) = update["content"]["text"].as_str() else {
+        let image = role == "user" && update["content"]["type"] == "image";
+        let text = update["content"]["text"].as_str().unwrap_or_default();
+        if !image && !update["content"]["text"].is_string() {
             return Ok(());
-        };
+        }
         let identified = item["itemId"].is_string();
         let saved: Option<String> = if identified {
             db.query_row("SELECT COALESCE(detail,preview) FROM messages WHERE session=? AND json_extract(preview,'$.id')=?",
@@ -131,7 +139,7 @@ pub(super) fn record(db: &Connection, id: &str, seq: i64, ts: &str, update: &Val
         }
         if update["complete"] == true {
             item["text"] = json!(text);
-        } else if !text.is_empty() {
+        } else if !text.is_empty() || image || update["inputImages"].is_array() {
             item["text"] = json!(format!(
                 "{}{text}",
                 item["text"].as_str().unwrap_or_default()
@@ -140,7 +148,7 @@ pub(super) fn record(db: &Connection, id: &str, seq: i64, ts: &str, update: &Val
             return Ok(());
         }
     }
-    save(db, id, seq, item, tool.as_deref())
+    save(db, id, seq, item, tool.as_deref(), update)
 }
 
 fn apply_tool(item: &mut Value, update: &Value) {
@@ -169,9 +177,63 @@ fn apply_tool(item: &mut Value, update: &Value) {
     item["text"] = call.get("title").unwrap_or(&call["name"]).clone();
 }
 
-fn save(db: &Connection, id: &str, seq: i64, mut item: Value, tool: Option<&str>) -> Result<()> {
+fn prepare_inputs(
+    db: &Connection,
+    id: &str,
+    item: &mut Value,
+    update: &Value,
+) -> Result<Vec<(String, Vec<u8>)>> {
+    if item["role"] != "user" {
+        return Ok(Vec::new());
+    }
+    let mut names = Vec::new();
+    let blocks = if let Some(images) = update["inputImages"].as_array() {
+        // Codex emits complete input lists on both item/started and item/completed.
+        if item["images"].is_array() {
+            db.execute(
+                "DELETE FROM input_images WHERE session=? AND position=?",
+                params![id, item["position"].as_i64()],
+            )?;
+            item.as_object_mut().expect("message").remove("images");
+        }
+        images.as_slice()
+    } else if update["content"]["type"] == "image" {
+        // ACP sends one content block at a time under the same message ID.
+        if let Some(previous) = item["images"].as_array() {
+            names = previous.clone();
+        }
+        std::slice::from_ref(&update["content"])
+    } else {
+        return Ok(Vec::new());
+    };
+    let mut inputs = Vec::new();
+    for block in blocks {
+        let index = names.len() + 1;
+        if let Some((ext, bytes)) = input_bytes(block) {
+            let name = format!("image-{index}.{ext}");
+            names.push(json!(name));
+            inputs.push((name, bytes));
+        } else {
+            names.push(json!(format!("unavailable-{index}")));
+        }
+    }
+    if !names.is_empty() {
+        item["images"] = Value::Array(names);
+    }
+    Ok(inputs)
+}
+
+fn save(
+    db: &Connection,
+    id: &str,
+    seq: i64,
+    mut item: Value,
+    tool: Option<&str>,
+    update: &Value,
+) -> Result<()> {
     item["lastSeq"] = json!(seq);
     let position = item["position"].as_i64().expect("message position");
+    let inputs = prepare_inputs(db, id, &mut item, update)?;
     let mut detail = None;
     if tool.is_some() || item["text"].as_str().is_some_and(|s| s.len() > 64 * 1024) {
         let full = item.clone();
@@ -204,6 +266,12 @@ fn save(db: &Connection, id: &str, seq: i64, mut item: Value, tool: Option<&str>
     db.execute("INSERT INTO messages(session,position,revision,tool,preview,detail) VALUES (?,?,?,?,?,?)
         ON CONFLICT(session,position) DO UPDATE SET revision=excluded.revision,preview=excluded.preview,detail=excluded.detail",
         params![id,position,seq,tool,item.to_string(),detail])?;
+    for (name, bytes) in inputs {
+        db.execute(
+            "INSERT INTO input_images(session,position,name,bytes) VALUES (?,?,?,?)",
+            params![id, position, name, bytes],
+        )?;
+    }
     Ok(())
 }
 
@@ -235,6 +303,17 @@ fn same_history(db: &Connection, previous: &str, id: &str) -> Result<bool> {
     if !same_state {
         return Ok(false);
     }
+    // An edited input may keep the same filename and text.
+    let changed: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM input_images a
+        LEFT JOIN input_images b ON b.session=?2 AND b.position=a.position AND b.name=a.name
+        WHERE a.session=?1 AND a.bytes IS NOT b.bytes)",
+        params![previous, id],
+        |row| row.get(0),
+    )?;
+    if changed {
+        return Ok(false);
+    }
     // Local sequence numbers, fallback IDs and receipt times vary on each replay.
     let sql = "SELECT json_remove(COALESCE(detail,preview),'$.id','$.position',
         '$.timestamp','$.firstSeq','$.lastSeq') FROM messages WHERE session=? ORDER BY position";
@@ -263,6 +342,24 @@ fn finish_snapshot(tx: rusqlite::Transaction<'_>, previous: &str, id: &str) -> R
 }
 
 impl SqliteStore {
+    pub(crate) fn input_image(
+        &self,
+        id: &str,
+        key: &str,
+        name: &str,
+        offset: u64,
+    ) -> Result<Value> {
+        let db = self.conn.lock().unwrap();
+        let (total, bytes): (u64, Vec<u8>) = db.query_row(
+            "SELECT length(i.bytes),substr(i.bytes,?4+1,?5)
+            FROM messages m JOIN input_images i ON i.session=m.session AND i.position=m.position
+            WHERE m.session=?1 AND json_extract(m.preview,'$.id')=?2 AND i.name=?3 AND ?4<length(i.bytes)",
+            params![id, key, name, offset, CHUNK_SIZE],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok(json!({"total":total,"data":STANDARD.encode(bytes)}))
+    }
+
     pub(crate) fn message(&self, id: &str, key: &str) -> Result<Value> {
         let db = self.conn.lock().unwrap();
         let text: String = db.query_row(
@@ -387,6 +484,7 @@ impl SqliteStore {
             let params = &mut message["params"];
             seq += 1;
             record(&tx, id, seq, &ts, &params["update"])?;
+            crate::workspace::attachment::strip_input_data(params);
             params["_meta"] = json!({"relativitySeq":seq,"ts":ts});
             tx.execute("INSERT INTO session_events(session_id,seq,ts,method,payload_json) VALUES (?,?,?,'session/update',?)",params![id,seq,ts,params.to_string()])?;
         }
@@ -472,7 +570,7 @@ impl SqliteStore {
                     key.to_owned()
                 }
             });
-            save(&tx, id, seq, item, storage_key.as_deref())?;
+            save(&tx, id, seq, item, storage_key.as_deref(), update)?;
         }
         if let Some(previous) = previous {
             finish_snapshot(tx, &previous, id)

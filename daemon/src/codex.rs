@@ -18,11 +18,13 @@ use tokio_tungstenite::{client_async, tungstenite::Message, WebSocketStream};
 use tracing::warn;
 
 pub(crate) fn socket_path(env: &HashMap<String, String>) -> Option<PathBuf> {
+    codex_home(env).map(|home| home.join("app-server-control/app-server-control.sock"))
+}
+fn codex_home(env: &HashMap<String, String>) -> Option<PathBuf> {
     env.get("CODEX_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("CODEX_HOME").map(PathBuf::from))
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".codex")))
-        .map(|home| home.join("app-server-control/app-server-control.sock"))
 }
 type Result<T> = std::result::Result<T, Error>;
 fn invalid(message: &str) -> Error {
@@ -78,6 +80,9 @@ impl Client {
             .map_err(|_| Error::TransportClosed)??;
             let (tx, rx) = mpsc::channel(64);
             let client = Connection {
+                desktop_state: codex_home(&spec.env)
+                    .ok_or_else(|| invalid("Missing Codex home"))?
+                    .join(".codex-global-state.json"),
                 socket,
                 events: events.clone(),
                 next: 0,
@@ -127,6 +132,7 @@ impl Thread {
     }
 }
 struct Connection {
+    desktop_state: PathBuf,
     socket: WebSocketStream<UnixStream>,
     events: mpsc::UnboundedSender<DownstreamEvent>,
     next: u64,
@@ -157,7 +163,7 @@ impl Connection {
     async fn serve(&mut self, rx: &mut mpsc::Receiver<Call>) -> Result<()> {
         self.rpc(
             "initialize",
-            json!({"clientInfo":{"name":"relativityd","version":env!("CARGO_PKG_VERSION")}}),
+            json!({"capabilities":{"experimentalApi":true},"clientInfo":{"name":"relativityd","version":env!("CARGO_PKG_VERSION")}}),
         )
         .await?;
         self.send(json!({"method":"initialized"})).await?;
@@ -263,6 +269,47 @@ impl Connection {
     fn state(&self, id: &str, state: &str) -> Result<()> {
         self.notify("codex/state", json!({"sessionId":id,"state":state}))
     }
+    async fn resolve_projects(&mut self, sessions: &mut [Value]) -> Result<()> {
+        let desktop = match tokio::fs::read(&self.desktop_state).await {
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|err| {
+                tracing::warn!(%err,"Cannot parse Codex project assignments");
+                Value::Null
+            }),
+            Err(err) => {
+                if err.kind() != std::io::ErrorKind::NotFound {
+                    tracing::warn!(%err,"Cannot read Codex project assignments");
+                }
+                Value::Null
+            }
+        };
+        let mut projects = vec![];
+        if sessions.iter().any(|s| s["projectId"].is_string()) {
+            let mut cursor = Value::Null;
+            loop {
+                match self
+                    .rpc("project/list", json!({"limit":100,"cursor":cursor}))
+                    .await
+                {
+                    Ok(mut page) => {
+                        if let Some(data) = page["data"].as_array_mut() {
+                            projects.append(data);
+                        }
+                        if !page["nextCursor"].is_string() || page["nextCursor"] == cursor {
+                            break;
+                        }
+                        cursor = page["nextCursor"].take();
+                    }
+                    Err(Error::Rpc { code, .. }) => {
+                        tracing::debug!(code, "Project list unavailable");
+                        break;
+                    }
+                    Err(err) => return Err(err),
+                }
+            }
+        }
+        assign_projects(sessions, &desktop, &Value::Array(projects));
+        Ok(())
+    }
     async fn handle(&mut self, method: &str, p: Value) -> Result<Value> {
         if method == "session/list" {
             let mut args =
@@ -309,6 +356,7 @@ impl Connection {
                     }
                 }
             }
+            self.resolve_projects(&mut sessions).await?;
             return Ok(json!({"sessions":sessions,"nextCursor":list["nextCursor"]}));
         }
         if method == "approval" {
@@ -722,6 +770,45 @@ impl Connection {
         Ok(())
     }
 }
+// Some desktop versions store membership separately from thread/list. Never infer it from cwd.
+fn assign_projects(sessions: &mut [Value], desktop: &Value, projects: &Value) {
+    for session in sessions {
+        let Some(id) = session["sessionId"].as_str() else {
+            continue;
+        };
+        let assignment = &desktop["thread-project-assignments"][id];
+        let local = &desktop["local-projects"];
+        let project = if let Some(key) = session["projectId"].as_str().filter(|s| !s.is_empty()) {
+            key
+        } else {
+            if desktop["projectless-thread-ids"]
+                .as_array()
+                .is_some_and(|ids| ids.contains(&session["sessionId"]))
+                || assignment["projectKind"] != "local"
+            {
+                continue;
+            }
+            let Some(key) = assignment["projectId"].as_str().filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            if !local[key]["name"].is_string() {
+                continue;
+            }
+            key
+        };
+        let name = projects
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|p| p["id"] == project)
+            .and_then(|p| p["name"].as_str())
+            .or_else(|| local[project]["name"].as_str());
+        let name = json!(name);
+        session["projectId"] = json!(project);
+        session["projectName"] = name;
+    }
+}
+
 fn summary(thread: &Value) -> Option<Value> {
     if thread["ephemeral"] == true || thread["parentThreadId"].is_string() {
         return None;
@@ -740,7 +827,9 @@ fn summary(thread: &Value) -> Option<Value> {
         .as_i64()
         .and_then(|t| chrono::DateTime::from_timestamp(t, 0))
         .map(|t| t.to_rfc3339());
-    Some(json!({"sessionId":id,"cwd":cwd,"title":title,"updatedAt":updated}))
+    Some(
+        json!({"sessionId":id,"cwd":cwd,"title":title,"updatedAt":updated,"projectId":thread["projectId"]}),
+    )
 }
 fn options(t: &Thread, models: &[Value]) -> Vec<Value> {
     let mut choices = vec![];
@@ -810,19 +899,11 @@ fn item_update(item: &Value, turn: Option<&str>) -> Result<Option<Value>> {
     let kind = str_field(item, "type")?;
     let mut update = match kind {
         "agentMessage" => chunk("agent_message_chunk", str_field(item, "text")?),
-        "userMessage" => {
-            let parts: Vec<_> = item["content"]
+        "userMessage" => crate::workspace::attachment::user_message(
+            item["content"]
                 .as_array()
-                .ok_or_else(|| invalid("Missing Codex message content"))?
-                .iter()
-                .filter_map(|v| match v["type"].as_str()? {
-                    "text" => v["text"].as_str(),
-                    "image" | "localImage" => Some("[Image]"),
-                    _ => v["name"].as_str(),
-                })
-                .collect();
-            chunk("user_message_chunk", &parts.join("\n"))
-        }
+                .ok_or_else(|| invalid("Missing Codex message content"))?,
+        ),
         "reasoning" => chunk(
             "agent_thought_chunk",
             &item["summary"]
@@ -878,4 +959,77 @@ fn item_update(item: &Value, turn: Option<&str>) -> Result<Option<Value>> {
     update["itemId"] = item["id"].clone();
     update["turnId"] = turn.into();
     Ok(Some(update))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::sqlite::SqliteStore;
+
+    #[test]
+    fn input_images_survive_snapshots_and_are_scoped_to_the_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("history.db");
+        let store = SqliteStore::open(&db).unwrap();
+        store
+            .sync_discovered_session("s", "codex", "/tmp", None, None)
+            .unwrap();
+        let legacy = "看图\n\n[Attachments: paste-20ED65BD-F7E3-47B2-BF3F-0061B2BCE164.png]";
+        let item = json!({"type":"userMessage","id":"u","content":[
+            {"type":"text","text":legacy},{"type":"image","url":"data:image/png;base64,YWJj"}]});
+        let update = item_update(&item, Some("turn")).unwrap().unwrap();
+        assert_eq!(update["content"]["text"], "看图");
+        store
+            .append_event("s", "session/update", &json!({"update":update}), 10)
+            .unwrap();
+        let live = store.history("s", &json!({})).unwrap();
+        assert!(!live.to_string().contains("YWJj"));
+        let key = live["messages"][0]["id"].as_str().unwrap();
+        let path = live["messages"][0]["images"][0].as_str().unwrap();
+        assert_eq!(
+            store.input_image("s", key, path, 1).unwrap()["data"],
+            "YmM="
+        );
+        let page = json!({"items":[update]});
+        store.native_history("s", None, &page).unwrap();
+        drop(store);
+        let store = SqliteStore::open(&db).unwrap();
+        assert_eq!(
+            store.input_image("s", key, path, 0).unwrap()["data"],
+            "YWJj"
+        );
+        assert!(store.input_image("other", key, path, 0).is_err());
+        assert!(store.input_image("s", "other", path, 0).is_err());
+        assert!(store.input_image("s", key, "/tmp/a.png", 0).is_err());
+        store
+            .native_history("s", None, &json!({"items":[]}))
+            .unwrap();
+        assert!(store.input_image("s", key, path, 0).is_err());
+        let plain = json!({"type":"userMessage","content":[{"type":"text","text":legacy}]});
+        assert_eq!(
+            item_update(&plain, None).unwrap().unwrap()["content"]["text"],
+            legacy
+        );
+    }
+
+    #[test]
+    fn project_assignments_are_explicit() {
+        let desktop = json!({"local-projects":{"p":{"name":"Kernel"}},
+            "thread-project-assignments":{"one":{"projectKind":"local","projectId":"p"}},
+            "projectless-thread-ids":[]});
+        let mut rows = vec![
+            json!({"sessionId":"one","cwd":"/src"}),
+            json!({"sessionId":"two","cwd":"/src"}),
+        ];
+        assign_projects(&mut rows, &desktop, &Value::Null);
+        assert_eq!(rows[0]["projectName"], "Kernel");
+        assert!(rows[1]["projectId"].is_null());
+        let mut canonical = summary(&json!({"id":"one","cwd":"/src","projectId":"z"})).unwrap();
+        assign_projects(
+            std::slice::from_mut(&mut canonical),
+            &desktop,
+            &json!([{"id":"z","name":"IO"}]),
+        );
+        assert_eq!(canonical["projectName"], "IO");
+    }
 }

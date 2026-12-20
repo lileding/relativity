@@ -45,6 +45,10 @@ pub struct SessionSummary {
     pub session_kind: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_name: Option<String>,
     pub execution_mode: String,
     pub cwd: String,
     #[serde(default)]
@@ -146,6 +150,7 @@ impl SqliteStore {
         let mut conn = Connection::open(path)?;
         conn.execute_batch(
             r#"
+            PRAGMA foreign_keys = ON;
             PRAGMA journal_mode = WAL;
             PRAGMA synchronous = NORMAL;
 
@@ -218,19 +223,14 @@ impl SqliteStore {
             );
             "#,
         )?;
-        let mut has_user_title = false;
-        {
-            let mut stmt = conn.prepare("PRAGMA table_info(sessions)")?;
-            let cols = stmt.query_map([], |row| row.get::<_, String>(1))?;
-            for col in cols {
-                if col? == "user_title" {
-                    has_user_title = true;
-                    break;
-                }
+        let columns = conn
+            .prepare("PRAGMA table_info(sessions)")?
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for field in ["user_title", "project_id", "project_name"] {
+            if !columns.iter().any(|name| name == field) {
+                conn.execute(&format!("ALTER TABLE sessions ADD COLUMN {field} TEXT"), [])?;
             }
-        }
-        if !has_user_title {
-            conn.execute("ALTER TABLE sessions ADD COLUMN user_title TEXT", [])?;
         }
         history::initialize(&mut conn)?;
         Ok(Self {
@@ -364,6 +364,24 @@ impl SqliteStore {
         Ok(rows > 0)
     }
 
+    pub(crate) fn sync_project(
+        &self,
+        session: &str,
+        harness: &str,
+        item: &Value,
+    ) -> Result<bool, StoreError> {
+        let project = item["projectId"].as_str().filter(|s| !s.is_empty());
+        let name = project
+            .and_then(|_| item["projectName"].as_str())
+            .filter(|s| !s.trim().is_empty());
+        let conn = self.conn.lock().unwrap();
+        Ok(conn.execute(
+            "UPDATE sessions SET project_id=?1, project_name=?2
+            WHERE session_id=?3 AND harness_id=?4 AND (project_id IS NOT ?1 OR project_name IS NOT ?2)",
+            params![project, name, session, harness],
+        )? > 0)
+    }
+
     pub fn is_session_deleted(&self, session_id: &str) -> Result<bool, StoreError> {
         let conn = self.conn.lock().unwrap();
         let deleted: i64 = conn.query_row(
@@ -439,7 +457,8 @@ impl SqliteStore {
                 s.cwd, s.additional_directories_json, s.source_repo_path, s.worktree_branch, s.worktree_base_ref,
                 COALESCE(s.user_title, s.title), s.config_options_json, s.modes_json, s.run_state, s.latest_seq, s.closed,
                 s.created_at, s.updated_at,
-                (SELECT COUNT(*) FROM pending_approvals p WHERE p.session_id = s.session_id AND p.status = 'pending')
+                (SELECT COUNT(*) FROM pending_approvals p WHERE p.session_id = s.session_id AND p.status = 'pending'),
+                s.project_id, s.project_name
             FROM sessions s
             WHERE s.session_id = ?1
             "#,
@@ -457,7 +476,8 @@ impl SqliteStore {
                 s.cwd, s.additional_directories_json, s.source_repo_path, s.worktree_branch, s.worktree_base_ref,
                 COALESCE(s.user_title, s.title), s.config_options_json, s.modes_json, s.run_state, s.latest_seq, s.closed,
                 s.created_at, s.updated_at,
-                (SELECT COUNT(*) FROM pending_approvals p WHERE p.session_id = s.session_id AND p.status = 'pending')
+                (SELECT COUNT(*) FROM pending_approvals p WHERE p.session_id = s.session_id AND p.status = 'pending'),
+                s.project_id, s.project_name
             FROM sessions s
             ORDER BY s.updated_at DESC
             "#
@@ -468,7 +488,8 @@ impl SqliteStore {
                 s.cwd, s.additional_directories_json, s.source_repo_path, s.worktree_branch, s.worktree_base_ref,
                 COALESCE(s.user_title, s.title), s.config_options_json, s.modes_json, s.run_state, s.latest_seq, s.closed,
                 s.created_at, s.updated_at,
-                (SELECT COUNT(*) FROM pending_approvals p WHERE p.session_id = s.session_id AND p.status = 'pending')
+                (SELECT COUNT(*) FROM pending_approvals p WHERE p.session_id = s.session_id AND p.status = 'pending'),
+                s.project_id, s.project_name
             FROM sessions s
             WHERE s.closed = 0
             ORDER BY s.updated_at DESC
@@ -580,6 +601,7 @@ impl SqliteStore {
         let next_seq = session_seq.max(max_event_seq) + 1;
 
         let mut enriched = payload.clone();
+        crate::workspace::attachment::strip_input_data(&mut enriched);
         if let Some(obj) = enriched.as_object_mut() {
             let meta = obj
                 .entry("_meta".to_string())
@@ -935,6 +957,8 @@ fn map_session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary> 
         created_at: row.get(16)?,
         updated_at: row.get(17)?,
         pending_approval_count: row.get::<_, i64>(18)?.max(0) as usize,
+        project_id: row.get(19)?,
+        project_name: row.get(20)?,
     })
 }
 
@@ -1004,6 +1028,49 @@ mod tests {
             modes: None,
             run_state: "idle".to_string(),
         }
+    }
+
+    #[test]
+    fn acp_images_are_combined_by_message_and_excluded_from_replay_events() {
+        use std::io::Write;
+
+        let dir = tempdir().unwrap();
+        let store = SqliteStore::open(&dir.path().join("state.db")).unwrap();
+        store.upsert_session(&sample_session("agy")).unwrap();
+        let mut replay = tempfile::tempfile().unwrap();
+        for (key, block) in [
+            (
+                "a",
+                json!({"type":"image","data":"YWJj","mimeType":"image/png"}),
+            ),
+            ("a", json!({"type":"text","text":"caption"})),
+            (
+                "a",
+                json!({"type":"image","data":"ZGVm","mimeType":"image/jpeg"}),
+            ),
+            (
+                "b",
+                json!({"type":"image","data":"YWJj","mimeType":"image/png"}),
+            ),
+        ] {
+            let update =
+                json!({"sessionUpdate":"user_message_chunk","messageId":key,"content":block});
+            writeln!(replay, "{}", json!({"params":{"update":update}})).unwrap();
+        }
+        store.replace_acp("agy", replay, 10).unwrap();
+        let page = store.history("agy", &json!({})).unwrap();
+        let rows = page["messages"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["text"], "caption");
+        assert_eq!(rows[0]["images"], json!(["image-1.png", "image-2.jpg"]));
+        assert_eq!(rows[1]["text"], "");
+        assert_eq!(rows[1]["images"], json!(["image-1.png"]));
+        let EventReplay::Events { events, .. } = store.events_after("agy", 0).unwrap() else {
+            panic!("Missing replay events");
+        };
+        assert!(events
+            .iter()
+            .all(|e| e.payload["update"]["content"]["data"].is_null()));
     }
 
     #[test]

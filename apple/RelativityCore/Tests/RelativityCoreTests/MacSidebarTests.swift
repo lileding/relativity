@@ -17,8 +17,12 @@ final class MacSidebarTests: XCTestCase {
     }
 
     func testPinnedSessionsAreHostScopedAndRemainInProjects() throws {
-        let mac = session("shared")
-        let remote = session("shared", host: "remote")
+        var mac = session("shared")
+        mac.summary.projectId = "p"
+        mac.summary.projectName = "Kernel"
+        var remote = session("shared", host: "remote")
+        remote.summary.projectId = "p"
+        remote.summary.projectName = "Kernel"
         let chat = session("chat", kind: .chat)
         let pins = [chat.id, session("missing").id, mac.id]
         let decoded = try JSONDecoder().decode([ScopedSessionID].self, from: JSONEncoder().encode(pins))
@@ -30,6 +34,33 @@ final class MacSidebarTests: XCTestCase {
         let singleHost = MacSidebarSections(sessions: [remote], pinnedIDs: pins)
         XCTAssertTrue(singleHost.pinned.isEmpty)
         XCTAssertEqual(singleHost.recent, [remote])
+    }
+
+    func testProjectsAreIndependentOfWorkingDirectories() {
+        var first = session("one")
+        var second = session("two")
+        let unassigned = session("three")
+        first.summary.projectId = "1"
+        first.summary.projectName = "Kernel"
+        second.summary.projectId = "2"
+        second.summary.projectName = "IO"
+        let rows = [first, second, unassigned]
+        let sections = MacSidebarSections(sessions: rows, pinnedIDs: [])
+        XCTAssertEqual(sections.projects.discoveredProjects.map(\.displayName).sorted(), ["IO", "Kernel"])
+        XCTAssertEqual(sections.projects.chatSessions, [unassigned])
+        XCTAssertEqual(sections.recent.count, 3)
+        XCTAssertEqual(MacSidebarSections(sessions: rows, pinnedIDs: [], query: "kernel").recent, [first])
+    }
+
+    func testStructuredPromptAndTranscript() throws {
+        let image = PromptAttachment(filename: "paste.png", mimeType: "image/png", data: Data([1]), isImage: true)
+        let blocks = HostConnection.promptBlocks(text: "看图", attachments: [image])
+        XCTAssertEqual(blocks[0]["text"]?.stringValue, "看图")
+        XCTAssertEqual(blocks[1]["data"]?.stringValue, "AQ==")
+        XCTAssertEqual(HostConnection.promptBlocks(text: "", attachments: [image]).count, 1)
+        let data = Data(#"{"id":"u","role":"user","text":"","images":["image-1.png"]}"#.utf8)
+        let item = try JSONDecoder().decode(TimelineItem.self, from: data)
+        XCTAssertEqual(TranscriptDelta.Row(.message(item)).images, ["image-1.png"])
     }
 
     func testApprovalSignalsAndRecentOrder() {
@@ -48,7 +79,7 @@ final class MacSidebarTests: XCTestCase {
         XCTAssertEqual(sections.approvals, [waiting, pending, chat])
         XCTAssertEqual(sections.pinned, [waiting])
         XCTAssertEqual(sections.recent, [running])
-        XCTAssertEqual(sections.projects.chatSessions, [chat])
+        XCTAssertEqual(sections.projects.chatSessions, [running, waiting, pending, chat])
         XCTAssertFalse(sections.projects.discoveredProjects.flatMap(\.sessions).contains(closed))
     }
 

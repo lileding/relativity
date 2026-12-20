@@ -74,7 +74,7 @@ async fn shared_thread_history_live_turn_approval_and_cancel() {
         let mut ws = accept_async(listener.accept().await.unwrap().0)
             .await
             .unwrap();
-        let thread = json!({"id":"shared","sessionId":"different","cwd":"/tmp","name":"From CLI","updatedAt":1760000000,"turns":[{"id":"old","status":"completed","items":[{"id":"u","type":"userMessage","content":[{"type":"text","text":"hello"}]},{"id":"a","type":"agentMessage","text":"history"}]}]});
+        let thread = json!({"id":"shared","sessionId":"different","cwd":"/tmp","name":"From CLI","projectId":"native","updatedAt":1760000000,"turns":[{"id":"old","status":"completed","items":[{"id":"u","type":"userMessage","content":[{"type":"text","text":"hello"},{"type":"image","url":"data:image/png;base64,YWJj"}]},{"id":"a","type":"agentMessage","text":"history"}]}]});
         loop {
             let q = receive(&mut ws).await;
             let id = &q["id"];
@@ -89,6 +89,7 @@ async fn shared_thread_history_live_turn_approval_and_cancel() {
                 "model/list" => {
                     json!({"data":[{"id":"test","displayName":"Test","supportedReasoningEfforts":[{"reasoningEffort":"high"}]}]})
                 }
+                "project/list" => json!({"data":[{"id":"native","name":"Kernel"}]}),
                 "thread/list" => json!({"data":[],"nextCursor":null}),
                 "thread/loaded/list" => json!({"data":["shared"]}),
                 "thread/read" => {
@@ -114,6 +115,10 @@ async fn shared_thread_history_live_turn_approval_and_cancel() {
                 "turn/start" => {
                     assert_eq!(p["threadId"], "shared");
                     assert_eq!(p["input"][0]["text"], "continue");
+                    assert_eq!(
+                        p["input"][1],
+                        json!({"type":"image","url":"data:image/png;base64,YWJj"})
+                    );
                     assert_eq!(p["model"], "test");
                     assert_eq!(p["effort"], "high");
                     send(&mut ws, json!({"id":id,"result":{"turn":{"id":"t"}}})).await;
@@ -137,6 +142,7 @@ async fn shared_thread_history_live_turn_approval_and_cancel() {
     });
     let list = call(&h, "x-relativity/sessions.list", json!({})).await;
     assert_eq!(list["sessions"][0]["sessionId"], "shared");
+    assert_eq!(list["sessions"][0]["projectName"], "Kernel");
     call(
         &h,
         "x-relativity/session.subscribe",
@@ -144,6 +150,22 @@ async fn shared_thread_history_live_turn_approval_and_cancel() {
     )
     .await;
     let history = next_event(&mut rx, "history_replace").await;
+    assert!(!history.to_string().contains("YWJj"));
+    let page = call(
+        &h,
+        "x-relativity/session.history",
+        json!({"sessionId":"shared"}),
+    )
+    .await;
+    let user = &page["messages"][1];
+    assert_eq!(user["text"], "hello");
+    let chunk = call(
+        &h,
+        "x-relativity/session.attachment",
+        json!({"sessionId":"shared","id":user["id"],"path":user["images"][0],"offset":0}),
+    )
+    .await;
+    assert_eq!(chunk["data"], "YWJj");
     assert_eq!(
         history["params"]["update"]["items"][0]["content"]["text"],
         "earlier"
@@ -163,7 +185,7 @@ async fn shared_thread_history_live_turn_approval_and_cancel() {
         call(
             &h2,
             "session/prompt",
-            json!({"sessionId":"shared","prompt":[{"type":"text","text":"continue"}]}),
+            json!({"sessionId":"shared","prompt":[{"type":"text","text":"continue"},{"type":"image","mimeType":"image/png","data":"YWJj"}]}),
         )
         .await
     });

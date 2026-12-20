@@ -310,9 +310,8 @@ public struct GroupedWorkspace: Sendable, Equatable, Identifiable {
 }
 
 public struct DiscoveredProject: Sendable, Equatable, Identifiable {
-    public var id: String { "\(hostId)::\(path)" }
+    public let id: String
     public let hostId: String
-    public let path: String
     public let displayName: String
     public let sessions: [ScopedSession]
 }
@@ -324,7 +323,7 @@ public struct WorkspaceGroupingResult: Sendable, Equatable {
     public let discoveredProjects: [DiscoveredProject]
 }
 
-/// Implements the 4-tier session grouping rules defined in Section 5.3 of DESIGN.md.
+/// Explicit assignments take precedence over directory matches to saved workspaces.
 public enum WorkspaceGroupingEngine {
     public static func group(
         sessions: [ScopedSession],
@@ -352,11 +351,6 @@ public enum WorkspaceGroupingEngine {
                 attention.append(item)
             }
 
-            if s.sessionKind == .chat {
-                chats.append(item)
-                continue
-            }
-
             // Tier 1: exact workspaceId match
             if let wid = s.workspaceId,
                let ws = workspaceById[wid],
@@ -365,7 +359,17 @@ public enum WorkspaceGroupingEngine {
                 continue
             }
 
-            // Tier 2: worktree source directory, then tier 3: the session directory.
+            if let project = s.projectId, !project.isEmpty {
+                let key = "project:\(item.hostId)::\(s.harnessId)::\(project)"
+                discoveredMap[key, default: []].append(item)
+                continue
+            }
+            if s.sessionKind == .chat {
+                chats.append(item)
+                continue
+            }
+
+            // Legacy sessions can still belong to a manually saved workspace.
             if let paths = directories[item.hostId] {
                 if s.executionMode == .worktree, let repo = s.sourceRepoPath,
                     let id = paths[WorkspaceDirectory.normalizePath(repo)]
@@ -379,10 +383,7 @@ public enum WorkspaceGroupingEngine {
                 }
             }
 
-            // Tier 4: unmatched workspace session goes to Discovered Projects
-            let anchorPath = WorkspaceDirectory.normalizePath(s.sourceRepoPath ?? s.cwd)
-            let key = "\(item.hostId)::\(anchorPath)"
-            discoveredMap[key, default: []].append(item)
+            chats.append(item)
         }
 
         attention.sort { lhs, rhs in
@@ -401,17 +402,12 @@ public enum WorkspaceGroupingEngine {
             return GroupedWorkspace(workspace: ws, sessions: list)
         }
 
-        let discoveredProjects = discoveredMap.compactMap { (_, group) -> DiscoveredProject? in
-            guard let first = group.first else { return nil }
-            let path = WorkspaceDirectory.normalizePath(first.summary.sourceRepoPath ?? first.summary.cwd)
-            let name = URL(fileURLWithPath: path).lastPathComponent
+        let discoveredProjects = discoveredMap.compactMap { (id, group) -> DiscoveredProject? in
             let sorted = group.sorted { $0.summary.updatedAt > $1.summary.updatedAt }
+            guard let first = sorted.first, let project = first.summary.projectId else { return nil }
             return DiscoveredProject(
-                hostId: first.hostId,
-                path: path,
-                displayName: name.isEmpty ? path : name,
-                sessions: sorted
-            )
+                id: id, hostId: first.hostId, displayName: first.summary.projectName ?? project,
+                sessions: sorted)
         }.sorted { lhs, rhs in
             let lTime = lhs.sessions.first?.summary.updatedAt ?? ""
             let rTime = rhs.sessions.first?.summary.updatedAt ?? ""

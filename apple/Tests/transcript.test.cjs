@@ -190,6 +190,17 @@ test('session images, downloads and scroll bridge traffic', async t => {
     return events.filter(e=>e.action==='position').length
   })
   assert.ok(count>0 && count<20, 'position messages: '+count)
+  await page.evaluate(() => window.transcript.apply({reset:true,online:true,entries:[
+    {role:'assistant',id:'a',messageID:'a',text:'[metrics](metrics.json)'},
+    {role:'user',id:'b',messageID:'b',text:'<input>',images:['image-1.png','image-2.png']},
+    {role:'user',id:'c',messageID:'c',text:'',images:['image-1.png']}
+  ]}))
+  await page.waitForFunction(()=>document.querySelectorAll('article.user img').length===3,null,{timeout:2500})
+  assert.equal(await page.locator('article.user').first().textContent(),'<input>')
+  await page.locator('article.user img').last().click()
+  assert.ok(await page.evaluate(()=>events.some(e=>e.action==='preview'&&e.id==='c'&&e.path==='image-1.png')))
+  await page.getByText('metrics',{exact:true}).click()
+  assert.ok(await page.evaluate(()=>events.some(e=>e.action==='download'&&e.path==='metrics.json')))
 })
 
 test('continuous history: prefetch, collapsed pages, reverse and lazy detail', async t => {

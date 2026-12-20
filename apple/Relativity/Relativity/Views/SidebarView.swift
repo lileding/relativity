@@ -362,14 +362,13 @@ struct SidebarView: View {
 
     @ViewBuilder
     private func projectRows(_ groups: WorkspaceGroupingResult, active: SidebarSelection?) -> some View {
-        let names = Dictionary(grouping: groups.discoveredProjects, by: \.displayName)
         ForEach(groups.groupedWorkspaces) { group in
             let workspace = group.workspace
             let online = manager.hostStates[workspace.hostId]?.isConnected == true
             projectHeader(
                 id: group.id, title: workspace.displayName, hostID: workspace.hostId,
                 symbol: workspace.icon, color: workspace.accentColor.swiftUIColor,
-                path: workspace.primaryPath, actionSymbol: "plus", actionName: "New Conversation",
+                path: workspace.primaryPath,
                 enabled: online, action: { onNewWorkspaceSession(workspace) }
             )
             .contextMenu {
@@ -393,20 +392,11 @@ struct SidebarView: View {
             }
         }
         ForEach(groups.discoveredProjects) { project in
-            let parent = URL(fileURLWithPath: project.path).deletingLastPathComponent().lastPathComponent
-            let title =
-                names[project.displayName]?.count == 1 || parent.isEmpty || parent == "/"
-                ? project.displayName : "\(parent) / \(project.displayName)"
             projectHeader(
-                id: project.id, title: title, hostID: project.hostId,
-                symbol: "folder.fill", color: .cyan, path: project.path,
-                actionSymbol: "pin", actionName: "Add to Workspaces", enabled: true,
-                action: { saveProject(project) }
+                id: project.id, title: project.displayName, hostID: project.hostId,
+                symbol: "folder.fill", color: .cyan, path: nil
             )
             .contextMenu {
-                Button("Add to Workspaces") { saveProject(project) }
-                Button("Add and Edit Workspace...") { saveProject(project, then: onEditWorkspace) }
-                Button("Copy Project Path") { PlatformClipboard.copy(project.path) }
                 if let onOpenHostWindow { Button("Open Host Window") { onOpenHostWindow(project.hostId) } }
             }
             if expanded.contains(project.id) {
@@ -415,21 +405,9 @@ struct SidebarView: View {
         }
     }
 
-    private func saveProject(_ project: DiscoveredProject, then edit: ((WorkspaceRecord) -> Void)? = nil) {
-        do {
-            let record = try manager.pinDiscoveredProject(project)
-            expanded.remove(project.id)
-            expanded.insert(record.id)
-            edit?(record)
-        } catch {
-            sidebarError = error.localizedDescription
-        }
-    }
-
     private func projectHeader(
         id: String, title: String, hostID: String, symbol: String, color: Color,
-        path: String?, actionSymbol: String, actionName: String, enabled: Bool,
-        action: @escaping () -> Void
+        path: String?, enabled: Bool = true, action: (() -> Void)? = nil
     ) -> some View {
         let open = expanded.contains(id)
         let host = manager.host(for: hostID)?.displayName
@@ -461,19 +439,21 @@ struct SidebarView: View {
         .help(tooltip)
         .accessibilityValue(open ? "Expanded" : "Collapsed")
         .overlay(alignment: .trailing) {
-            Button(action: action) {
-                Image(systemName: actionSymbol)
-                    .font(.system(size: 13, weight: .medium))
-                    .frame(width: 24, height: 24)
-                    .contentShape(Rectangle())
+            if let action {
+                Button(action: action) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 13, weight: .medium))
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.trailing, 17)
+                .help("New Conversation")
+                .accessibilityLabel("New Conversation")
+                .disabled(!enabled)
+                .opacity(hovered ? 1 : 0)
+                .allowsHitTesting(hovered)
             }
-            .buttonStyle(.plain)
-            .padding(.trailing, 17)
-            .help(actionName)
-            .accessibilityLabel(actionName)
-            .disabled(!enabled)
-            .opacity(hovered ? 1 : 0)
-            .allowsHitTesting(hovered)
         }
         .onHover { inside in
             if inside { hoveredProject = id } else if hoveredProject == id { hoveredProject = nil }
@@ -501,7 +481,7 @@ struct SidebarView: View {
     @State private var searchText: String = ""
     @State private var collapsedWorkspaceIds: Set<String> = []
     @State private var collapsedProjectIds: Set<String> = []
-    @State private var pinErrorMessage: String? = nil
+
 
     private var effectiveHostFilter: String? {
         fixedHostId ?? externalHostFilterId?.wrappedValue
@@ -524,6 +504,7 @@ struct SidebarView: View {
                 let q = searchText.lowercased()
                 return item.summary.title.lowercased().contains(q)
                     || item.summary.cwd.lowercased().contains(q)
+                    || item.summary.projectName?.lowercased().contains(q) == true
             }
             return true
         }
@@ -538,12 +519,12 @@ struct SidebarView: View {
 
     var body: some View {
         let currentGrouping = grouping
-        let duplicateKeys = duplicateProjectNameKeys(in: currentGrouping.discoveredProjects)
+
 
         Group {
             if usesNativeSelection {
                 List(selection: $selection) {
-                    listSections(grouping: currentGrouping, duplicateKeys: duplicateKeys)
+                    listSections(grouping: currentGrouping)
                 }
                 .listSectionSpacing(14)
                 .environment(\.defaultMinListRowHeight, 44)
@@ -551,7 +532,7 @@ struct SidebarView: View {
                 .relativitySoftScrollEdges(.bottom)
             } else {
                 List {
-                    listSections(grouping: currentGrouping, duplicateKeys: duplicateKeys)
+                    listSections(grouping: currentGrouping)
                 }
                 .listSectionSpacing(14)
                 .environment(\.defaultMinListRowHeight, 44)
@@ -566,8 +547,7 @@ struct SidebarView: View {
 
     @ViewBuilder
     private func listSections(
-        grouping: WorkspaceGroupingResult,
-        duplicateKeys: Set<String>
+        grouping: WorkspaceGroupingResult
     ) -> some View {
         let attentionList = scopedAttentionSessions(from: grouping)
 
@@ -663,22 +643,14 @@ struct SidebarView: View {
 
             if !grouping.discoveredProjects.isEmpty {
                 Section {
-                    if let pinErrorMessage {
-                        Text(pinErrorMessage)
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                    }
                     ForEach(grouping.discoveredProjects) { project in
-                        let title = disambiguatedProjectTitle(project, duplicateKeys: duplicateKeys)
                         let expandedBinding = projectBinding(for: project.id)
                         DiscoveredProjectHeaderRow(
                             manager: manager,
                             project: project,
-                            title: title,
+                            title: project.displayName,
                             isExpanded: expandedBinding,
-                            showHostSubtitle: showHostSubtitleInAllHosts,
-                            onPin: { pinProject(project) },
-                            onPinAndEdit: { pinProject(project, openEditor: true) }
+                            showHostSubtitle: showHostSubtitleInAllHosts
                         )
                         .listRowInsets(SidebarLayout.iOSHeaderRowInsets)
                         .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
@@ -687,7 +659,7 @@ struct SidebarView: View {
                         }
                     }
                 } header: {
-                    SidebarSectionHeader(title: "Discovered Projects")
+                    SidebarSectionHeader(title: "Projects")
                 }
             }
         }
@@ -797,9 +769,9 @@ struct SidebarView: View {
         case .all:
             return grouping.attentionSessions
         case .workspacesOnly:
-            return grouping.attentionSessions.filter { $0.summary.sessionKind == .workspace }
+            return grouping.attentionSessions.filter { !grouping.chatSessions.contains($0) }
         case .chatsOnly:
-            return grouping.attentionSessions.filter { $0.summary.sessionKind == .chat }
+            return grouping.attentionSessions.filter { grouping.chatSessions.contains($0) }
         }
     }
 
@@ -838,43 +810,6 @@ struct SidebarView: View {
                 }
             }
         )
-    }
-
-    private func duplicateProjectNameKeys(in projects: [DiscoveredProject]) -> Set<String> {
-        var counts: [String: Int] = [:]
-        for p in projects {
-            counts["\(p.hostId)::\(p.displayName)", default: 0] += 1
-        }
-        return Set(counts.filter { $0.value > 1 }.keys)
-    }
-
-    private func disambiguatedProjectTitle(_ project: DiscoveredProject, duplicateKeys: Set<String>) -> String {
-        let key = "\(project.hostId)::\(project.displayName)"
-        guard duplicateKeys.contains(key) else {
-            return project.displayName
-        }
-        let parent = URL(fileURLWithPath: project.path).deletingLastPathComponent().lastPathComponent
-        guard !parent.isEmpty, parent != "/" else {
-            return project.displayName
-        }
-        return "\(parent) / \(project.displayName)"
-    }
-
-    private func pinProject(_ project: DiscoveredProject, openEditor: Bool = false) {
-        let preservedSelection = selection
-        do {
-            let record = try manager.pinDiscoveredProject(project)
-            pinErrorMessage = nil
-            collapsedWorkspaceIds.remove(record.id)
-            if let preservedSelection {
-                selection = preservedSelection
-            }
-            if openEditor {
-                onEditWorkspace?(record)
-            }
-        } catch {
-            pinErrorMessage = error.localizedDescription
-        }
     }
 
     private var searchPrompt: String {
@@ -1207,8 +1142,6 @@ private struct DiscoveredProjectHeaderRow: View {
     let title: String
     @Binding var isExpanded: Bool
     let showHostSubtitle: Bool
-    let onPin: () -> Void
-    let onPinAndEdit: () -> Void
 
     private var host: HostProfile? {
         manager.host(for: project.hostId)
@@ -1254,28 +1187,8 @@ private struct DiscoveredProjectHeaderRow: View {
             }
             .buttonStyle(.plain)
 
-            HStack(spacing: 4) {
-                SidebarRowActionButton(
-                    symbol: "pencil",
-                    label: "Pin and Edit Workspace",
-                    action: onPinAndEdit
-                )
-            }
         }
         .contentShape(Rectangle())
-        .swipeActions(edge: .trailing) {
-            Button("Edit", action: onPinAndEdit)
-                .tint(.accentColor)
-            Button("Pin", action: onPin)
-                .tint(.secondary)
-        }
-        .contextMenu {
-            Button("Pin & Edit Workspace...", action: onPinAndEdit)
-            Button("Pin to Workspaces", action: onPin)
-            Button("Copy Project Path") {
-                PlatformClipboard.copy(project.path)
-            }
-        }
     }
 }
 #endif

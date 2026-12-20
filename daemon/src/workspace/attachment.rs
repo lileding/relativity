@@ -5,8 +5,8 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Component, Path};
 
-const MAX_BYTES: u64 = 16 * 1024 * 1024;
-const CHUNK_SIZE: usize = 384 * 1024;
+pub(crate) const MAX_BYTES: u64 = 16 * 1024 * 1024;
+pub(crate) const CHUNK_SIZE: usize = 384 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum AttachmentError {
@@ -18,6 +18,87 @@ pub enum AttachmentError {
     Open(#[from] rustix::io::Errno),
     #[error("Cannot read attachment: {0}")]
     Read(#[from] io::Error),
+}
+
+// Input data belongs in the message store, never in a replay event or WebSocket notification.
+pub(crate) fn strip_input_data(params: &mut Value) {
+    let Some(update) = params.get_mut("update") else {
+        return;
+    };
+    if update["sessionUpdate"] == "user_message_chunk" && update["content"]["type"] == "image" {
+        update["content"] = json!({"type":"text","text":""});
+    }
+    if let Some(fields) = update.as_object_mut() {
+        fields.remove("inputImages");
+    }
+    if let Some(items) = update.get_mut("items").and_then(Value::as_array_mut) {
+        for item in items.iter_mut().filter_map(Value::as_object_mut) {
+            item.remove("inputImages");
+        }
+    }
+}
+
+pub(crate) fn user_message(blocks: &[Value]) -> Value {
+    let mut texts = Vec::new();
+    let mut images = Vec::new();
+    for block in blocks {
+        match block["type"].as_str() {
+            Some("image" | "localImage") => images.push(block.clone()),
+            _ => {
+                if let Some(text) = block["text"].as_str().or_else(|| block["name"].as_str()) {
+                    texts.push(text)
+                }
+            }
+        }
+    }
+    let mut text = texts.join("\n");
+    let mut update = json!({"sessionUpdate":"user_message_chunk"});
+    if !images.is_empty() {
+        // Only recognize the old paste-UUID suffix when matching image blocks are present.
+        let (body, suffix) = text.rsplit_once("\n\n").unwrap_or(("", &text));
+        if let Some(names) = suffix
+            .strip_prefix("[Attachments: ")
+            .and_then(|v| v.strip_suffix(']'))
+        {
+            let names: Vec<_> = names.split(", ").collect();
+            if names.len() == images.len()
+                && names.iter().all(|s| {
+                    s.strip_prefix("paste-")
+                        .and_then(|s| s.strip_suffix(".png"))
+                        .is_some_and(|id| id.len() == 36 && uuid::Uuid::parse_str(id).is_ok())
+                })
+            {
+                text.truncate(body.len());
+            }
+        }
+    }
+    update["inputImages"] = Value::Array(images);
+    update["content"] = json!({"type":"text","text":text});
+    update
+}
+
+// Only embedded images are eligible. Never open a supplied file path or fetch a remote URL.
+pub(crate) fn input_bytes(block: &Value) -> Option<(&'static str, Vec<u8>)> {
+    if block["type"] != "image" {
+        return None;
+    }
+    let (mime, data) = if let Some(url) = block["url"].as_str() {
+        url.strip_prefix("data:")?.split_once(";base64,")?
+    } else {
+        (block["mimeType"].as_str()?, block["data"].as_str()?)
+    };
+    let ext = match mime {
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        _ => return None,
+    };
+    if data.len() > (MAX_BYTES as usize).div_ceil(3) * 4 {
+        return None;
+    }
+    let bytes = STANDARD.decode(data).ok()?;
+    (!bytes.is_empty() && bytes.len() <= MAX_BYTES as usize).then_some((ext, bytes))
 }
 
 fn references(text: &str, path: &str) -> bool {
@@ -61,7 +142,7 @@ pub(crate) fn chunk(
         .to_ascii_lowercase();
     if !matches!(
         extension.as_str(),
-        "png" | "jpg" | "jpeg" | "webp" | "gif" | "zip" | "pdf" | "txt" | "md" | "csv"
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "zip" | "pdf" | "txt" | "md" | "csv" | "json"
     ) {
         return Err(AttachmentError::Invalid);
     }
@@ -120,6 +201,11 @@ mod tests {
     fn only_serves_referenced_workspace_files() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
+        std::fs::write(root.join("metrics.json"), b"{}").unwrap();
+        assert_eq!(
+            chunk(root, "[data](metrics.json)", "metrics.json", 0).unwrap()["total"],
+            2
+        );
         let file = root.join("a b.png");
         std::fs::write(&file, b"sample").unwrap();
         let text = format!(

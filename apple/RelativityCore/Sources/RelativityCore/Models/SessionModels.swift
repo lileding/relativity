@@ -18,6 +18,8 @@ public struct SessionSummary: Codable, Sendable, Equatable, Hashable, Identifiab
     public let harnessId: String
     public let sessionKind: SessionKind
     public let workspaceId: String?
+    public var projectId: String?
+    public var projectName: String?
     public let executionMode: ExecutionMode
     public let cwd: String
     public let additionalDirectories: [String]
@@ -156,6 +158,7 @@ public struct TimelineItem: Codable, Sendable, Equatable, Identifiable {
     public var timestamp: String?
     public var position: Int?
     public var hasDetail: Bool?
+    public var images: [String]?
 
     public init(
         id: String = UUID().uuidString,
