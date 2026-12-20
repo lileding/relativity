@@ -947,13 +947,12 @@ private struct WorkspaceHeaderRow: View {
                             #if os(macOS)
                             .font(.system(size: 13 * sidebarScale, weight: .medium))
                             .foregroundStyle(isHostOnline ? .primary : .secondary)
-                            .lineLimit(nil)
                             #else
                             .font(.subheadline.weight(.semibold))
-                            .lineLimit(1)
-                            .truncationMode(.middle)
                             .foregroundStyle(isHostOnline ? Color.primary : Color.primary.opacity(0.84))
                             #endif
+                            .lineLimit(1)
+                            .truncationMode(.middle)
                             .multilineTextAlignment(.leading)
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -988,6 +987,9 @@ private struct WorkspaceHeaderRow: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
             }
+            #if os(macOS)
+            .help(group.workspace.displayName)
+            #endif
             .buttonStyle(.plain)
 
             #if os(macOS)
@@ -1112,10 +1114,12 @@ private struct DiscoveredProjectHeaderRow: View {
                         Text(title)
                             #if os(macOS)
                             .font(.system(size: 13 * sidebarScale, weight: .medium))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
                             #else
                             .font(.system(size: 15.5, weight: .semibold))
-                            #endif
                             .lineLimit(nil)
+                            #endif
                             .multilineTextAlignment(.leading)
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1135,6 +1139,9 @@ private struct DiscoveredProjectHeaderRow: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
             }
+            #if os(macOS)
+            .help("\(title)\n\(project.path)")
+            #endif
             .buttonStyle(.plain)
 
             #if os(macOS)
@@ -1173,7 +1180,6 @@ private struct DiscoveredProjectHeaderRow: View {
         .contentShape(Rectangle())
         #if os(macOS)
         .onHover { isHovered = $0 }
-        .help(project.path)
         #else
         .swipeActions(edge: .trailing) {
             Button("Edit", action: onPinAndEdit)
