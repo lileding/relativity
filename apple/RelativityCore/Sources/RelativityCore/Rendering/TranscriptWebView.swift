@@ -70,6 +70,8 @@
       view.configuration.userContentController.add(coordinator, name: "transcript")
       view.configuration.userContentController.addScriptMessageHandler(
         coordinator, contentWorld: .page, name: "thumbnail")
+      view.configuration.userContentController.addScriptMessageHandler(
+        coordinator, contentWorld: .page, name: "stepText")
       view.navigationDelegate = coordinator
       #if os(macOS)
         view.underPageBackgroundColor = .windowBackgroundColor
@@ -87,6 +89,8 @@
       view.configuration.userContentController.removeScriptMessageHandler(forName: "transcript")
       view.configuration.userContentController.removeScriptMessageHandler(
         forName: "thumbnail", contentWorld: .page)
+      view.configuration.userContentController.removeScriptMessageHandler(
+        forName: "stepText", contentWorld: .page)
       view.navigationDelegate = nil
       coordinator.web = nil
       coordinator.pending?.cancel()
@@ -254,8 +258,21 @@
         replyHandler: @escaping @MainActor (Any?, String?) -> Void
       ) {
         guard let web, message.webView === web, message.frameInfo.isMainFrame,
-          let body = message.body as? [String: Any], let id = body["id"] as? String,
-          let path = body["path"] as? String, ownsMessage(id), let fetch = current.attachment
+          let body = message.body as? [String: Any], let id = body["id"] as? String
+        else {
+          replyHandler(nil, "Invalid transcript request")
+          return
+        }
+        if message.name == "stepText" {
+          for case .activityRun(let run) in current.entries {
+            guard let item = run.items.first(where: { $0.id == id }) else { continue }
+            Task { replyHandler(await TranscriptDelta.Step.detail(item), nil) }
+            return
+          }
+          replyHandler(nil, "Step unavailable")
+          return
+        }
+        guard let path = body["path"] as? String, ownsMessage(id), let fetch = current.attachment
         else {
           replyHandler(nil, "Attachment unavailable")
           return

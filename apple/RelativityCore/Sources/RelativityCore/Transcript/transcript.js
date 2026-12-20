@@ -190,7 +190,11 @@ function renderRun(row, entry) {
             detail.ontoggle = () => {
                 if (!detail.open || detail.children.length > 1) return
                 if (step.hasDetail && online) post('detail', {id:step.id})
-                detail.append(element('pre', step.text))
+                const output = element('pre')
+                detail.append(output)
+                window.webkit.messageHandlers.stepText.postMessage({id:step.id})
+                    .then(text => { output.textContent = text })
+                    .catch(() => { output.textContent = 'Step unavailable' })
                 if (step.path) detail.append(button('Open file', () => post('openFile', {id:step.id})))
                 if (step.diff) detail.append(button('Open diff', () => post('openDiff', {id:step.id})))
                 for (const control of detail.querySelectorAll('button')) control.disabled = !online
@@ -239,14 +243,30 @@ let hasOlder = false
 let hasNewer = false
 const olderButton = iconButton('Load earlier messages', 'M5 15L12 8L19 15', () => {
     pin(false)
+    direction = 'older'
     post('older')
 })
-const newerButton = iconButton('Load newer messages', 'M5 9L12 16L19 9', () => post('newer'))
+const newerButton = iconButton('Load newer messages', 'M5 9L12 16L19 9', () => {
+    direction = 'newer'
+    post('newer')
+})
 function pin(value) {
     if (pinned === value) return
     pinned = value
     if (pinned) { clearTimeout(positionTimer); positionTimer = null; lastAnchor = null }
     post('scrollStateChanged', {pinned})
+}
+// A prepend can land near the bottom after eviction. Only user movement
+// changes the paging direction, never the scroll used to restore an anchor.
+let previousY = 0
+let direction = null
+function prefetch() {
+    if (!online) return
+    const remaining = document.documentElement.scrollHeight - innerHeight - scrollY
+    const edge = direction === 'older' && !pinned && hasOlder && scrollY < 2 * innerHeight ? 'older'
+        : direction === 'newer' && hasNewer && remaining < 2 * innerHeight ? 'newer' : null
+    if (edge && edge !== pageEdge) post(edge)
+    pageEdge = edge
 }
 window.addEventListener('scroll', () => {
     const remaining = document.documentElement.scrollHeight - scrollY - innerHeight
@@ -254,13 +274,13 @@ window.addEventListener('scroll', () => {
         requestAnimationFrame(() => { if (following && pinned) restore(null) })
         return
     }
+    if (scrollY === previousY) return
+    direction = scrollY < previousY ? 'older' : 'newer'
+    previousY = scrollY
     const wasPinned = pinned
     pin(!hasNewer && remaining <= 48)
     if (wasPinned && !pinned) savePosition()
-    const edge = !online ? null : hasOlder && scrollY < 180 && !pinned ? 'older'
-        : hasNewer && remaining < 180 ? 'newer' : null
-    if (edge && pageEdge !== edge) post(edge)
-    pageEdge = edge
+    prefetch()
     if (!pinned && !positionTimer) positionTimer = setTimeout(savePosition, 120)
 }, {passive:true})
 
@@ -288,6 +308,7 @@ window.addEventListener('pagehide', () => { if (positionTimer) savePosition() })
 function restore(position) {
     if (pinned) window.scrollTo(0,document.body.scrollHeight)
     else if (position?.node.isConnected) window.scrollBy(0,position.node.getBoundingClientRect().top-position.y)
+    previousY = scrollY
     lastAnchor = anchor()
 }
 window.addEventListener('resize', () => restore(lastAnchor))
@@ -298,6 +319,7 @@ window.transcript = {
     apply(packet) {
         let position = anchor()
         if (packet.reset || packet.order || packet.remove?.length || packet.entries?.length) pageEdge = null
+        if (packet.reset || packet.scrollToBottom) direction = null
         if (packet.reset) {
             waitingImages.clear()
             mediaObserver.disconnect()
@@ -370,8 +392,14 @@ window.transcript = {
         if (packet.reset || packet.scrollToBottom) following = !!packet.touchScrolling && pinned
         restore(position)
         // A short page (often one collapsed tool run) cannot produce a scroll event.
-        if (online && hasOlder && !hasNewer && main.childElementCount &&
-            document.documentElement.scrollHeight < innerHeight + 180) post('older')
+        if (online && pinned && hasOlder && !hasNewer && main.childElementCount &&
+            document.documentElement.scrollHeight < innerHeight + 180) {
+            if (pageEdge !== 'older') post('older')
+            pageEdge = 'older'
+        } else {
+            // A page of tools can extend the existing run without moving any pixels.
+            prefetch()
+        }
     }
 }
 post('ready')

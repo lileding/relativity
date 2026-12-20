@@ -60,8 +60,9 @@ struct HistoryWindow {
   mutating func prepend(_ page: [TimelineItem], older: Int?) {
     items = page + items
     self.older = older
-    if items.count > 150 {
-      items.removeLast(items.count - 150)
+    let keep = Self.visibleCount(items)
+    if items.count > keep {
+      items.removeLast(items.count - keep)
       newer = items.last?.position
     }
     prunePreviews()
@@ -77,9 +78,30 @@ struct HistoryWindow {
     if newer == nil { saveTail() }
   }
 
+  // Count a collapsed activity as one row. Bound raw records even for a single long run.
+  private static func visibleCount(_ ordered: some Collection<TimelineItem>) -> Int {
+    guard ordered.count > 150 else { return ordered.count }
+    var rows = 0
+    var inRun = false
+    var count = 0
+    for item in ordered.prefix(900) {
+      let activity =
+        item.role == .thought
+        || (item.role == .tool
+          && item.toolCall?.name.lowercased() != "ask_question"
+          && item.toolCall?.title?.lowercased() != "run ask_question")
+      if !activity || !inRun { rows += 1 }
+      if rows > 150 { break }
+      inRun = activity
+      count += 1
+    }
+    return count
+  }
+
   private mutating func trimTop() {
-    if items.count > 150 {
-      items.removeFirst(items.count - 150)
+    let keep = Self.visibleCount(items.reversed())
+    if items.count > keep {
+      items.removeFirst(items.count - keep)
       older = items.first?.position
     }
   }
@@ -106,17 +128,20 @@ struct HistoryWindow {
       if updated.count > 100 { tailOlder = tail.first?.position }
     } else {
       let updated = Self.updating(items, with: page)
-      if updated.count > 150, let readingPosition, let first = updated.suffix(150).first?.position,
+      let keep = Self.visibleCount(updated.reversed())
+      if updated.count > keep, let readingPosition,
+        let first = updated.suffix(keep).first?.position,
         readingPosition < first
       {
         tail = Array(updated.suffix(100))
         tailOlder = tail.first?.position
-        items = Array(updated.prefix(150))
+        items = Array(updated.prefix(Self.visibleCount(updated)))
         newer = items.last?.position
+        prunePreviews()
         return
       }
-      items = updated
-      trimTop()
+      items = Array(updated.suffix(keep))
+      if keep < updated.count { older = items.first?.position }
       prunePreviews()
       saveTail()
     }

@@ -49,7 +49,6 @@ struct TranscriptDelta: Encodable {
     let path: String?
     let diff: Bool
     let hasDetail: Bool?
-    let text: String
 
     init(_ item: TimelineItem) {
       id = item.id
@@ -59,8 +58,14 @@ struct TranscriptDelta: Encodable {
       status = item.toolCall?.status ?? "completed"
       path = (title.hasPrefix("Read ") || title.hasPrefix("Edit ")) ? description.detail : nil
       diff = item.toolCall?.diffText != nil
-      text = [
-        description.detail, item.text, item.toolCall?.rawInput?.prettyPrinted,
+    }
+
+    // Collapsed runs only need labels and status. Format the payload on demand.
+    static func detail(_ item: TimelineItem) async -> String {
+      let description = ConversationTimeline.readableStepTitle(for: item)
+      return [
+        description.detail == item.text ? nil : description.detail, item.text,
+        item.toolCall?.rawInput?.prettyPrinted,
         item.toolCall?.rawOutput?.prettyPrinted, item.toolCall?.diffText,
       ]
       .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")

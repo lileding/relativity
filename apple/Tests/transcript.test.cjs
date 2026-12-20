@@ -16,7 +16,8 @@ test('isolated transcript: rendering, incremental updates, scrolling and actions
   page.on('pageerror', e => errors.push(e.message))
   await page.addInitScript(() => {
     window.events = []
-    window.webkit = { messageHandlers: { transcript: { postMessage: event => events.push(event) } } }
+    window.webkit = { messageHandlers: { transcript: { postMessage: event => events.push(event) },
+      stepText: {postMessage: async ({id}) => 'details for ' + id} } }
   })
   await page.goto(pathToFileURL(path.join(__dirname, '../RelativityCore/Sources/RelativityCore/Transcript/index.html')).href)
   const apply = packet => page.evaluate(message => window.transcript.apply(message), packet)
@@ -116,7 +117,8 @@ test('touch transcript keeps controls tappable and isolates wide content', async
   const page = await browser.newPage({ viewport: { width: 320, height: 600 }, hasTouch: true, isMobile: true })
   await page.addInitScript(() => {
     window.events = []
-    window.webkit = { messageHandlers: { transcript: { postMessage: event => events.push(event) } } }
+    window.webkit = { messageHandlers: { transcript: { postMessage: event => events.push(event) },
+      stepText: {postMessage: async ({id}) => 'details for ' + id} } }
   })
   await page.goto(pathToFileURL(path.join(__dirname, '../RelativityCore/Sources/RelativityCore/Transcript/index.html')).href)
   const apply = packet => page.evaluate(message => window.transcript.apply(message), packet)
@@ -188,4 +190,53 @@ test('session images, downloads and scroll bridge traffic', async t => {
     return events.filter(e=>e.action==='position').length
   })
   assert.ok(count>0 && count<20, 'position messages: '+count)
+})
+
+test('continuous history: prefetch, collapsed pages, reverse and lazy detail', async t => {
+  const browser = await chromium.launch({
+    executablePath: process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    chromiumSandbox: true
+  })
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: {width:940,height:680} })
+  await page.addInitScript(() => {
+    window.events = []
+    window.webkit = {messageHandlers:{
+      transcript:{postMessage: e => events.push(e.action)},
+      stepText:{postMessage: async ({id}) => { events.push('stepText'); return 'body ' + id }}
+    }}
+  })
+  await page.goto(pathToFileURL(path.join(__dirname, '../RelativityCore/Sources/RelativityCore/Transcript/index.html')).href)
+  const apply = packet => page.evaluate(message => window.transcript.apply(message), packet)
+  const step = {id:'t1',title:'tool',status:'completed'}
+  const run = {id:'run',role:'activity',steps:[step]}
+  const bubbles = Array.from({length:75},(_,i)=>({id:'m'+i,role:'user',text:'m'+i}))
+  await apply({reset:true,online:true,hasOlder:true,entries:[run,...bubbles]})
+  await page.waitForTimeout(120)
+  assert.equal(await page.evaluate(()=>events.includes('older')),false)
+  await page.evaluate(()=>window.scrollTo(0,innerHeight*1.5))
+  await page.waitForFunction(()=>events.includes('older'),null,{timeout:1200})
+  await apply({hasNewer:true,entries:[{...run,steps:[{...step,id:'t0'},step]}]})
+  await page.waitForFunction(()=>events.filter(x=>x==='older').length===2,null,{timeout:1200})
+  assert.equal(await page.evaluate(()=>events.includes('newer') || events.includes('stepText')),false)
+  await apply({hasOlder:false,entries:[{...run,steps:[step]}]})
+  await page.locator('summary').first().click()
+  assert.equal(await page.evaluate(()=>events.includes('stepText')),false)
+  await page.locator('details details summary').click()
+  await page.waitForFunction(()=>document.querySelector('pre')?.textContent==='body t1',null,{timeout:1200})
+  await page.evaluate(()=>window.scrollTo(0,document.body.scrollHeight-innerHeight*2))
+  await page.waitForFunction(()=>events.includes('newer'),null,{timeout:1200})
+
+  // Evicting the bottom of a short window clamps scrollY at the opposite edge.
+  // Restoring an anchor must not be interpreted as reversing the user's gesture.
+  await apply({reset:true,entries:bubbles,hasOlder:true,hasNewer:false})
+  await page.waitForTimeout(100)
+  await page.evaluate(()=>{ window.events=[]; window.scrollTo(0,20) })
+  await page.waitForFunction(()=>events.includes('older'),null,{timeout:1200})
+  const added = {id:'long',role:'assistant',text:'history\n\n'.repeat(20)}
+  await apply({entries:[added],remove:bubbles.slice(8).map(e=>e.id),
+    order:[added.id,...bubbles.slice(0,8).map(e=>e.id)],hasNewer:true})
+  await page.waitForTimeout(120)
+  assert.equal(await page.evaluate(()=>events.includes('newer')),false)
+  assert.equal(await page.evaluate(()=>events.filter(e=>e==='older').length),2)
 })

@@ -3,6 +3,14 @@ import XCTest
 @testable import RelativityCore
 
 final class TranscriptTests: XCTestCase {
+  func testCollapsedActivityDoesNotEncodeDetail() async throws {
+    let item = TimelineItem(id: "t", role: .tool, text: String(repeating: "payload", count: 1000))
+    let entries = ConversationTimeline.project([item])
+    let encoded = try await TranscriptDelta.encoded(previous: nil, current: entries)
+    XCTAssertFalse(encoded.contains(String(repeating: "payload", count: 20)))
+    XCTAssertLessThan(encoded.utf8.count, 1024)
+  }
+
   func testEncodedDeltaPreservesUnicodeAndIncrementalUpdates() async throws {
     let first = ConversationTimelineEntry.message(TimelineItem(id: "1", role: .user, text: "hi"))
     let next = ConversationTimelineEntry.message(

@@ -3,6 +3,51 @@ import XCTest
 @testable import RelativityCore
 
 final class HistoryTests: XCTestCase {
+  func testCollapsedPagesKeepVisibleHistoryAndLiveTail() {
+    func page(_ start: Int) -> [TimelineItem] {
+      (start..<(start + 30)).map {
+        TimelineItem(
+          id: String($0), role: $0 % 30 == 0 ? .assistant : .tool, text: "text", position: $0)
+      }
+    }
+    var window = HistoryWindow()
+    window.replace(page(600), older: 600, through: 630)
+    for start in stride(from: 570, through: 0, by: -30) {
+      window.prepend(page(start), older: start == 0 ? nil : start)
+    }
+    XCTAssertNil(window.newer)
+    XCTAssertEqual(window.items.count, 630)
+    window.readingPosition = 0
+    window.merge(page(630), through: 660)
+    XCTAssertNil(window.newer)
+    XCTAssertEqual(window.items.last?.position, 659)
+    XCTAssertEqual(window.items.first?.position, 0)
+    XCTAssertEqual(window.tail.count, 100)
+    window.latest()
+    XCTAssertEqual(window.older, 560)
+  }
+
+  func testConsecutiveToolPagesRemainBoundedAndReversible() {
+    var window = HistoryWindow()
+    let items = (0..<1200).map {
+      TimelineItem(id: String($0), role: .tool, text: "tool", position: $0)
+    }
+    window.replace(Array(items.suffix(30)), older: 1170, through: 1200)
+    for start in stride(from: 1140, through: 0, by: -30) {
+      window.prepend(Array(items[start..<(start + 30)]), older: start == 0 ? nil : start)
+    }
+    XCTAssertGreaterThan(window.items.count, 150)
+    XCTAssertLessThanOrEqual(window.items.count, 900)
+    XCTAssertEqual(window.newer, window.items.last?.position)
+    while let last = window.newer, last < 1199 {
+      let end = min(1199, last + 30)
+      window.append(Array(items[(last + 1)...end]), newer: end == 1199 ? nil : end)
+      guard window.items.last?.position == end else { return XCTFail("No progress") }
+    }
+    XCTAssertEqual(window.older, window.items.first?.position)
+    XCTAssertEqual(window.items.last?.position, 1199)
+  }
+
   func testWindowAndSyncHaveIndependentCursors() throws {
     func items(_ range: ClosedRange<Int>) -> [TimelineItem] {
       range.map {
