@@ -802,3 +802,91 @@ async fn active_thread_reconciles_official_edits_rollbacks_and_stream_correction
         .unwrap()
         .unwrap();
 }
+
+#[tokio::test]
+async fn paged_resume_reads_the_head_before_replacing_history() {
+    let tmp = tempfile::tempdir().unwrap();
+    let control = tmp.path().join("app-server-control");
+    std::fs::create_dir(&control).unwrap();
+    let listener = UnixListener::bind(control.join("app-server-control.sock")).unwrap();
+    let h = hub(tmp.path(), tmp.path());
+    let _rx = h.register_client("apple".into()).await;
+    h.store
+        .sync_discovered_session("shared", "codex", "/tmp", None, None)
+        .unwrap();
+    let server = tokio::spawn(async move {
+        let mut ws = accept_async(listener.accept().await.unwrap().0)
+            .await
+            .unwrap();
+        let mut loads = 0;
+        loop {
+            let q = receive(&mut ws).await;
+            let p = &q["params"];
+            let result = match q["method"].as_str().unwrap() {
+                "initialize" => json!({}),
+                "initialized" => continue,
+                "model/list" => json!({"data":[]}),
+                "thread/resume" => {
+                    assert_eq!(p["excludeTurns"], true);
+                    loads += 1;
+                    json!({"thread":{"id":"shared","turns":[],"status":{"type":"active"}},"itemsBackwardsCursor":"head"})
+                }
+                "thread/turns/list" => {
+                    assert_eq!(p["limit"], 1);
+                    assert_eq!(p["itemsView"], "notLoaded");
+                    json!({"data":[{"id":"live","status":"inProgress"}]})
+                }
+                "thread/items/list" => {
+                    assert_eq!(p["sortDirection"], "desc");
+                    assert_eq!(p["limit"], 30);
+                    match p["cursor"].as_str().unwrap() {
+                        "head" if loads == 2 => {
+                            send(&mut ws,json!({"id":q["id"],"error":{"code":-32000,"message":"Failed to read"}})).await;
+                            break;
+                        }
+                        "head" => {
+                            json!({"data":[{"turnId":"live","item":{"type":"agentMessage","id":"two","text":"latest"}}],"nextCursor":"before"})
+                        }
+                        "before" => {
+                            json!({"data":[{"turnId":"old","item":{"type":"agentMessage","id":"one","text":"earlier"}}]})
+                        }
+                        other => panic!("{other}"),
+                    }
+                }
+                "turn/interrupt" => {
+                    assert_eq!(p["turnId"], "live");
+                    json!({})
+                }
+                other => panic!("{other}"),
+            };
+            send(&mut ws, json!({"id":q["id"],"result":result})).await;
+        }
+    });
+    let params = json!({"sessionId":"shared","paged":true});
+    let sub = call(&h, "x-relativity/session.subscribe", params.clone()).await;
+    let page = &sub["history"];
+    assert_eq!(page["messages"][0]["text"], "latest");
+    assert_eq!(page["olderCursor"], 0);
+    let older = call(
+        &h,
+        "x-relativity/session.history",
+        json!({"sessionId":"shared","before":0}),
+    )
+    .await;
+    assert_eq!(older["messages"][0]["text"], "earlier");
+    assert_eq!(older["messages"][0]["position"], -1);
+    assert!(older["olderCursor"].is_null());
+    call(&h, "session/cancel", params.clone()).await;
+    let failed = h
+        .handle_client_request(
+            "apple",
+            RpcId::Int(1),
+            "x-relativity/session.refresh",
+            params.clone(),
+        )
+        .await;
+    assert!(failed.error.is_some());
+    let kept = call(&h, "x-relativity/session.history", params).await;
+    assert_eq!(kept["messages"].as_array().unwrap().len(), 2);
+    server.await.unwrap();
+}

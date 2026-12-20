@@ -22,7 +22,6 @@
 }
 body { margin: 0; color: var(--ink); overflow-wrap: anywhere; }
 main { margin: auto; max-width: 800px; padding: 20px 24px; }
-main:empty::after { content: "Ready"; color: var(--muted); }
 article + article { margin-top: 12px; }
 article.user {
     margin-left: auto; width: fit-content; max-width: 80%;
@@ -58,6 +57,12 @@ td, th { padding: 6px 12px; border: 1px solid var(--line); min-width: 4em; }
 button, summary, figcaption, .system, .activity { color: var(--muted); font-size: .88rem; }
 button, summary { cursor: pointer; }
 button { font-family: inherit; border: 0; background: transparent; padding: 3px 6px; border-radius: 6px; }
+button svg {
+    display: block; width: 16px; height: 16px; margin: auto; fill: none;
+    stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round;
+}
+button[aria-label] { min-width: 30px; min-height: 28px; }
+body > button { display: block; margin: 4px auto; border-radius: 50%; }
 button:hover { background: var(--line); }
 button:disabled { opacity: .55; cursor: default; }
 button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); }

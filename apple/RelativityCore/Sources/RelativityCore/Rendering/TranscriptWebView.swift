@@ -12,6 +12,8 @@
     let jump: Int
     let hasOlder: Bool
     let hasNewer: Bool
+    let topInset: CGFloat
+    let bottomInset: CGFloat
     let initialPosition: (String, Double)?
     let onAction: (Action) -> Void
 
@@ -32,6 +34,7 @@
     public init(
       entries: [ConversationTimelineEntry], scale: CGFloat, online: Bool,
       state: SessionRunState, jump: Int, hasOlder: Bool = false, hasNewer: Bool = false,
+      topInset: CGFloat = 0, bottomInset: CGFloat = 0,
       initialPosition: (String, Double)? = nil, onAction: @escaping (Action) -> Void
     ) {
       self.entries = entries
@@ -41,6 +44,8 @@
       self.jump = jump
       self.hasOlder = hasOlder
       self.hasNewer = hasNewer
+      self.topInset = topInset
+      self.bottomInset = bottomInset
       self.initialPosition = initialPosition
       self.onAction = onAction
     }
@@ -150,6 +155,7 @@
           || view.online != current.online || view.state != current.state
           || view.jump != current.jump || view.hasOlder != current.hasOlder
           || view.hasNewer != current.hasNewer
+          || view.topInset != current.topInset || view.bottomInset != current.bottomInset
         self.dark = dark
         current = view
         if changed {
@@ -191,6 +197,8 @@
             #endif
             packet["hasOlder"] = !partial && snapshot.hasOlder
             packet["hasNewer"] = snapshot.hasNewer
+            packet["topInset"] = Double(snapshot.topInset)
+            packet["bottomInset"] = Double(snapshot.bottomInset)
             if sent == nil, let (id, y) = snapshot.initialPosition {
               packet["anchor"] = id
               packet["offset"] = y

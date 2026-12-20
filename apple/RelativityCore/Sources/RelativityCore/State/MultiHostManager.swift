@@ -274,18 +274,15 @@ public final class MultiHostManager {
             if timelines[scopedId] == nil, let cached = payload {
                 let tail = Array(cached.items.suffix(100))
                 timelines[scopedId] = tail
-                // A pre-pagination cache has random IDs and cannot be merged with server rows.
-                if let first = tail.first?.position {
-                    var window = HistoryWindow()
-                    window.replace(tail, older: first, through: cached.lastAppliedSeq)
-                    windows[scopedId] = window
+                // Disk rows are display-only until the server supplies a generation and cursors.
+                if tail.first?.position != nil {
                     lastSeqBySession[scopedId] = cached.lastAppliedSeq
                 }
             }
         }
 
         guard let conn = connections[scopedId.hostId] else { return }
-        let cursor = lastSeqBySession[scopedId] ?? 0
+        let cursor = windows[scopedId]?.through ?? 0
         do {
             let sub = try await conn.subscribeSession(sessionId: scopedId.sessionId, afterSeq: cursor)
             for payload in sub.pendingApprovals {
@@ -299,6 +296,7 @@ public final class MultiHostManager {
                 }
             }
         } catch {
+            historyErrors[scopedId] = error.localizedDescription
             lastErrorMessage = error.localizedDescription
         }
     }
@@ -529,7 +527,7 @@ public final class MultiHostManager {
         }
         let hostId = profile.id
         await conn.setAfterSeqProvider { [weak self] sid in
-            await self?.cachedSeq(for: ScopedSessionID(hostId: hostId, sessionId: sid)) ?? 0
+            await self?.windows[ScopedSessionID(hostId: hostId, sessionId: sid)]?.through ?? 0
         }
         connections[profile.id] = conn
         await conn.start()
@@ -658,7 +656,8 @@ public final class MultiHostManager {
             while dirty.remove(id) != nil {
                 do {
                     try await Task.sleep(for: .milliseconds(32))
-                    let page = try await connection.history(id.sessionId, cursor: "afterSeq", value: Int(cachedSeq(for: id)))
+                    let cursor = Int(windows[id]?.through ?? 0)
+                    let page = try await connection.history(id.sessionId, cursor: "afterSeq", value: cursor)
                     install(page, for: id)
                 } catch {
                     lastErrorMessage = error.localizedDescription
@@ -685,8 +684,14 @@ public final class MultiHostManager {
     private func loadPage(_ id: ScopedSessionID, cursor: String, value: Int) async throws {
         guard let connection = connections[id.hostId], paging.insert(id).inserted else { return }
         defer { paging.remove(id) }
+        let generation = windows[id]?.generation
         let page = try await connection.history(id.sessionId, cursor: cursor, value: value)
-        guard var window = windows[id], window.generation == page.generation else { return }
+        guard var window = windows[id], generation == window.generation else { return }
+        guard window.generation == page.generation else {
+            // A refresh replaced the snapshot while the page was in flight.
+            synchronize(id)
+            return
+        }
         if cursor == "before" {
             guard window.older == value else { return }
             window.prepend(page.messages, older: page.olderCursor)

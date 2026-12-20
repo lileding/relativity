@@ -186,7 +186,11 @@ public actor HostConnection {
         )
         let subscription = try ACPCodec.decodeValue(SubscribeResult.self, from: val)
         let id = ScopedSessionID(hostId: hostId, sessionId: sessionId)
-        if let history = subscription.history {
+        // An empty daemon cache is not an authoritative empty conversation.
+        let awaitingSnapshot =
+            subscription.canRefresh == true
+            && subscription.history?.throughSeq == 0 && subscription.history?.messages.isEmpty == true
+        if let history = subscription.history, !awaitingSnapshot {
             await onEvent(.history(id, history))
         }
         if subscription.canRefresh == true, refreshing.insert(sessionId).inserted {
@@ -199,6 +203,10 @@ public actor HostConnection {
                 )
                 guard case .object(let response) = result, response["refreshed"] == .bool(true) else {
                     throw CocoaError(.coderReadCorrupt)
+                }
+                if awaitingSnapshot {
+                    let snapshot = try await history(sessionId, cursor: "afterSeq", value: 0)
+                    await onEvent(.history(id, snapshot))
                 }
                 await onEvent(.historyRefresh(id, error: nil))
             } catch {

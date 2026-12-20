@@ -67,9 +67,11 @@ final class TranscriptTests: XCTestCase {
       let entry = ConversationTimelineEntry.message(
         TimelineItem(id: "1", role: .assistant, text: "**hello**"))
       var errors = [String]()
+      var earlierRequests = 0
       let screen = TranscriptWebView(
-        entries: [entry], scale: 1, online: true, state: .idle, jump: 0
+        entries: [entry], scale: 1, online: true, state: .idle, jump: 0, hasOlder: true
       ) { event in
+        if case .older = event { earlierRequests += 1 }
         if case .error(let error) = event { errors.append(error) }
       }
       let bridge = screen.makeCoordinator()
@@ -84,11 +86,24 @@ final class TranscriptTests: XCTestCase {
         if !web.isLoading && web.url == page {
           let result = try await web.evaluateJavaScript(
             "document.querySelector('strong')?.textContent || ''")
-          if result as? String == "hello" { return }
+          if result as? String == "hello", earlierRequests == 1 {
+            let icon = try await web.evaluateJavaScript(
+              "document.querySelector('button[aria-label=Copy]')?.textContent === ''")
+            XCTAssertEqual(icon as? Bool, true)
+            let result = try await web.evaluateJavaScript(
+              """
+              window.transcript.apply({topInset:52,bottomInset:120,hasOlder:false,entries:[{id:'old',role:'assistant',
+                text:'older paragraph\\n\\n'.repeat(80)}],order:['old','msg:1']})
+              document.querySelector('article').dataset.id === 'old' && scrollY > 0 &&
+              main.lastElementChild.getBoundingClientRect().bottom <= innerHeight - 119
+              """)
+            XCTAssertEqual(result as? Bool, true)
+            return
+          }
         }
         if !errors.isEmpty { break }
       }
-      XCTFail("No rendered entry: \(errors)")
+      XCTFail("Expected rendered content and one short-page backfill: \(errors)")
     }
   }
 #endif

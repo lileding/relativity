@@ -232,7 +232,7 @@ struct ComposerBarView: View {
             .padding(.horizontal, 16)
             .padding(.top, 12)
             .padding(.bottom, 10)
-            .relativityGlassCard(cornerRadius: 26, interactive: true)
+            .modifier(ComposerGlass())
             #endif
             .shadow(color: .black.opacity(0.08), radius: 9, x: 0, y: 4)
         }
@@ -1004,6 +1004,20 @@ private struct AttachmentChipView: View {
 }
 
 #if os(macOS)
+private struct ComposerGlass: ViewModifier {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    func body(content: Content) -> some View {
+        if #available(macOS 26, *), !reduceTransparency {
+            let tint = scheme == .dark ? Color.black.opacity(0.4) : Color.white.opacity(0.28)
+            content.glassEffect(.clear.tint(tint), in: RoundedRectangle(cornerRadius: 26))
+        } else {
+            content.relativityGlassCard(cornerRadius: 26)
+        }
+    }
+}
+
 private final class ComposerMacTextView: NSTextView {
     var onPaste: ((NSPasteboard) -> Bool)?
 

@@ -98,7 +98,14 @@ impl Client {
         })
         .await
         .map_err(|_| Error::TransportClosed)?;
-        rx.await.map_err(|_| Error::TransportClosed)?
+        match rx.await {
+            Ok(Err(Error::TransportClosed)) | Err(_) => Err(Error::Rpc {
+                code: -32002,
+                message: "Codex App Server connection closed or timed out".into(),
+                data: None,
+            }),
+            Ok(result) => result,
+        }
     }
 }
 
@@ -336,7 +343,10 @@ impl Connection {
         }
         let id = str_field(&p, "sessionId")?;
         match method {
-            "session/older" => self.older(id, &p["cursor"]).await,
+            "session/older" => {
+                let (items, cursor) = self.older(id, &p["cursor"]).await?;
+                Ok(json!({"items":items,"cursor":cursor}))
+            }
             "session/ensure" if self.threads.contains_key(id) => Ok(Value::Null),
             // Newly created threads have no rollout until the first turn.
             "session/load" | "session/resume" if self.threads.get(id).is_some_and(|t| t.fresh) => {
@@ -346,16 +356,30 @@ impl Connection {
                 Ok(json!({"sessionId":id,"configOptions":options(t,&self.models)}))
             }
             "session/load" | "session/resume" | "session/ensure" => {
-                let res = self.rpc("thread/resume", json!({"threadId":id})).await?;
+                let paged = method != "session/load" || p["paged"] == true;
+                let res = self
+                    .rpc("thread/resume", json!({"threadId":id,"excludeTurns":paged}))
+                    .await?;
                 if res["thread"]["id"] != id {
                     return Err(invalid("Codex resumed a different thread"));
                 }
-                let cursor = history_cursor(&res);
-                if method == "session/load" && p["paged"] != true {
+                let mut cursor = history_cursor(&res);
+                if !paged {
                     let items = self.legacy_history(id, cursor).await?;
                     return self.attach(res, items, None).await;
                 }
-                self.attach(res, vec![], cursor).await
+                // With excludeTurns the backwards cursor includes the newest item.
+                // Older servers may still send inline turns with a continuation.
+                let mut items = Vec::new();
+                if paged && res["thread"]["turns"].as_array().is_some_and(Vec::is_empty) {
+                    while let Some(anchor) = cursor {
+                        (items, cursor) = self.older(id, &anchor).await?;
+                        if !items.is_empty() {
+                            break;
+                        }
+                    }
+                }
+                self.attach(res, items, cursor).await
             }
             "session/fork" => {
                 let res = self.rpc("thread/fork", json!({"threadId":id})).await?;
@@ -441,7 +465,7 @@ impl Connection {
             _ => Err(invalid("Unsupported Codex operation")),
         }
     }
-    async fn older(&mut self, id: &str, cursor: &Value) -> Result<Value> {
+    async fn older(&mut self, id: &str, cursor: &Value) -> Result<(Vec<Value>, Option<Value>)> {
         let anchor = str_field(cursor, "anchor")?;
         let mut args = json!({"threadId":id,"cursor":anchor,"sortDirection":"desc","limit":30});
         let method = if cursor["items"] == true {
@@ -472,20 +496,16 @@ impl Connection {
         let next = page["nextCursor"]
             .as_str()
             .map(|s| json!({"anchor":s,"items":cursor["items"]}));
-        Ok(json!({"items":items,"cursor":next}))
+        Ok((items, next))
     }
     async fn legacy_history(&mut self, id: &str, mut cursor: Option<Value>) -> Result<Vec<Value>> {
         let mut pages = vec![];
-        while let Some(ref anchor) = cursor {
-            let page = self.older(id, anchor).await?;
-            cursor = page["cursor"].as_object().map(|_| page["cursor"].clone());
-            pages.push(page);
+        while let Some(anchor) = cursor {
+            let (items, next) = self.older(id, &anchor).await?;
+            cursor = next;
+            pages.push(items);
         }
-        let mut items = vec![];
-        for page in pages.into_iter().rev() {
-            items.extend(page["items"].as_array().into_iter().flatten().cloned());
-        }
-        Ok(items)
+        Ok(pages.into_iter().rev().flatten().collect())
     }
     async fn snapshot(&self, id: &str, update: Value) -> Result<()> {
         let (reply, committed) = oneshot::channel();
@@ -528,6 +548,15 @@ impl Connection {
                 if let Some(update) = item_update(item, turn["id"].as_str())? {
                     items.push(update);
                 }
+            }
+        }
+        if turns.is_empty() && thread["status"]["type"] == "active" {
+            let latest = self.rpc("thread/turns/list", json!({
+                "threadId": id, "limit": 1, "sortDirection": "desc", "itemsView": "notLoaded"
+            })).await?;
+            let last = &latest["data"][0];
+            if last["status"] == "inProgress" {
+                state.turn = Some(str_field(last, "id")?.to_owned());
             }
         }
         let config = options(&state, &self.models);

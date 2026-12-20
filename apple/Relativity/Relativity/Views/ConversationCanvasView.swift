@@ -18,6 +18,7 @@ struct ConversationCanvasView: View {
     #if os(macOS)
     @Environment(\.relativityFontScale) private var fontScale
     @State private var draft = ComposerDraft()
+    @State private var composerHeight: CGFloat = 0
     @AppStorage(RelativityFontScale.storageKey) private var storedFontScale: Double = RelativityFontScale.defaultScale
     #else
     @Environment(MobileDrafts.self) private var drafts
@@ -76,6 +77,7 @@ struct ConversationCanvasView: View {
         case .position(let id, let y):
             manager.readingPositions[scopedId] = (id, y)
         case .older, .newer, .detail:
+            actionError = nil
             Task {
                 do {
                     switch action {
@@ -113,19 +115,68 @@ struct ConversationCanvasView: View {
         }
     }
 
+    private func messages(topInset: CGFloat = 0, bottomInset: CGFloat = 0) -> some View {
+        TranscriptWebView(
+            entries: projectedEntries, scale: fontScale, online: isHostOnline,
+            state: summary?.runState ?? .idle, jump: jump,
+            hasOlder: manager.hasOlder(scopedId), hasNewer: manager.hasNewer(scopedId),
+            topInset: topInset, bottomInset: bottomInset,
+            initialPosition: manager.readingPositions[scopedId], onAction: handleAction
+        )
+        .id(scopedId)
+        .onChange(of: manager.cachedSeq(for: scopedId)) { old, new in
+            if !isPinnedToBottom && new > old { unread = true }
+        }
+    }
+
     @ViewBuilder
-    private var transcript: some View {
+    private var conversation: some View {
+        #if os(macOS)
+        GeometryReader { bounds in
+            messages(topInset: bounds.safeAreaInsets.top, bottomInset: composerHeight)
+                .overlay(alignment: .top) {
+                    LinearGradient(
+                        colors: [canvasBackgroundColor.opacity(0.94), canvasBackgroundColor.opacity(0)],
+                        startPoint: .top, endPoint: .bottom
+                    )
+                    .frame(height: bounds.safeAreaInsets.top + 24)
+                    .allowsHitTesting(false)
+                }
+                .overlay(alignment: .bottom) {
+                    LinearGradient(
+                        stops: [
+                            .init(color: canvasBackgroundColor.opacity(0), location: 0),
+                            .init(color: canvasBackgroundColor.opacity(0.28), location: 0.51),
+                            .init(color: canvasBackgroundColor, location: 1),
+                        ],
+                        startPoint: .top, endPoint: .bottom
+                    )
+                    .frame(height: composerHeight)
+                    .allowsHitTesting(false)
+                }
+                .ignoresSafeArea(.container, edges: .top)
+        }
+        .overlay(alignment: .top) { offlineNotice }
+        .overlay(alignment: .bottom) {
+            composerContent()
+                .onGeometryChange(for: CGFloat.self) {
+                    $0.size.height
+                } action: {
+                    composerHeight = $0
+                }
+        }
+        #else
         VStack(spacing: 0) {
             offlineNotice
-            TranscriptWebView(entries: projectedEntries, scale: fontScale, online: isHostOnline,
-                              state: summary?.runState ?? .idle, jump: jump,
-                              hasOlder: manager.hasOlder(scopedId), hasNewer: manager.hasNewer(scopedId),
-                              initialPosition: manager.readingPositions[scopedId], onAction: handleAction)
-                .id(scopedId)
-                .onChange(of: manager.cachedSeq(for: scopedId)) { old, new in
-                    if !isPinnedToBottom && new > old { unread = true }
-                }
+            messages()
             composerContent()
+        }
+        #endif
+    }
+
+    private var transcript: some View {
+        Group {
+            conversation
         }
         .sheet(item: $question) { prompt in
             VStack(alignment: .trailing) {
@@ -188,7 +239,9 @@ struct ConversationCanvasView: View {
                     Text("\(host?.displayName ?? "Host") is offline — showing cached transcript")
                 } else if let error = manager.historyErrors[scopedId] {
                     Image(systemName: "exclamationmark.triangle")
-                    Text("Transcript may be out of date. \(error)")
+                    Text(
+                        items.isEmpty
+                            ? "Could not load conversation. \(error)" : "Transcript may be out of date. \(error)")
                     Button("Retry") {
                         Task { await manager.openSession(scopedId) }
                     }
@@ -204,34 +257,38 @@ struct ConversationCanvasView: View {
         }
     }
 
+    private var jumpButton: some View {
+        Button {
+            manager.showLatest(scopedId)
+            manager.readingPositions[scopedId] = nil
+            unread = false
+            isPinnedToBottom = true
+            jump += 1
+        } label: {
+            Image(systemName: "arrow.down")
+                .font(.system(size: 15, weight: .semibold))
+                #if os(macOS)
+            .frame(width: 36, height: 36)
+                #else
+            .frame(width: 44, height: 44)
+                #endif
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .relativityGlassCapsule(interactive: true)
+        .overlay(alignment: .topTrailing) {
+            if unread { Circle().fill(Color.accentColor).frame(width: 9, height: 9) }
+        }
+        .accessibilityLabel(unread ? "New messages" : "Jump to latest")
+        .help("Jump to latest")
+        .transition(.opacity)
+    }
+
     private func composerContent() -> some View {
         VStack(spacing: 8) {
-            if !isPinnedToBottom && !items.isEmpty {
-                HStack {
-                    Spacer()
-                    Button {
-                        manager.showLatest(scopedId)
-                        manager.readingPositions[scopedId] = nil
-                        unread = false
-                        isPinnedToBottom = true
-                        jump += 1
-                    } label: {
-                        Label(unread ? "New messages" : "Jump to latest", systemImage: "arrow.down")
-                            #if os(macOS)
-                            .font(.system(size: 12, weight: .medium))
-                            #else
-                            .font(.caption.weight(.medium))
-                            #endif
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                    }
-                    .buttonStyle(.plain)
-                    .relativityGlassCard(cornerRadius: 16, interactive: true)
-                    .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
-                }
-                .transition(.opacity.combined(with: .move(edge: .bottom)))
-            }
-
+            #if os(iOS)
+            if !isPinnedToBottom && !items.isEmpty { jumpButton }
+            #endif
             if let actionError {
                 Text(actionError)
                     .font(.caption)
@@ -243,6 +300,13 @@ struct ConversationCanvasView: View {
 
             ComposerBarView(draft: draft, manager: manager, scopedId: scopedId, summary: summary)
         }
+        #if os(macOS)
+        .overlay(alignment: .top) {
+            if !isPinnedToBottom && !items.isEmpty {
+                jumpButton.offset(y: -46)
+            }
+        }
+        #endif
         .frame(maxWidth: RelativityLayout.transcriptMaxWidth)
         .padding(.horizontal, RelativityLayout.transcriptHorizontalPadding)
         .padding(.top, 6)
@@ -250,8 +314,37 @@ struct ConversationCanvasView: View {
         .frame(maxWidth: .infinity, alignment: .center)
     }
 
-    var body: some View {
+    @ViewBuilder
+    private var titledTranscript: some View {
+        #if os(macOS)
+        if #available(macOS 26, *) {
+            transcript
+                .toolbar(removing: .title)
+                .toolbar {
+                    ToolbarItem(placement: .principal) {
+                        VStack(spacing: 0) {
+                            Text(summary?.title ?? "Conversation").font(.headline)
+                            Text(conversationSubtitle).font(.caption).foregroundStyle(.secondary)
+                        }
+                        .lineLimit(1)
+                        .padding(.horizontal, 16)
+                        .frame(height: 36)
+                        .glassEffect(.regular, in: Capsule())
+                    }
+                    .sharedBackgroundVisibility(.hidden)
+                }
+        } else {
+            transcript
+        }
+        #else
         transcript
+        #endif
+    }
+
+    var body: some View {
+        Group {
+            titledTranscript
+        }
         .background {
             canvasBackgroundColor
                 .ignoresSafeArea()

@@ -213,6 +213,7 @@ struct OverviewWorkspaceView: View {
     @Environment(\.appearsActive) private var appearsActive
     @Environment(\.activeWorkspace) private var activeWorkspace
     @State private var windowID = UUID()
+    @FocusState private var emptyDetailFocused: Bool
     #endif
 
     private let onSelectionChange: ((ScopedSessionID?) -> Void)?
@@ -342,6 +343,12 @@ struct OverviewWorkspaceView: View {
                         .foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                #if os(macOS)
+                .focusable()
+                .focusEffectDisabled()
+                .focused($emptyDetailFocused)
+                .defaultFocus($emptyDetailFocused, true)
+                #endif
                 .background {
                     detailBackgroundColor
                         .ignoresSafeArea()

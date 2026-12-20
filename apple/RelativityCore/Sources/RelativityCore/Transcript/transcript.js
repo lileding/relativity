@@ -34,6 +34,25 @@ function button(label, handler) {
     return control
 }
 
+function iconButton(label, path, handler) {
+    const control = button('', handler)
+    control.title = label
+    control.setAttribute('aria-label', label)
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+    svg.setAttribute('viewBox', '0 0 24 24')
+    svg.setAttribute('aria-hidden', 'true')
+    const outline = document.createElementNS(svg.namespaceURI, 'path')
+    outline.setAttribute('d', path)
+    svg.append(outline)
+    control.append(svg)
+    return control
+}
+
+function copyButton(label, text) {
+    return iconButton(label, 'M8 7V5Q8 2 11 2H19Q22 2 22 5V13Q22 16 19 16H17 M5 8H13Q16 8 16 11V19Q16 22 13 22H5Q2 22 2 19V11Q2 8 5 8Z',
+        () => post('copyCode', {text}))
+}
+
 function renderMarkdown(row, text) {
     row.innerHTML = markdown.render(text)
     for (const code of row.querySelectorAll('pre > code')) {
@@ -44,7 +63,7 @@ function renderMarkdown(row, text) {
         }
         const frame = element('figure')
         const header = element('figcaption')
-        const copy = button('Copy code', () => post('copyCode', {text: source}))
+        const copy = copyButton('Copy code', source)
         header.append(element('span', language || 'Code'), copy)
         const pre = code.parentNode
         pre.replaceWith(frame)
@@ -62,7 +81,7 @@ function renderMarkdown(row, text) {
             post('openLink', {url: link.href})
         }
     }
-    row.append(button('Copy', () => post('copyCode', {text})))
+    row.append(copyButton('Copy', text))
 }
 
 function renderRun(row, entry) {
@@ -129,10 +148,14 @@ let following = false
 for (const event of ['touchstart', 'pointerdown', 'wheel', 'keydown']) {
     window.addEventListener(event, () => { following = false }, {passive:true})
 }
+let topInset = 0
 let hasOlder = false
 let hasNewer = false
-const olderButton = button('Load earlier messages', () => post('older'))
-const newerButton = button('Load newer messages', () => post('newer'))
+const olderButton = iconButton('Load earlier messages', 'M5 15L12 8L19 15', () => {
+    pin(false)
+    post('older')
+})
+const newerButton = iconButton('Load newer messages', 'M5 9L12 16L19 9', () => post('newer'))
 function pin(value) {
     if (pinned === value) return
     pinned = value
@@ -156,7 +179,7 @@ function anchor() {
     let high = main.children.length
     while (low < high) {
         const middle = Math.floor((low + high) / 2)
-        if (main.children[middle].getBoundingClientRect().bottom <= 0) low = middle + 1
+        if (main.children[middle].getBoundingClientRect().bottom <= topInset) low = middle + 1
         else high = middle
     }
     const node = main.children[low]
@@ -184,6 +207,11 @@ window.transcript = {
             rows.clear()
             pin(true)
         }
+        if (packet.topInset !== undefined) {
+            topInset = packet.topInset
+            document.body.style.paddingTop = topInset + 'px'
+        }
+        if (packet.bottomInset !== undefined) document.body.style.paddingBottom = packet.bottomInset + 'px'
         if (packet.dark !== undefined) document.documentElement.classList.toggle('dark', packet.dark)
         if (packet.scale) document.documentElement.style.fontSize = 15*packet.scale+'px'
         if (packet.online !== undefined) online = packet.online
@@ -237,6 +265,9 @@ window.transcript = {
         if (packet.scrollToBottom) pin(true)
         if (packet.reset || packet.scrollToBottom) following = !!packet.touchScrolling && pinned
         restore(position)
+        // A short page (often one collapsed tool run) cannot produce a scroll event.
+        if (online && hasOlder && !hasNewer && main.childElementCount &&
+            document.documentElement.scrollHeight < innerHeight + 180) post('older')
     }
 }
 post('ready')

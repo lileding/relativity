@@ -28,6 +28,8 @@
       await manager.openSession(id)
       XCTAssertEqual(manager.timelines[id], [item])
       XCTAssertEqual(manager.cachedSeq(for: id), 42)
+      // A disk snapshot has no generation or server cursor.
+      XCTAssertFalse(manager.hasOlder(id))
     }
 
     @MainActor
