@@ -150,7 +150,7 @@ test('touch transcript keeps controls tappable and isolates wide content', async
   const apply = packet => page.evaluate(message => window.transcript.apply(message), packet)
   const table = '| Left | Centre | Right |\n| :--- | :---: | ---: |\n| primary \\| alternate | ' + '多行内容'.repeat(15) + ' | 42 |'
   const text = table + '\n\n```swift\n' + 'let value = 42; '.repeat(18) + '\n```'
-  await apply({ reset:true, dark:true, online:true, mobile:true, scale:18/15, entries:[
+  await apply({ reset:true, dark:true, online:true, mobile:true, scale:17/15, entries:[
     {role:'assistant', id:'msg:a', text:text+'\n\n中文 `vm_fault`'},
     {role:'activity', id:'run:a', steps:[{id:'s1', title:'Read file', text:'ok', status:'completed', path:'a', diff:true}]},
     {role:'question', id:'ask:1', text:'Continue?'}
@@ -160,13 +160,13 @@ test('touch transcript keeps controls tappable and isolates wide content', async
     return ['.assistant', 'p code', 'pre code', '.activity'].map(s => +parseFloat(style(s).fontSize).toFixed(2))
       .concat(parseFloat(style('.assistant').lineHeight))
   })
-  assert.deepEqual(await mobileSizes(), [18, 18, 17, 16, 29.7])
+  assert.deepEqual(await mobileSizes(), [17, 17, 16, 15, 28.05])
   assert.deepEqual(await page.locator('td').evaluateAll(cells => cells.map(c => c.align)), ['left','center','right'])
   assert.equal(await page.locator('td').first().textContent(), 'primary | alternate')
   const height = async () => (await page.locator('tr').last().boundingBox()).height
   const before = await height()
   await apply({scale:1.4})
-  assert.deepEqual(await mobileSizes(), [21, 21, 19.83, 18.67, 34.65])
+  assert.deepEqual(await mobileSizes(), [21, 21, 19.76, 18.53, 34.65])
   assert.ok(await height() > before)
   await page.locator('summary').first().tap()
   await page.locator('details details summary').tap()

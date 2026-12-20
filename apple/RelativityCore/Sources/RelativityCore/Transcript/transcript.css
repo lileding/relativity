@@ -21,8 +21,8 @@
 }
 :root.mobile {
     line-height: 1.65;
-    --code-size: calc(17rem / 18);
-    --detail-size: calc(16rem / 18);
+    --code-size: calc(16rem / 17);
+    --detail-size: calc(15rem / 17);
 }
 :root.dark {
     color-scheme: dark;

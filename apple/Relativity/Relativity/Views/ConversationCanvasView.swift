@@ -26,7 +26,7 @@ struct ConversationCanvasView: View {
     @Environment(MobileDrafts.self) private var drafts
     private var draft: ComposerDraft { drafts[scopedId] }
     @Environment(\.openURL) private var openURL
-    @ScaledMetric(relativeTo: .body) private var bodySize: CGFloat = 18
+    @ScaledMetric(relativeTo: .body) private var bodySize: CGFloat = 17
     private var fontScale: CGFloat { bodySize / 15 }
     #endif
 
@@ -211,7 +211,11 @@ struct ConversationCanvasView: View {
                             colors: [canvasBackgroundColor.opacity(0.94), canvasBackgroundColor.opacity(0)],
                             startPoint: .top, endPoint: .bottom
                         )
+                        #if os(iOS)
+                        .frame(height: top)
+                        #else
                         .frame(height: top + 24)
+                        #endif
                         .allowsHitTesting(false)
                     }
                     .overlay(alignment: .bottom) {
@@ -223,7 +227,11 @@ struct ConversationCanvasView: View {
                             ],
                             startPoint: .top, endPoint: .bottom
                         )
+                        #if os(iOS)
+                        .frame(height: bottom * 0.75)
+                        #else
                         .frame(height: bottom)
+                        #endif
                         .allowsHitTesting(false)
                     }
             }

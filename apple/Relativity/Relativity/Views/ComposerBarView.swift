@@ -42,7 +42,7 @@ struct ComposerBarView: View {
     @Bindable var draft: ComposerDraft
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
-    @ScaledMetric(relativeTo: .body) private var editorSize: CGFloat = 18
+    @ScaledMetric(relativeTo: .body) private var editorSize: CGFloat = 17
     @State private var showModels = false
     @FocusState private var editorFocused: Bool
     #endif
@@ -231,13 +231,12 @@ struct ComposerBarView: View {
             .padding(.horizontal, 10)
             .padding(.top, 4)
             .padding(.bottom, 5)
-            .relativityGlassCard(cornerRadius: 26)
             #else
             .padding(.horizontal, 16)
             .padding(.top, 12)
             .padding(.bottom, 10)
-            .modifier(ComposerGlass())
             #endif
+            .modifier(ComposerGlass())
             .shadow(color: .black.opacity(0.08), radius: 9, x: 0, y: 4)
         }
         #if os(macOS)
@@ -1007,13 +1006,12 @@ private struct AttachmentChipView: View {
     }
 }
 
-#if os(macOS)
 private struct ComposerGlass: ViewModifier {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     func body(content: Content) -> some View {
-        if #available(macOS 26, *), !reduceTransparency {
+        if #available(iOS 26, macOS 26, *), !reduceTransparency {
             let tint = scheme == .dark ? Color.black.opacity(0.4) : Color.white.opacity(0.28)
             content.glassEffect(.clear.tint(tint), in: RoundedRectangle(cornerRadius: 26))
         } else {
@@ -1022,6 +1020,7 @@ private struct ComposerGlass: ViewModifier {
     }
 }
 
+#if os(macOS)
 private final class ComposerMacTextView: NSTextView {
     var onPaste: ((NSPasteboard) -> Bool)?
 
