@@ -754,7 +754,19 @@ extension MultiHostManager {
                 .appendingPathComponent("RelativityPreview"))
         )
         manager.hosts = ["Mac Studio", "Build host"].enumerated().map { index, name in
-            HostProfile(id: "preview-\(index)", displayName: name, endpointURL: "wss://preview.invalid", isEnabled: false)
+            HostProfile(
+                id: "preview-\(index)", displayName: name, endpointURL: "wss://preview.invalid",
+                accentColor: index == 0 ? .blue : .purple, isEnabled: false)
+        }
+        let harnesses = [
+            HarnessSpec(id: "codex", name: "Codex", command: "codex"),
+            HarnessSpec(id: "agy", name: "Agy", command: "agy"),
+            HarnessSpec(id: "claude", name: "Claude Code", command: "claude"),
+        ]
+        for host in manager.hosts {
+            manager.hostInfos[host.id] = HostInfo(
+                hostId: host.id, hostName: host.displayName, daemonVersion: "preview", os: "preview",
+                arch: "arm64", connectedClients: 0, harnesses: harnesses, workspaceRoots: [], scratchDir: "/tmp")
         }
         manager.hostStates = ["preview-0": .connected, "preview-1": .disconnected]
         let workspace = WorkspaceRecord(
@@ -766,12 +778,23 @@ extension MultiHostManager {
         } catch {
             preconditionFailure("Invalid preview workspace: \(error)")
         }
+        manager.pendingApprovals = [
+            ScopedApproval(
+                hostId: "preview-0", approvalId: "review", sessionId: "sample-3", toolName: "Shell",
+                toolCall: .object(["title": .string("git log -5 -- sys/vm/vm_fault.c")]),
+                options: [
+                    PermissionOption(optionId: "allow", name: "Allow once", kind: "allow_once"),
+                    PermissionOption(optionId: "deny", name: "Deny", kind: "reject_once"),
+                ], createdAt: "2026-12-18T00:00:00Z")
+        ]
         let titles = ["VM fault review", "Tool activity", "Streaming", "Approval", "Failure", "Large diff"]
         for index in 0..<200 {
-            let host = index < 100 ? "preview-0" : "preview-1"
+            let host = index < 100 && index != 1 ? "preview-0" : "preview-1"
             let session = SessionSummary(
-                sessionId: "sample-\(index)", harnessId: "codex", sessionKind: .workspace,
-                workspaceId: index < 6 ? workspace.id : nil,
+                sessionId: "sample-\(index)",
+                harnessId: (6..<26).contains(index) ? "codex" : harnesses[index % harnesses.count].id,
+                sessionKind: index >= 26 ? .chat : .workspace,
+                workspaceId: index < 6 && index != 1 ? workspace.id : nil,
                 projectId: (6..<26).contains(index) ? "preview-\(index / 10)" : nil,
                 projectName: (6..<26).contains(index) ? "Project \(index / 10)" : nil,
                 executionMode: .local,
@@ -788,7 +811,9 @@ extension MultiHostManager {
                 ] : nil, modes: nil,
                 runState: index == 3 ? .waitingApproval : index == 2 ? .running : index == 4 ? .crashed : .idle,
                 latestSeq: 0, closed: false, pendingApprovalCount: index == 3 ? 1 : 0,
-                createdAt: "2026-12-18T00:00:00Z", updatedAt: "2026-12-18T00:00:00Z"
+                createdAt: "2026-12-18T00:00:00Z",
+                updatedAt: index < 6
+                    ? "2026-12-18T00:00:0\(6 - index)Z" : "2026-12-18T00:00:00Z"
             )
             manager.sessionsByHost[host, default: []].append(session)
             let id = ScopedSessionID(hostId: host, sessionId: session.sessionId)

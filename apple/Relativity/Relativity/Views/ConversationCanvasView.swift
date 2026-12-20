@@ -22,6 +22,8 @@ struct ConversationCanvasView: View {
     @State private var composerHeight: CGFloat = 0
     @AppStorage(RelativityFontScale.storageKey) private var storedFontScale: Double = RelativityFontScale.defaultScale
     #else
+    @State private var showingInfo = false
+    @State private var inspectedApproval: ScopedApproval?
     @Environment(MobileDrafts.self) private var drafts
     private var draft: ComposerDraft { drafts[scopedId] }
     @Environment(\.openURL) private var openURL
@@ -58,9 +60,23 @@ struct ConversationCanvasView: View {
         manager.hostStates[scopedId.hostId]?.isConnected == true
     }
 
+    #if os(iOS)
+    private var projectName: String? {
+        guard let summary else { return nil }
+        if let name = summary.projectName { return name }
+        guard let workspaceId = summary.workspaceId else { return nil }
+        return manager.workspaces.first { $0.id == workspaceId && $0.hostId == scopedId.hostId }?.displayName
+    }
+    #endif
+
     private var conversationSubtitle: String {
         let hostName = host?.displayName ?? scopedId.hostId
         guard let summary else { return hostName }
+        #if os(iOS)
+        if let project = projectName {
+            return "\(hostName) · \(project)"
+        }
+        #endif
         if summary.sessionKind == .workspace {
             let suffix = URL(fileURLWithPath: summary.cwd).lastPathComponent
             if !suffix.isEmpty {
@@ -326,6 +342,12 @@ struct ConversationCanvasView: View {
         VStack(spacing: 8) {
             #if os(iOS)
             if !isPinnedToBottom && !items.isEmpty { jumpButton }
+            if let approval = manager.pendingApprovals.first(where: {
+                $0.hostId == scopedId.hostId && $0.sessionId == scopedId.sessionId
+            }) {
+                GlobalApprovalBanner(manager: manager, approval: approval) { inspectedApproval = approval }
+                    .id(approval.id)
+            }
             #endif
             if let actionError {
                 Text(actionError)
@@ -390,12 +412,56 @@ struct ConversationCanvasView: View {
         }
         .relativityFloatingToolbar()
         .navigationTitle(summary?.title ?? "Conversation")
+        #if os(macOS)
         .relativityNavigationSubtitle(conversationSubtitle)
-        #if os(iOS)
+        #else
+        .sheet(item: $inspectedApproval) { approval in
+            ApprovalDetailSheet(manager: manager, approval: approval)
+        }
+        .sheet(isPresented: $showingInfo) {
+            NavigationStack {
+                List {
+                    Text(summary?.title ?? "Conversation").font(.headline).textSelection(.enabled)
+                    LabeledContent("Host", value: host?.displayName ?? scopedId.hostId)
+                    if let summary {
+                        let harness = manager.hostInfos[scopedId.hostId]?.harnesses.first { $0.id == summary.harnessId }
+                        LabeledContent("Harness", value: harness?.name ?? summary.harnessId)
+                        if summary.sessionKind == .workspace {
+                            if let projectName { LabeledContent("Project", value: projectName) }
+                            LabeledContent("Directory", value: summary.cwd).textSelection(.enabled)
+                            if let branch = summary.worktreeBranch { LabeledContent("Branch", value: branch) }
+                        }
+                    }
+                }
+                .navigationTitle("Conversation")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Close", systemImage: "xmark") { showingInfo = false }
+                    }
+                }
+            }
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .toolbar {
             #if os(iOS)
+            ToolbarItem(placement: .principal) {
+                Button {
+                    showingInfo = true
+                } label: {
+                    VStack(spacing: 1) {
+                        Text(summary?.title ?? "Conversation").font(.subheadline.bold())
+                        Text(conversationSubtitle).font(.caption).foregroundStyle(.secondary)
+                    }
+                    .lineLimit(1)
+                    .frame(minHeight: 44)
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Conversation details")
+            }
             if #available(iOS 27.0, *) {
                 if let summary, summary.sessionKind == .workspace, let onToggleDiff {
                     ToolbarItem(placement: .topBarPinnedTrailing) {

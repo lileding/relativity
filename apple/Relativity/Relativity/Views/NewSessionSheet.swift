@@ -25,6 +25,7 @@ struct NewSessionSheet: View {
         manager: MultiHostManager,
         preselectedWorkspace: WorkspaceRecord? = nil,
         initialKind: SessionKind = .workspace,
+        preferredHostId: String? = nil,
         onCreated: @escaping (ScopedSessionID) -> Void
     ) {
         self.manager = manager
@@ -34,6 +35,7 @@ struct NewSessionSheet: View {
 
         _sessionKind = State(initialValue: preselectedWorkspace != nil ? .workspace : initialKind)
         let defaultHost = preselectedWorkspace?.hostId
+            ?? preferredHostId
             ?? manager.resolvedDefaultChatHostId()
             ?? manager.hosts.first?.id
             ?? ""
@@ -68,6 +70,9 @@ struct NewSessionSheet: View {
             }
         #else
         iosBody
+            .onChange(of: availableHarnesses.map(\.id), initial: true) { _, ids in
+                if !ids.contains(selectedHarnessId), let first = ids.first { selectedHarnessId = first }
+            }
             .task(id: "\(selectedWorkspaceId ?? ""):\(executionMode.rawValue)") {
                 if executionMode == .worktree {
                     await probeWorkspaceRepos()
@@ -141,7 +146,7 @@ struct NewSessionSheet: View {
     }
     #endif
 
-    // MARK: - iOS 27 Sheet Presentation (.medium Chat vs .large Workspace)
+    // MARK: - Mobile presentation
 
     #if !os(macOS)
     private var iosBody: some View {
@@ -152,21 +157,28 @@ struct NewSessionSheet: View {
             }
             .scrollContentBackground(.hidden)
             .relativityAutomaticScrollEdges(.top)
-            .navigationTitle(sessionKind == .chat ? "New Global Chat" : "New Conversation")
+            .navigationTitle(sessionKind == .chat ? "New Chat" : "New Conversation")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(sessionKind == .chat ? "Create" : "Start") {
-                        createSession()
-                    }
-                    .disabled(isCreateDisabled)
+                    Button("Close", systemImage: "xmark") { dismiss() }
                 }
             }
+            .safeAreaInset(edge: .bottom) {
+                Button(action: createSession) {
+                    Text(sessionKind == .chat ? "Start Chat" : "Start Conversation")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+                .controlSize(.large)
+                .disabled(isCreateDisabled || !availableHarnesses.contains { $0.id == selectedHarnessId })
+                .keyboardShortcut(.return, modifiers: .command)
+                .padding(.horizontal)
+            }
         }
-        .presentationDetents(sessionKind == .chat ? [.medium] : [.large])
+        .tint(.blue)
+        .presentationDetents(sessionKind == .chat ? [.height(460), .large] : [.large])
         .presentationDragIndicator(.visible)
     }
     #endif
@@ -183,6 +195,56 @@ struct NewSessionSheet: View {
                 .pickerStyle(.segmented)
             }
 
+            #if os(iOS)
+            if sessionKind == .chat {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("Host").font(.subheadline).foregroundStyle(.secondary)
+                    ForEach(manager.hosts) { host in
+                        let state = manager.hostStates[host.id] ?? .disconnected
+                        Button {
+                            selectedHostId = host.id
+                        } label: {
+                            HStack {
+                                Image(systemName: "server.rack").foregroundStyle(host.accentColor.swiftUIColor)
+                                Text(host.displayName).foregroundStyle(Color.primary)
+                                Spacer()
+                                if !state.isConnected { Text(state.shortLabel).foregroundStyle(.secondary) }
+                                if host.id == selectedHostId { Image(systemName: "checkmark") }
+                            }
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                        }
+                        Divider()
+                    }
+                }
+            } else {
+                workspaceSessionSection
+            }
+            VStack(alignment: .leading, spacing: 0) {
+                Text("Harness").font(.subheadline).foregroundStyle(.secondary)
+                if availableHarnesses.isEmpty {
+                    Text("No available harnesses on this host.").foregroundStyle(.secondary).padding(.vertical)
+                }
+                ForEach(availableHarnesses) { harness in
+                    Button {
+                        selectedHarnessId = harness.id
+                    } label: {
+                        HStack {
+                            HarnessIcon(id: harness.id)
+                                .frame(width: 22, height: 22)
+                                .foregroundStyle(
+                                    manager.host(for: effectiveHostId)?.accentColor.swiftUIColor ?? .secondary)
+                            Text(harness.name).foregroundStyle(Color.primary)
+                            Spacer()
+                            if harness.id == selectedHarnessId { Image(systemName: "checkmark") }
+                        }
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    Divider()
+                }
+            }
+            #else
             if sessionKind == .chat {
                 hostSelectionSection
             } else {
@@ -192,6 +254,7 @@ struct NewSessionSheet: View {
             if availableHarnesses.count > 1 {
                 harnessSelectionSection
             }
+            #endif
 
             if let errorMessage {
                 Text(errorMessage)
@@ -201,6 +264,7 @@ struct NewSessionSheet: View {
         }
     }
 
+    #if os(macOS)
     private var hostSelectionSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Choose Host")
@@ -236,12 +300,7 @@ struct NewSessionSheet: View {
                             }
                         }
                         .padding(.horizontal, 12)
-                        #if os(iOS)
-                        .padding(.vertical, 12)
-                        .frame(minHeight: 50)
-                        #else
                         .padding(.vertical, 10)
-                        #endif
                         .background(
                             RoundedRectangle(cornerRadius: 12, style: .continuous)
                                 .fill(isSelected ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.04))
@@ -257,6 +316,8 @@ struct NewSessionSheet: View {
             }
         }
     }
+
+    #endif
 
     @ViewBuilder
     private var workspaceSessionSection: some View {
@@ -404,6 +465,7 @@ struct NewSessionSheet: View {
         }
     }
 
+    #if os(macOS)
     private var harnessSelectionSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Agent Harness")
@@ -426,12 +488,7 @@ struct NewSessionSheet: View {
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 10)
-                        #if os(iOS)
-                        .padding(.vertical, 10)
-                        .frame(minHeight: 46)
-                        #else
                         .padding(.vertical, 8)
-                        #endif
                         .background(
                             RoundedRectangle(cornerRadius: 11, style: .continuous)
                                 .fill(isSelected ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.04))
@@ -446,6 +503,8 @@ struct NewSessionSheet: View {
             }
         }
     }
+
+    #endif
 
     private var isCreateDisabled: Bool {
         if isCreating { return true }

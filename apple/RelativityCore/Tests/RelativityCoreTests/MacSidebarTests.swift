@@ -16,6 +16,22 @@ final class MacSidebarTests: XCTestCase {
                 pendingApprovalCount: 0, createdAt: "2026-12-20T00:00:00Z", updatedAt: "2026-12-20T00:00:\(time)Z"))
     }
 
+    func testSearchByHostKeepsScopedApprovalsChatsAndEmptyWorkspaces() {
+        let local = session("shared", kind: .chat)
+        let remote = session("shared", host: "remote", kind: .chat)
+        let host = HostProfile(id: "remote", displayName: "Build host", endpointURL: "wss://preview.invalid")
+        let empty = WorkspaceRecord(
+            hostId: "remote", displayName: "Ports", directories: [WorkspaceDirectory(path: "/ports")])
+        let sections = MacSidebarSections(
+            sessions: [local, remote], pinnedIDs: [local.id], workspaces: [empty],
+            approvalIDs: [remote.id], query: " BUILD ", hosts: [host])
+        XCTAssertEqual(sections.approvals, [remote])
+        XCTAssertTrue(sections.pinned.isEmpty)
+        XCTAssertTrue(sections.recent.isEmpty)
+        XCTAssertEqual(sections.projects.chatSessions, [remote])
+        XCTAssertEqual(sections.projects.groupedWorkspaces.map(\.id), [empty.id])
+    }
+
     func testPinnedSessionsAreHostScopedAndRemainInProjects() throws {
         var mac = session("shared")
         mac.summary.projectId = "p"

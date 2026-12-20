@@ -33,6 +33,19 @@
     }
 
     @MainActor
+    func testMobilePreviewIncludesDistinctOriginsAndScopedApproval() throws {
+      let manager = MultiHostManager.preview()
+      let sessions = manager.allScopedSessions
+      XCTAssertEqual(Set(manager.hosts.map(\.accentColor)).count, 2)
+      XCTAssertTrue(sessions.contains { $0.summary.sessionKind == .chat })
+      XCTAssertEqual(Set(sessions.map(\.summary.harnessId)), ["codex", "agy", "claude"])
+      let approval = try XCTUnwrap(manager.pendingApprovals.first)
+      let id = ScopedSessionID(hostId: approval.hostId, sessionId: approval.sessionId)
+      XCTAssertEqual(manager.sessionSummary(for: id)?.runState, .waitingApproval)
+      XCTAssertNil(manager.connection(for: id.hostId))
+    }
+
+    @MainActor
     func testIsolatedWorkspace() async throws {
       let manager = MultiHostManager.preview()
       XCTAssertEqual(manager.allScopedSessions.count, 200)

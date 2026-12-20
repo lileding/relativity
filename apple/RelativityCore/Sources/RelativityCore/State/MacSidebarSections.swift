@@ -1,6 +1,6 @@
 import Foundation
 
-/// Sections for the Mac sidebar, computed after applying the window's host filter.
+/// Sections for the shared sidebar, computed after applying the window's host filter.
 public struct MacSidebarSections {
     public let approvals: [ScopedSession]
     public let pinned: [ScopedSession]
@@ -9,7 +9,7 @@ public struct MacSidebarSections {
 
     public init(
         sessions: [ScopedSession], pinnedIDs: [ScopedSessionID], workspaces: [WorkspaceRecord] = [],
-        approvalIDs: Set<ScopedSessionID> = [], query: String = ""
+        approvalIDs: Set<ScopedSessionID> = [], query: String = "", hosts: [HostProfile] = []
     ) {
         let active = sessions.filter { !$0.summary.closed }
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -19,12 +19,15 @@ public struct MacSidebarSections {
             projects = WorkspaceGroupingEngine.group(sessions: active, workspaces: workspaces)
         } else {
             let groups = WorkspaceGroupingEngine.group(sessions: active, workspaces: workspaces)
+            let matchingHosts = Set(hosts.filter { $0.displayName.localizedCaseInsensitiveContains(term) }.map(\.id))
             let named = groups.groupedWorkspaces.filter {
-                $0.workspace.displayName.localizedCaseInsensitiveContains(term)
+                matchingHosts.contains($0.workspace.hostId)
+                    || $0.workspace.displayName.localizedCaseInsensitiveContains(term)
             }
             let members = Set(named.flatMap(\.sessions).map(\.id))
             matches = active.filter {
-                members.contains($0.id) || $0.summary.title.localizedCaseInsensitiveContains(term)
+                matchingHosts.contains($0.hostId) || members.contains($0.id)
+                    || $0.summary.title.localizedCaseInsensitiveContains(term)
                     || $0.summary.projectName?.localizedCaseInsensitiveContains(term) == true
                     || $0.summary.cwd.localizedCaseInsensitiveContains(term)
                     || $0.summary.sourceRepoPath?.localizedCaseInsensitiveContains(term) == true

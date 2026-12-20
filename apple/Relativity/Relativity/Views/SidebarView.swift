@@ -1,33 +1,16 @@
 import RelativityCore
 import SwiftUI
 
-#if os(iOS)
-enum SidebarScope: Sendable {
-    case all
-    case workspacesOnly
-    case chatsOnly
-}
-#endif
-
 enum SidebarLayout {
     static let capsuleInset: CGFloat = 10
-    #if os(macOS)
     // Match the native sidebar row inset inside the two glass capsules.
     static let capsulePadding: CGFloat = 16 - capsuleInset
     static let statusWidth: CGFloat = 16
     static let workspaceIconSize: CGFloat = 22
     static let workspaceIconSpacing: CGFloat = 8
-    #else
-    static let workspaceIconSize: CGFloat = 32
-    static let workspaceIconSpacing: CGFloat = 10
-    static let iOSSessionRowInsets = EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16)
-    static let iOSChildSessionRowInsets = EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16)
-    static let iOSHeaderRowInsets = EdgeInsets(top: 11, leading: 16, bottom: 11, trailing: 14)
-    #endif
     static var workspaceTitleLeadingIndent: CGFloat { workspaceIconSize + workspaceIconSpacing }
 }
 
-#if os(macOS)
 // A session can be visible in several sections, but only one row owns selection.
 private enum SidebarSource: Hashable {
     case approval, pinned, recent, chats
@@ -45,7 +28,7 @@ private struct SidebarRow: Identifiable {
     var id: SidebarSelection { SidebarSelection(session: item.id, source: source) }
 }
 
-private struct HarnessIcon: View {
+struct HarnessIcon: View {
     let id: String
 
     var body: some View {
@@ -86,6 +69,7 @@ private struct HarnessIcon: View {
     }
 }
 
+#if os(macOS)
 // Keep native keyboard selection, but draw only the inset highlight for each row.
 private struct SidebarHighlightStyle: NSViewRepresentable {
     final class Marker: NSView {
@@ -105,6 +89,7 @@ private struct SidebarHighlightStyle: NSViewRepresentable {
     func makeNSView(context: Context) -> Marker { Marker() }
     func updateNSView(_ nsView: Marker, context: Context) {}
 }
+#endif
 
 struct SidebarView: View {
     let manager: MultiHostManager
@@ -132,14 +117,27 @@ struct SidebarView: View {
     @State private var search = ""
     @State private var clickedRow: SidebarSelection?
     @State private var sidebarError: String?
+    #if os(macOS)
     @State private var hoveredProject: String?
 
     private var sidebarFont: Font { .system(size: 13 * scale) }
-    private var hostID: String? { fixedHostId ?? externalHostFilterId?.wrappedValue }
-    private var searching: Bool { !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     // Leave the native sidebar its vertical row padding.
     private var rowHeight: CGFloat { max(20, ceil(17 * scale) + 3) }
-
+    private let recentLimit = 6
+    private var headerHeight: CGFloat { rowHeight + 9 }
+    private let actionSize: CGFloat = 28
+    private let highlightInset: CGFloat = -3
+    #else
+    @ScaledMetric private var scaledHeight: CGFloat = 46
+    private var rowHeight: CGFloat { max(44, scaledHeight) }
+    private var sidebarFont: Font { .body }
+    private let recentLimit = 4
+    private var headerHeight: CGFloat { rowHeight }
+    private let actionSize: CGFloat = 44
+    private let highlightInset: CGFloat = 2
+    #endif
+    private var hostID: String? { fixedHostId ?? externalHostFilterId?.wrappedValue }
+    private var searching: Bool { !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     var body: some View {
         let host = hostID
         let sections = MacSidebarSections(
@@ -148,9 +146,10 @@ struct SidebarView: View {
             workspaces: manager.workspaces.filter { host == nil || $0.hostId == host },
             approvalIDs: Set(
                 manager.pendingApprovals.map { ScopedSessionID(hostId: $0.hostId, sessionId: $0.sessionId) }),
-            query: search)
-        let recent = sections.recent.prefix(showAllRecent || searching ? sections.recent.count : 6)
+            query: search, hosts: manager.hosts)
+        let recent = sections.recent.prefix(showAllRecent || searching ? sections.recent.count : recentLimit)
         let active = selectedRow(in: sections, recent: recent)
+        #if os(macOS)
         let rowSelection = Binding<SidebarSelection?>(
             get: { active },
             set: { row in
@@ -160,68 +159,26 @@ struct SidebarView: View {
                 selection = row.session
             })
 
+        #else
+        let rowSelection: Binding<SidebarSelection?>? = nil
+        #endif
         List(selection: rowSelection) {
-            if !sections.approvals.isEmpty {
-                Text("Needs approval")
-                    .font(sidebarFont)
-                    .foregroundStyle(.primary.opacity(0.7))
-                    .selectionDisabled()
-                conversations(sections.approvals, source: .approval, active: active)
+            Group {
+                rows(sections, recent: recent, active: active)
             }
-            sectionHeader("Pinned", isOpen: $showPinned)
-                .background { SidebarHighlightStyle().allowsHitTesting(false) }
-            if showPinned || searching {
-                conversations(sections.pinned, source: .pinned, active: active)
-            }
-
-            HStack(spacing: 0) {
-                sectionHeader("Recent", isOpen: $showRecent)
-                if !searching && showRecent && sections.recent.count > 6 {
-                    Button {
-                        showAllRecent.toggle()
-                    } label: {
-                        Image(systemName: showAllRecent ? "chevron.up" : "ellipsis")
-                            .frame(width: SidebarLayout.statusWidth + 12, height: 28)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
-                    .padding(.trailing, -6)
-                    .help(showAllRecent ? "Show fewer conversations" : "Show all conversations")
-                    .accessibilityLabel(showAllRecent ? "Show fewer conversations" : "Show all conversations")
-                }
-            }
-            .selectionDisabled()
-            if showRecent || searching {
-                conversations(recent, source: .recent, active: active)
-            }
-
-            HStack(spacing: 0) {
-                sectionHeader("Projects", isOpen: $showProjects)
-                Button {
-                    onAddWorkspace(hostID)
-                } label: {
-                    Image(systemName: "folder.badge.plus")
-                        .frame(width: SidebarLayout.statusWidth + 12, height: 28)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                .padding(.trailing, -6)
-                .help("Add Workspace")
-                .accessibilityLabel("Add Workspace")
-            }
-            .selectionDisabled()
-            if showProjects || searching {
-                projectRows(sections.projects, active: active)
-            }
-
-            sectionHeader("Chats", isOpen: $showChats)
-            if showChats || searching {
-                conversations(sections.projects.chatSessions, source: .chats, active: active)
-            }
+            #if os(iOS)
+            .listRowInsets(EdgeInsets(top: 0, leading: 18, bottom: 0, trailing: 18))
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
+            #endif
         }
+        #if os(iOS)
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .scrollDismissesKeyboard(.immediately)
+        #else
         .listStyle(.sidebar)
+        #endif
         .environment(\.defaultMinListRowHeight, rowHeight)
         .safeAreaInset(edge: .top, spacing: 0) { searchBar }
         .font(sidebarFont)
@@ -241,6 +198,86 @@ struct SidebarView: View {
         }
     }
 
+    @ViewBuilder
+    private func rows(
+        _ sections: MacSidebarSections, recent: ArraySlice<ScopedSession>, active: SidebarSelection?
+    ) -> some View {
+        if !sections.approvals.isEmpty {
+            Text("Needs approval")
+                .font(sidebarFont)
+                .foregroundStyle(.primary.opacity(0.7))
+                .selectionDisabled()
+            conversations(sections.approvals, source: .approval, active: active)
+        }
+        sectionHeader("Pinned", isOpen: $showPinned)
+            #if os(macOS)
+        .background { SidebarHighlightStyle().allowsHitTesting(false) }
+            #endif
+        if showPinned || searching {
+            conversations(sections.pinned, source: .pinned, active: active)
+        }
+
+        HStack(spacing: 0) {
+            sectionHeader("Recent", isOpen: $showRecent)
+            if !searching && showRecent && sections.recent.count > recentLimit {
+                Button {
+                    showAllRecent.toggle()
+                } label: {
+                    Image(systemName: showAllRecent ? "chevron.up" : "ellipsis")
+                        .frame(width: actionSize, height: actionSize)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .padding(.trailing, -6)
+                .help(showAllRecent ? "Show fewer conversations" : "Show all conversations")
+                .accessibilityLabel(showAllRecent ? "Show fewer conversations" : "Show all conversations")
+            }
+        }
+        .selectionDisabled()
+        if showRecent || searching {
+            conversations(recent, source: .recent, active: active)
+        }
+
+        HStack(spacing: 0) {
+            sectionHeader("Projects", isOpen: $showProjects)
+            Button {
+                onAddWorkspace(hostID)
+            } label: {
+                Image(systemName: "folder.badge.plus")
+                    .frame(width: actionSize, height: actionSize)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+            .padding(.trailing, -6)
+            .help("Add Workspace")
+            .accessibilityLabel("Add Workspace")
+        }
+        .selectionDisabled()
+        if showProjects || searching {
+            projectRows(sections.projects, active: active)
+        }
+
+        HStack(spacing: 0) {
+            sectionHeader("Chats", isOpen: $showChats)
+            #if os(iOS)
+            Button(action: onNewChat) {
+                Image(systemName: "plus")
+                    .frame(width: actionSize, height: actionSize)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+            .accessibilityLabel("New Chat")
+            #endif
+        }
+        .selectionDisabled()
+        if showChats || searching {
+            conversations(sections.projects.chatSessions, source: .chats, active: active)
+        }
+    }
+
     private func selectedRow(in sections: MacSidebarSections, recent: ArraySlice<ScopedSession>) -> SidebarSelection? {
         guard let selection else { return nil }
         var locations: [SidebarSource] = []
@@ -251,10 +288,10 @@ struct SidebarView: View {
             locations.append(.recent)
         }
         if showProjects || searching {
-            for group in sections.projects.groupedWorkspaces where expanded.contains(group.id) {
+            for group in sections.projects.groupedWorkspaces where searching || expanded.contains(group.id) {
                 if group.sessions.contains(where: { $0.id == selection }) { locations.append(.project(group.id)) }
             }
-            for project in sections.projects.discoveredProjects where expanded.contains(project.id) {
+            for project in sections.projects.discoveredProjects where searching || expanded.contains(project.id) {
                 if project.sessions.contains(where: { $0.id == selection }) { locations.append(.project(project.id)) }
             }
         }
@@ -287,6 +324,7 @@ struct SidebarView: View {
             .padding(.horizontal, SidebarLayout.capsulePadding)
             .frame(minHeight: max(32, rowHeight))
             .relativityGlassCapsule()
+            #if os(macOS)
             Button(action: onNewChat) {
                 Image(systemName: "square.and.pencil")
                     .font(.system(size: 15))
@@ -297,6 +335,7 @@ struct SidebarView: View {
             .relativityGlassCapsule(interactive: true)
             .help("New Chat (⌘N)")
             .accessibilityLabel("New Chat")
+            #endif
         }
         .padding(.horizontal, SidebarLayout.capsuleInset)
         .padding(.vertical, 10)
@@ -313,7 +352,7 @@ struct SidebarView: View {
                 Text(title)
                     .font(sidebarFont)
             }
-            .frame(maxWidth: .infinity, minHeight: rowHeight + 9, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: headerHeight, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -383,8 +422,12 @@ struct SidebarView: View {
         let harnesses = manager.hostInfos[item.hostId]?.harnesses
         let harness = harnesses?.first { $0.id == harnessID }?.name ?? harnessID
         let origin = "\(harness) · \(host?.displayName ?? item.hostId)"
+        #if os(macOS)
         let size = min(17 * scale, SidebarLayout.workspaceIconSize)
-        return HStack(spacing: SidebarLayout.workspaceIconSpacing) {
+        #else
+        let size = SidebarLayout.workspaceIconSize
+        #endif
+        let label = HStack(spacing: SidebarLayout.workspaceIconSpacing) {
             HarnessIcon(id: harnessID)
                 .foregroundStyle(iconColor(host))
                 .frame(width: size, height: size)
@@ -407,13 +450,38 @@ struct SidebarView: View {
                 RoundedRectangle(cornerRadius: 8)
                     .fill(tint.opacity(0.16))
                     .overlay(RoundedRectangle(cornerRadius: 8).stroke(tint.opacity(0.32)))
-                    .padding(.vertical, -3)
+                    .padding(.vertical, highlightInset)
                     .padding(.horizontal, -6)
             }
         }
         .contentShape(Rectangle())
         .help("\(item.summary.title)\n\(origin)")
-        .tag(row.id)
+
+        return Group {
+            #if os(macOS)
+            label.tag(row.id)
+            #else
+            Button {
+                clickedRow = row.id
+                selection = item.id
+            } label: {
+                label
+            }
+            .buttonStyle(.plain)
+            .swipeActions(edge: .leading) {
+                Button(pinned ? "Unpin" : "Pin") { togglePin(item.id) }
+                    .tint(.orange)
+            }
+            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                if let onDeleteSession {
+                    Button("Delete", role: .destructive) { onDeleteSession(item) }.disabled(!online)
+                }
+                if let onRenameSession {
+                    Button("Rename") { onRenameSession(item) }.tint(.accentColor).disabled(!online)
+                }
+            }
+            #endif
+        }
         .contextMenu {
             Button {
                 togglePin(item.id)
@@ -448,7 +516,17 @@ struct SidebarView: View {
                     do { try manager.deleteWorkspace(id: group.id) } catch { sidebarError = error.localizedDescription }
                 }
             }
-            if expanded.contains(group.id) {
+            #if os(iOS)
+            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                Button("Delete", role: .destructive) {
+                    do { try manager.deleteWorkspace(id: group.id) } catch { sidebarError = error.localizedDescription }
+                }
+                if let onEditWorkspace {
+                    Button("Edit") { onEditWorkspace(workspace) }.tint(.accentColor)
+                }
+            }
+            #endif
+            if searching || expanded.contains(group.id) {
                 if group.sessions.isEmpty {
                     Button("New Conversation") { onNewWorkspaceSession(workspace) }
                         .font(sidebarFont)
@@ -468,7 +546,7 @@ struct SidebarView: View {
             .contextMenu {
                 if let onOpenHostWindow { Button("Open Host Window") { onOpenHostWindow(project.hostId) } }
             }
-            if expanded.contains(project.id) {
+            if searching || expanded.contains(project.id) {
                 conversations(project.sessions, source: .project(project.id), active: active)
             }
         }
@@ -478,10 +556,12 @@ struct SidebarView: View {
         id: String, title: String, hostID: String, symbol: String,
         path: String?, enabled: Bool = true, action: (() -> Void)? = nil
     ) -> some View {
-        let open = expanded.contains(id)
+        let open = searching || expanded.contains(id)
         let host = manager.host(for: hostID)
         let tooltip = [title, host?.displayName, path].compactMap { $0 }.joined(separator: "\n")
+        #if os(macOS)
         let hovered = hoveredProject == id
+        #endif
         return Button {
             if open { expanded.remove(id) } else { expanded.insert(id) }
         } label: {
@@ -499,12 +579,17 @@ struct SidebarView: View {
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(.primary.opacity(0.65))
                     .frame(width: SidebarLayout.statusWidth)
-                    .padding(.leading, 22)
+                    #if os(macOS)
+                .padding(.leading, 22)
+                    #else
+                .padding(.leading, action == nil ? 0 : 44)
+                    #endif
             }
             .frame(height: rowHeight)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(searching)
         .help(tooltip)
         .accessibilityValue(open ? "Expanded" : "Collapsed")
         .overlay(alignment: .trailing) {
@@ -512,7 +597,7 @@ struct SidebarView: View {
                 Button(action: action) {
                     Image(systemName: "plus")
                         .font(.system(size: 13, weight: .medium))
-                        .frame(width: 24, height: 24)
+                        .frame(width: actionSize, height: actionSize)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -520,748 +605,20 @@ struct SidebarView: View {
                 .help("New Conversation")
                 .accessibilityLabel("New Conversation")
                 .disabled(!enabled)
+                #if os(macOS)
                 .opacity(hovered ? 1 : 0)
                 .allowsHitTesting(hovered)
+                #endif
             }
         }
+        #if os(macOS)
         .onHover { inside in
             if inside { hoveredProject = id } else if hoveredProject == id { hoveredProject = nil }
         }
+        #endif
         .selectionDisabled()
     }
 }
-
-#else
-struct SidebarView: View {
-    let manager: MultiHostManager
-    @Binding var selection: ScopedSessionID?
-    var fixedHostId: String? = nil
-    var externalHostFilterId: Binding<String?>? = nil
-    var scope: SidebarScope = .all
-    var showInlineSearch: Bool = true
-    var onNewChat: () -> Void
-    var onNewWorkspaceSession: (WorkspaceRecord) -> Void
-    var onAddWorkspace: (String?) -> Void
-    var onEditWorkspace: ((WorkspaceRecord) -> Void)? = nil
-    var onRenameSession: ((ScopedSession) -> Void)? = nil
-    var onDeleteSession: ((ScopedSession) -> Void)? = nil
-    var onOpenHostWindow: ((String) -> Void)? = nil
-
-    @State private var searchText: String = ""
-    @State private var collapsedWorkspaceIds: Set<String> = []
-    @State private var collapsedProjectIds: Set<String> = []
-
-
-    private var effectiveHostFilter: String? {
-        fixedHostId ?? externalHostFilterId?.wrappedValue
-    }
-
-    private var showHostSubtitleInAllHosts: Bool {
-        fixedHostId == nil && effectiveHostFilter == nil && manager.hosts.count > 1
-    }
-
-    private var usesNativeSelection: Bool {
-        return scope == .all
-    }
-
-    private var grouping: WorkspaceGroupingResult {
-        let filteredSessions = manager.allScopedSessions.filter { item in
-            if let f = effectiveHostFilter, item.hostId != f {
-                return false
-            }
-            if !searchText.isEmpty {
-                let q = searchText.lowercased()
-                return item.summary.title.lowercased().contains(q)
-                    || item.summary.cwd.lowercased().contains(q)
-                    || item.summary.projectName?.lowercased().contains(q) == true
-            }
-            return true
-        }
-        let filteredWorkspaces = manager.workspaces.filter { ws in
-            if let f = effectiveHostFilter, ws.hostId != f {
-                return false
-            }
-            return true
-        }
-        return WorkspaceGroupingEngine.group(sessions: filteredSessions, workspaces: filteredWorkspaces)
-    }
-
-    var body: some View {
-        let currentGrouping = grouping
-
-
-        Group {
-            if usesNativeSelection {
-                List(selection: $selection) {
-                    listSections(grouping: currentGrouping)
-                }
-                .listSectionSpacing(14)
-                .environment(\.defaultMinListRowHeight, 44)
-                .relativityAutomaticScrollEdges(.top)
-                .relativitySoftScrollEdges(.bottom)
-            } else {
-                List {
-                    listSections(grouping: currentGrouping)
-                }
-                .listSectionSpacing(14)
-                .environment(\.defaultMinListRowHeight, 44)
-                .relativityAutomaticScrollEdges(.top)
-                .relativitySoftScrollEdges(.bottom)
-                .modifier(
-                    ConditionalSearchableModifier(
-                        enabled: showInlineSearch && scope != .all, text: $searchText, prompt: searchPrompt))
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func listSections(
-        grouping: WorkspaceGroupingResult
-    ) -> some View {
-        let attentionList = scopedAttentionSessions(from: grouping)
-
-        if !attentionList.isEmpty {
-            Section {
-                ForEach(attentionList) { item in
-                    let hostOnline = manager.hostStates[item.hostId]?.isConnected == true
-                    Button {
-                        revealAndSelect(item, in: grouping)
-                    } label: {
-                        AttentionShortcutRow(item: item)
-                    }
-                    .buttonStyle(.plain)
-                    .modifier(
-                        SessionItemActionsModifier(
-                            item: item,
-                            isHostOnline: hostOnline,
-                            onRename: onRenameSession,
-                            onDelete: onDeleteSession
-                        )
-                    )
-                    .listRowInsets(SidebarLayout.iOSSessionRowInsets)
-                }
-            } header: {
-                SidebarSectionHeader(title: "Attention")
-            }
-        }
-
-        if scope == .all || scope == .chatsOnly {
-            Section {
-                ForEach(grouping.chatSessions) { item in
-                    let hostOnline = manager.hostStates[item.hostId]?.isConnected == true
-                    Group {
-                        if usesNativeSelection {
-                            SessionListRow(
-                                manager: manager,
-                                item: item,
-                                showHostSubtitle: showHostSubtitleInAllHosts
-                            )
-                            .tag(item.id)
-                        } else {
-                            Button {
-                                selection = item.id
-                            } label: {
-                                SessionListRow(
-                                    manager: manager,
-                                    item: item,
-                                    showHostSubtitle: showHostSubtitleInAllHosts
-                                )
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .modifier(
-                        SessionItemActionsModifier(
-                            item: item,
-                            isHostOnline: hostOnline,
-                            onRename: onRenameSession,
-                            onDelete: onDeleteSession
-                        )
-                    )
-                    .listRowInsets(SidebarLayout.iOSSessionRowInsets)
-                }
-                if grouping.chatSessions.isEmpty {
-                    Text("No active chats")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .listRowInsets(SidebarLayout.iOSSessionRowInsets)
-                }
-            } header: {
-                if scope == .all {
-                    SidebarSectionHeader(
-                        title: "Chats",
-                        actionSymbol: "plus",
-                        actionLabel: "New Chat",
-                        onAction: onNewChat
-                    )
-                    .keyboardShortcut("n", modifiers: .command)
-                }
-            }
-        }
-
-        if scope == .all || scope == .workspacesOnly {
-            if scope == .workspacesOnly && !grouping.groupedWorkspaces.isEmpty {
-                ForEach(grouping.groupedWorkspaces) { group in
-                    Section {
-                        workspaceGroupRows(for: group)
-                    }
-                }
-            } else {
-                workspacesFlatSection(grouping: grouping)
-            }
-
-            if !grouping.discoveredProjects.isEmpty {
-                Section {
-                    ForEach(grouping.discoveredProjects) { project in
-                        let expandedBinding = projectBinding(for: project.id)
-                        DiscoveredProjectHeaderRow(
-                            manager: manager,
-                            project: project,
-                            title: project.displayName,
-                            isExpanded: expandedBinding,
-                            showHostSubtitle: showHostSubtitleInAllHosts
-                        )
-                        .listRowInsets(SidebarLayout.iOSHeaderRowInsets)
-                        .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
-                        if expandedBinding.wrappedValue {
-                            childSessionRows(sessions: project.sessions)
-                        }
-                    }
-                } header: {
-                    SidebarSectionHeader(title: "Projects")
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func workspacesFlatSection(grouping: WorkspaceGroupingResult) -> some View {
-        Section {
-            if grouping.groupedWorkspaces.isEmpty {
-                Button {
-                    onAddWorkspace(effectiveHostFilter)
-                } label: {
-                    Label("Add Workspace...", systemImage: "folder.badge.plus")
-                        .font(.body)
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-                .listRowInsets(SidebarLayout.iOSSessionRowInsets)
-            } else {
-                ForEach(grouping.groupedWorkspaces) { group in
-                    workspaceGroupRows(for: group)
-                }
-            }
-        } header: {
-            if scope == .all {
-                SidebarSectionHeader(
-                    title: "Workspaces",
-                    actionSymbol: grouping.groupedWorkspaces.isEmpty ? nil : "folder.badge.plus",
-                    actionLabel: "Add Workspace",
-                    onAction: grouping.groupedWorkspaces.isEmpty ? nil : { onAddWorkspace(effectiveHostFilter) }
-                )
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func workspaceGroupRows(for group: GroupedWorkspace) -> some View {
-        let expandedBinding = workspaceBinding(for: group.id)
-        WorkspaceHeaderRow(
-            manager: manager,
-            group: group,
-            isExpanded: expandedBinding,
-            showHostSubtitle: showHostSubtitleInAllHosts,
-            onNewSession: { onNewWorkspaceSession(group.workspace) },
-            onEditWorkspace: onEditWorkspace.map { cb in { cb(group.workspace) } },
-            onOpenHostWindow: onOpenHostWindow
-        )
-        .listRowInsets(SidebarLayout.iOSHeaderRowInsets)
-        .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
-        if expandedBinding.wrappedValue {
-            childSessionRows(sessions: group.sessions)
-            if group.sessions.isEmpty {
-                let isHostOnline = manager.hostStates[group.workspace.hostId]?.isConnected == true
-                Button {
-                    onNewWorkspaceSession(group.workspace)
-                } label: {
-                    Text("New Conversation")
-                }
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .padding(.leading, SidebarLayout.workspaceTitleLeadingIndent)
-                .disabled(!isHostOnline)
-                .listRowInsets(SidebarLayout.iOSSessionRowInsets)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func childSessionRows(sessions: [ScopedSession]) -> some View {
-        ForEach(sessions) { item in
-            let hostOnline = manager.hostStates[item.hostId]?.isConnected == true
-            Group {
-                if usesNativeSelection {
-                    SessionListRow(
-                        manager: manager,
-                        item: item,
-                        leadingIndent: SidebarLayout.workspaceTitleLeadingIndent
-                    )
-                    .tag(item.id)
-                } else {
-                    Button {
-                        selection = item.id
-                    } label: {
-                        SessionListRow(
-                            manager: manager,
-                            item: item,
-                            leadingIndent: SidebarLayout.workspaceTitleLeadingIndent
-                        )
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .modifier(
-                SessionItemActionsModifier(
-                    item: item,
-                    isHostOnline: hostOnline,
-                    onRename: onRenameSession,
-                    onDelete: onDeleteSession
-                )
-            )
-            .listRowInsets(SidebarLayout.iOSChildSessionRowInsets)
-        }
-    }
-
-    private func scopedAttentionSessions(from grouping: WorkspaceGroupingResult) -> [ScopedSession] {
-        switch scope {
-        case .all:
-            return grouping.attentionSessions
-        case .workspacesOnly:
-            return grouping.attentionSessions.filter { !grouping.chatSessions.contains($0) }
-        case .chatsOnly:
-            return grouping.attentionSessions.filter { grouping.chatSessions.contains($0) }
-        }
-    }
-
-    private func revealAndSelect(_ item: ScopedSession, in grouping: WorkspaceGroupingResult) {
-        if let ws = grouping.groupedWorkspaces.first(where: { $0.sessions.contains(where: { $0.id == item.id }) }) {
-            collapsedWorkspaceIds.remove(ws.id)
-        } else if let proj = grouping.discoveredProjects.first(where: {
-            $0.sessions.contains(where: { $0.id == item.id })
-        }) {
-            collapsedProjectIds.remove(proj.id)
-        }
-        selection = item.id
-    }
-
-    private func workspaceBinding(for id: String) -> Binding<Bool> {
-        Binding(
-            get: { !collapsedWorkspaceIds.contains(id) },
-            set: { isOpen in
-                if isOpen {
-                    collapsedWorkspaceIds.remove(id)
-                } else {
-                    collapsedWorkspaceIds.insert(id)
-                }
-            }
-        )
-    }
-
-    private func projectBinding(for id: String) -> Binding<Bool> {
-        Binding(
-            get: { !collapsedProjectIds.contains(id) },
-            set: { isOpen in
-                if isOpen {
-                    collapsedProjectIds.remove(id)
-                } else {
-                    collapsedProjectIds.insert(id)
-                }
-            }
-        )
-    }
-
-    private var searchPrompt: String {
-        switch scope {
-        case .all: return "Filter conversations"
-        case .workspacesOnly: return "Filter workspaces"
-        case .chatsOnly: return "Filter chats"
-        }
-    }
-}
-
-private struct SessionItemActionsModifier: ViewModifier {
-    let item: ScopedSession
-    let isHostOnline: Bool
-    let onRename: ((ScopedSession) -> Void)?
-    let onDelete: ((ScopedSession) -> Void)?
-
-    func body(content: Content) -> some View {
-        content
-            .contextMenu {
-                if let onRename {
-                    Button {
-                        onRename(item)
-                    } label: {
-                        Label("Rename...", systemImage: "pencil")
-                    }
-                    .disabled(!isHostOnline)
-                }
-                if let onDelete {
-                    Button(role: .destructive) {
-                        onDelete(item)
-                    } label: {
-                        Label("Delete...", systemImage: "trash")
-                    }
-                    .disabled(!isHostOnline)
-                }
-            }
-            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                if let onDelete {
-                    Button(role: .destructive) {
-                        onDelete(item)
-                    } label: {
-                        Label("Delete", systemImage: "trash")
-                    }
-                    .disabled(!isHostOnline)
-                }
-                if let onRename {
-                    Button {
-                        onRename(item)
-                    } label: {
-                        Label("Rename", systemImage: "pencil")
-                    }
-                    .tint(.accentColor)
-                    .disabled(!isHostOnline)
-                }
-            }
-    }
-}
-
-private struct SidebarSectionHeader: View {
-    let title: String
-    var actionSymbol: String? = nil
-    var actionLabel: String = ""
-    var onAction: (() -> Void)? = nil
-
-    var body: some View {
-        HStack {
-            Text(title)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.secondary)
-            Spacer()
-            if let actionSymbol, let onAction {
-                SectionHeaderButton(
-                    symbol: actionSymbol,
-                    label: actionLabel,
-                    action: onAction
-                )
-            }
-        }
-        .padding(.top, 2)
-    }
-}
-
-private struct ConditionalSearchableModifier: ViewModifier {
-    let enabled: Bool
-    @Binding var text: String
-    let prompt: String
-
-    func body(content: Content) -> some View {
-        if enabled {
-            content.searchable(text: $text, prompt: prompt)
-        } else {
-            content
-        }
-    }
-}
-
-private struct SectionHeaderButton: View {
-    let symbol: String
-    let label: String
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(.secondary)
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
-    }
-}
-
-private struct SidebarRowActionButton: View {
-    let symbol: String
-    let label: String
-    var isDisabled: Bool = false
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 13, weight: .semibold))
-                .frame(width: 30, height: 30)
-                .foregroundStyle(.primary.opacity(isDisabled ? 0.35 : 0.78))
-                .background(Color.primary.opacity(0.08), in: Circle())
-                .frame(width: 44, height: 44)
-                .contentShape(Circle())
-                .opacity(isDisabled ? 0.45 : 1)
-        }
-        .buttonStyle(.plain)
-        .disabled(isDisabled)
-        .accessibilityLabel(label)
-    }
-}
-
-private struct AttentionShortcutRow: View {
-    let item: ScopedSession
-
-    var body: some View {
-        let needsApproval = item.summary.runState == .waitingApproval || item.summary.pendingApprovalCount > 0
-        HStack(alignment: .center, spacing: 8) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(item.summary.title)
-                    .font(.system(size: 15, weight: .medium))
-                    .lineLimit(nil)
-                    .multilineTextAlignment(.leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                Text(needsApproval ? "Approval needed" : "Running")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(needsApproval ? Color.orange : Color.blue)
-                    .lineLimit(1)
-            }
-            .layoutPriority(1)
-            SessionStatusGlyph(summary: item.summary)
-        }
-        .frame(minHeight: 34)
-        .contentShape(Rectangle())
-    }
-}
-
-private struct SessionListRow: View {
-    let manager: MultiHostManager
-    let item: ScopedSession
-    var showHostSubtitle = false
-    var leadingIndent: CGFloat = 0
-
-    private var hostName: String? {
-        guard showHostSubtitle else { return nil }
-        return manager.host(for: item.hostId)?.displayName
-    }
-
-    private var hostState: HostConnectionState {
-        manager.hostStates[item.hostId] ?? .disconnected
-    }
-
-    var body: some View {
-        HStack(alignment: .center, spacing: 8) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(item.summary.title)
-                    .font(.system(size: 15, weight: .regular))
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                if let hostName {
-                    HStack(spacing: 5) {
-                        Circle()
-                            .fill(hostState.statusColor)
-                            .frame(width: 6, height: 6)
-                        Text(hostName)
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                }
-            }
-            .layoutPriority(1)
-            if item.summary.runState != .idle || item.summary.pendingApprovalCount > 0 {
-                SessionStatusGlyph(summary: item.summary)
-            } else {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.tertiary)
-            }
-        }
-        .padding(.leading, leadingIndent)
-        .frame(minHeight: hostName == nil ? 24 : 34)
-    }
-}
-
-private struct WorkspaceHeaderRow: View {
-    let manager: MultiHostManager
-    let group: GroupedWorkspace
-    @Binding var isExpanded: Bool
-    let showHostSubtitle: Bool
-    let onNewSession: () -> Void
-    let onEditWorkspace: (() -> Void)?
-    var onOpenHostWindow: ((String) -> Void)?
-
-    private var host: HostProfile? {
-        manager.host(for: group.workspace.hostId)
-    }
-
-    private var hostState: HostConnectionState {
-        manager.hostStates[group.workspace.hostId] ?? .disconnected
-    }
-
-    private var isHostOnline: Bool {
-        hostState.isConnected
-    }
-
-    var body: some View {
-        HStack(alignment: .center, spacing: 6) {
-            Button {
-                withAnimation(.easeInOut(duration: 0.15)) {
-                    isExpanded.toggle()
-                }
-            } label: {
-                HStack(alignment: .center, spacing: SidebarLayout.workspaceIconSpacing) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(group.workspace.accentColor.swiftUIColor.opacity(isHostOnline ? 0.18 : 0.12))
-                            .frame(
-                                width: SidebarLayout.workspaceIconSize,
-                                height: SidebarLayout.workspaceIconSize
-                            )
-                        Image(systemName: group.workspace.icon)
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(
-                                isHostOnline
-                                    ? group.workspace.accentColor.swiftUIColor
-                                    : group.workspace.accentColor.swiftUIColor.opacity(0.78)
-                            )
-                    }
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(group.workspace.displayName)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(isHostOnline ? Color.primary : Color.primary.opacity(0.84))
-                            .truncationMode(.middle)
-                            .lineLimit(1)
-                            .multilineTextAlignment(.leading)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        if let host, showHostSubtitle || !isHostOnline || !isExpanded {
-                            HStack(spacing: 5) {
-                                Circle()
-                                    .fill(hostState.statusColor)
-                                    .frame(width: 6, height: 6)
-                                Text(host.displayName)
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                                if !isExpanded && !group.sessions.isEmpty {
-                                    Text("(\(group.sessions.count))")
-                                        .font(.system(size: 11.5))
-                                        .foregroundStyle(.tertiary)
-                                }
-                            }
-                        }
-                    }
-                    .layoutPriority(1)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            SidebarRowActionButton(
-                symbol: "plus",
-                label: "New Conversation",
-                isDisabled: !isHostOnline,
-                action: onNewSession
-            )
-        }
-        .contentShape(Rectangle())
-        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            Button("Delete", role: .destructive) {
-                try? manager.deleteWorkspace(id: group.workspace.id)
-            }
-            if let onEditWorkspace {
-                Button("Edit", action: onEditWorkspace)
-                    .tint(.accentColor)
-            }
-        }
-        .contextMenu {
-            Button("New Conversation", action: onNewSession)
-                .disabled(!isHostOnline)
-            if let onEditWorkspace {
-                Button("Edit Workspace...", action: onEditWorkspace)
-            }
-            if let onOpenHostWindow {
-                Button("Open Host Window") {
-                    onOpenHostWindow(group.workspace.hostId)
-                }
-            }
-            Button("Delete Workspace", role: .destructive) {
-                try? manager.deleteWorkspace(id: group.workspace.id)
-            }
-        }
-    }
-}
-
-private struct DiscoveredProjectHeaderRow: View {
-    let manager: MultiHostManager
-    let project: DiscoveredProject
-    let title: String
-    @Binding var isExpanded: Bool
-    let showHostSubtitle: Bool
-
-    private var host: HostProfile? {
-        manager.host(for: project.hostId)
-    }
-
-    var body: some View {
-        HStack(alignment: .center, spacing: 4) {
-            Button {
-                withAnimation(.easeInOut(duration: 0.15)) {
-                    isExpanded.toggle()
-                }
-            } label: {
-                HStack(alignment: .center, spacing: SidebarLayout.workspaceIconSpacing) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(Color.primary.opacity(0.08))
-                            .frame(
-                                width: SidebarLayout.workspaceIconSize,
-                                height: SidebarLayout.workspaceIconSize
-                            )
-                        Image(systemName: "folder")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                    }
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(title)
-                            .font(.system(size: 15.5, weight: .semibold))
-                            .lineLimit(nil)
-                            .multilineTextAlignment(.leading)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        if showHostSubtitle, let host {
-                            Text(host.displayName)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                    }
-                    .layoutPriority(1)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-        }
-        .contentShape(Rectangle())
-    }
-}
-#endif
-
 private struct SessionStatusGlyph: View {
     let summary: SessionSummary
     var needsApproval = false

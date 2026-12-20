@@ -113,7 +113,12 @@ struct DiffInspectorView: View {
                 }
             }
         }
+        #if os(iOS)
+        .navigationTitle("Changes")
+        .navigationBarTitleDisplayMode(.inline)
+        #else
         .navigationTitle(diffResponse?.branch.map { "Diff (\($0))" } ?? "Git Diff")
+        #endif
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button {
@@ -287,21 +292,30 @@ private struct DiffFileCard: View {
     let file: DiffFile
     let isCopied: Bool
     let onCopyPath: () -> Void
+    #if os(iOS)
+    @State private var folded = false
+    #endif
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
-                Text(file.displayPath)
-                    .font(.caption.monospaced().weight(.semibold))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Spacer()
-                Text("+\(file.additionsCount)")
-                    .font(.caption2.monospaced())
-                    .foregroundStyle(.green)
-                Text("-\(file.deletionsCount)")
-                    .font(.caption2.monospaced())
-                    .foregroundStyle(.red)
+                #if os(iOS)
+                Button {
+                    folded.toggle()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: folded ? "chevron.right" : "chevron.down")
+                            .font(.caption.bold())
+                        fileSummary
+                    }
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityValue(folded ? "Collapsed" : "Expanded")
+                #else
+                fileSummary
+                #endif
                 Button(action: onCopyPath) {
                     Label(isCopied ? "Copied" : "Path", systemImage: isCopied ? "checkmark" : "doc.on.doc")
                         .font(.system(size: 10.5, weight: .medium))
@@ -310,47 +324,72 @@ private struct DiffFileCard: View {
                 .controlSize(.mini)
             }
             .padding(.horizontal, 10)
+            #if os(macOS)
             .padding(.vertical, 8)
+            #endif
             .background(Color.primary.opacity(0.055))
 
-            ScrollView(.horizontal, showsIndicators: true) {
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(file.hunks) { hunk in
-                        Text(hunk.header)
-                            .font(.system(.caption2, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 4)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Color.blue.opacity(0.08))
-
-                        ForEach(hunk.lines) { line in
-                            HStack(spacing: 8) {
-                                Text(line.oldLineNumber.map(String.init) ?? "")
-                                    .frame(width: 34, alignment: .trailing)
-                                    .foregroundStyle(.tertiary)
-                                Text(line.newLineNumber.map(String.init) ?? "")
-                                    .frame(width: 34, alignment: .trailing)
-                                    .foregroundStyle(.tertiary)
-                                Text(prefix(for: line.kind) + line.text)
-                                    .foregroundStyle(foreground(for: line.kind))
-                                    .textSelection(.enabled)
-                            }
-                            .font(.system(.caption, design: .monospaced))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 1.5)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(background(for: line.kind))
-                        }
-                    }
-                }
-            }
+            #if os(iOS)
+            if !folded { lines }
+            #else
+            lines
+            #endif
         }
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(Color.primary.opacity(0.11), lineWidth: 0.75)
         )
+    }
+
+    @ViewBuilder
+    private var fileSummary: some View {
+        Text(file.displayPath)
+            .font(.caption.monospaced().weight(.semibold))
+            .lineLimit(1)
+            .truncationMode(.middle)
+        Spacer()
+        Text("+\(file.additionsCount)")
+            .font(.caption2.monospaced())
+            .foregroundStyle(.green)
+        Text("-\(file.deletionsCount)")
+            .font(.caption2.monospaced())
+            .foregroundStyle(.red)
+    }
+
+    private var lines: some View {
+        ScrollView(.horizontal, showsIndicators: true) {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(file.hunks) { hunk in
+                    Text(hunk.header)
+                        .font(.system(.caption2, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.blue.opacity(0.08))
+
+                    ForEach(hunk.lines) { line in
+                        HStack(spacing: 8) {
+                            Text(line.oldLineNumber.map(String.init) ?? "")
+                                .frame(width: 34, alignment: .trailing)
+                                .foregroundStyle(.tertiary)
+                            Text(line.newLineNumber.map(String.init) ?? "")
+                                .frame(width: 34, alignment: .trailing)
+                                .foregroundStyle(.tertiary)
+                            Text(prefix(for: line.kind) + line.text)
+                                .foregroundStyle(foreground(for: line.kind))
+                                .textSelection(.enabled)
+                        }
+                        .font(.system(.caption, design: .monospaced))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 1.5)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(background(for: line.kind))
+                    }
+                }
+            }
+        }
     }
 
     private func prefix(for kind: DiffLineKind) -> String {

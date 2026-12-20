@@ -9,9 +9,8 @@ struct GlobalApprovalBanner: View {
     @State private var isSubmitting = false
     #if os(macOS)
     @State private var isPreviewExpanded = true
-    #else
-    @State private var isPreviewExpanded = false
     #endif
+    @State private var submissionError: String?
 
     private var bannerCornerRadius: CGFloat {
         #if os(macOS)
@@ -48,6 +47,27 @@ struct GlobalApprovalBanner: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            #if os(iOS)
+            Button(action: onInspect) {
+                HStack {
+                    Label("Approval needed", systemImage: "hand.raised.fill")
+                        .font(.subheadline.bold())
+                        .foregroundStyle(.orange)
+                    Spacer()
+                    Image(systemName: "info.circle").accessibilityLabel("Details")
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            Text([hostProfile?.displayName ?? approval.hostId, approval.toolName].joined(separator: " · "))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            Text(commandSummary)
+                .font(.footnote.monospaced())
+                .lineLimit(3)
+                .textSelection(.enabled)
+            #else
             HStack(alignment: .top, spacing: 10) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -118,6 +138,10 @@ struct GlobalApprovalBanner: View {
                 )
             }
 
+            #endif
+            if let submissionError {
+                Text(submissionError).font(.caption).foregroundStyle(.red)
+            }
             HStack(spacing: 8) {
                 #if os(macOS)
                 Spacer()
@@ -127,12 +151,8 @@ struct GlobalApprovalBanner: View {
                     Button("Deny") {
                         submit(optionId: denyOption.optionId)
                     }
-                    #if os(iOS)
-                    .frame(maxWidth: .infinity)
-                    #endif
                     .relativityGlassButton(prominent: false)
                     .tint(.red)
-                    .controlSize(.small)
                     .disabled(isSubmitting)
                     #if os(macOS)
                     .keyboardShortcut(.escape, modifiers: [])
@@ -143,11 +163,7 @@ struct GlobalApprovalBanner: View {
                     Button(allowAlwaysOption.name) {
                         submit(optionId: allowAlwaysOption.optionId)
                     }
-                    #if os(iOS)
-                    .frame(maxWidth: .infinity)
-                    #endif
                     .relativityGlassButton(prominent: false)
-                    .controlSize(.small)
                     .disabled(isSubmitting)
                 }
 
@@ -155,17 +171,20 @@ struct GlobalApprovalBanner: View {
                     Button(allowOnceOption.name) {
                         submit(optionId: allowOnceOption.optionId)
                     }
-                    #if os(iOS)
-                    .frame(maxWidth: .infinity)
-                    #endif
                     .relativityGlassButton(prominent: true)
-                    .controlSize(.small)
                     .disabled(isSubmitting)
                     #if os(macOS)
                     .keyboardShortcut(.return, modifiers: .command)
                     #endif
                 }
             }
+            #if os(iOS)
+            .controlSize(.regular)
+            .frame(maxWidth: .infinity)
+            .tint(.blue)
+            #else
+            .controlSize(.small)
+            #endif
         }
         .padding(14)
         .relativityGlassCard(cornerRadius: bannerCornerRadius, tint: Color.orange.opacity(0.08))
@@ -179,7 +198,12 @@ struct GlobalApprovalBanner: View {
     private func submit(optionId: String) {
         isSubmitting = true
         Task {
-            _ = try? await manager.respondToApproval(approval, optionId: optionId)
+            do {
+                let result = try await manager.respondToApproval(approval, optionId: optionId)
+                if !result.applied { submissionError = "Already resolved." }
+            } catch {
+                submissionError = error.localizedDescription
+            }
             isSubmitting = false
         }
     }

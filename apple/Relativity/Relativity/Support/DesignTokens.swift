@@ -441,38 +441,6 @@ extension View {
             self
         }
     }
-
-    #if os(iOS)
-    @ViewBuilder
-    func relativityTabBarMinimizeOnScroll() -> some View {
-        if #available(iOS 26.0, *) {
-            tabBarMinimizeBehavior(.onScrollDown)
-        } else {
-            self
-        }
-    }
-
-    @ViewBuilder
-    func relativityTabBottomAccessory<Accessory: View>(
-        isEnabled: Bool,
-        @ViewBuilder content: () -> Accessory
-    ) -> some View {
-        if #available(iOS 26.1, *) {
-            tabViewBottomAccessory(isEnabled: isEnabled, content: content)
-        } else {
-            self
-        }
-    }
-
-    @ViewBuilder
-    func relativityTabSearchActivation() -> some View {
-        if #available(iOS 26.0, *) {
-            tabViewSearchActivation(.searchTabSelection)
-        } else {
-            self
-        }
-    }
-    #endif
 }
 
 extension ToolbarContent {
