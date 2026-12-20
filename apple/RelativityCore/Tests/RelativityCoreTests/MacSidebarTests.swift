@@ -1,0 +1,70 @@
+import XCTest
+
+@testable import RelativityCore
+
+final class MacSidebarTests: XCTestCase {
+    private func session(_ id: String, host: String = "Mac", time: String = "02", kind: SessionKind = .workspace)
+        -> ScopedSession
+    {
+        ScopedSession(
+            hostId: host,
+            summary: SessionSummary(
+                sessionId: id, harnessId: "codex", sessionKind: kind, workspaceId: nil,
+                executionMode: .local, cwd: "/src/DragonFlyBSD", additionalDirectories: [],
+                sourceRepoPath: nil, worktreeBranch: nil, worktreeBaseRef: nil, title: id,
+                configOptions: nil, modes: nil, runState: .idle, latestSeq: 1, closed: false,
+                pendingApprovalCount: 0, createdAt: "2026-12-20T00:00:00Z", updatedAt: "2026-12-20T00:00:\(time)Z"))
+    }
+
+    func testPinnedSessionsAreHostScopedAndRemainInProjects() throws {
+        let mac = session("shared")
+        let remote = session("shared", host: "remote")
+        let chat = session("chat", kind: .chat)
+        let pins = [chat.id, session("missing").id, mac.id]
+        let decoded = try JSONDecoder().decode([ScopedSessionID].self, from: JSONEncoder().encode(pins))
+        let sections = MacSidebarSections(sessions: [mac, remote, chat], pinnedIDs: decoded)
+        XCTAssertEqual(sections.pinned.map(\.id), [chat.id, mac.id])
+        XCTAssertEqual(sections.recent, [remote])
+        XCTAssertEqual(sections.projects.discoveredProjects.count, 2)
+        XCTAssertTrue(sections.projects.discoveredProjects.contains { $0.sessions == [mac] })
+        let singleHost = MacSidebarSections(sessions: [remote], pinnedIDs: pins)
+        XCTAssertTrue(singleHost.pinned.isEmpty)
+        XCTAssertEqual(singleHost.recent, [remote])
+    }
+
+    func testApprovalSignalsAndRecentOrder() {
+        var running = session("running", time: "05")
+        running.summary.runState = .running
+        var waiting = session("waiting", time: "04")
+        waiting.summary.runState = .waitingApproval
+        var pending = session("pending", time: "03")
+        pending.summary.pendingApprovalCount = 1
+        let chat = session("chat", kind: .chat)
+        var closed = session("closed")
+        closed.summary.closed = true
+        let rows = [pending, closed, chat, waiting, running]
+        let sections = MacSidebarSections(
+            sessions: rows, pinnedIDs: [closed.id, waiting.id], approvalIDs: [chat.id, pending.id])
+        XCTAssertEqual(sections.approvals, [waiting, pending, chat])
+        XCTAssertEqual(sections.pinned, [waiting])
+        XCTAssertEqual(sections.recent, [running])
+        XCTAssertEqual(sections.projects.chatSessions, [chat])
+        XCTAssertFalse(sections.projects.discoveredProjects.flatMap(\.sessions).contains(closed))
+    }
+
+    func testSearchAndUnpinDoNotLoseOlderSessions() {
+        let workspace = WorkspaceRecord(
+            hostId: "Mac", displayName: "Kernel", directories: [WorkspaceDirectory(path: "/src/DragonFlyBSD")])
+        let rows = (0..<20).map { session("work-\($0)") }
+        let sorted = MacSidebarSections(sessions: rows, pinnedIDs: [])
+        XCTAssertEqual(sorted.recent.count, 20)
+        XCTAssertEqual(sorted.recent, MacSidebarSections(sessions: rows.reversed(), pinnedIDs: []).recent)
+        let matches = MacSidebarSections(sessions: rows, pinnedIDs: [], workspaces: [workspace], query: "WORK-19")
+        XCTAssertEqual(matches.recent, [rows[19]])
+        XCTAssertEqual(matches.projects.groupedWorkspaces.first?.sessions, [rows[19]])
+        let project = MacSidebarSections(sessions: rows, pinnedIDs: [], workspaces: [workspace], query: "kernel")
+        XCTAssertEqual(project.projects.groupedWorkspaces.first?.sessions.count, rows.count)
+        let missing = MacSidebarSections(sessions: rows, pinnedIDs: [], workspaces: [workspace], query: "unknown")
+        XCTAssertTrue(missing.projects.groupedWorkspaces.isEmpty)
+    }
+}

@@ -210,6 +210,7 @@ struct OverviewWorkspaceView: View {
 
     #if os(macOS)
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.relativityFontScale) private var sidebarScale
     @Environment(\.appearsActive) private var appearsActive
     @Environment(\.activeWorkspace) private var activeWorkspace
     @State private var windowID = UUID()
@@ -591,7 +592,11 @@ struct OverviewWorkspaceView: View {
             #endif
 
             Text(title)
-                .font(.system(size: 13, weight: .medium))
+                #if os(macOS)
+            .font(.system(size: 13 * sidebarScale))
+                #else
+            .font(.system(size: 13, weight: .medium))
+                #endif
                 .foregroundStyle(.primary)
                 .lineLimit(1)
 
@@ -599,7 +604,12 @@ struct OverviewWorkspaceView: View {
 
             if let trailing {
                 Text(trailing)
-                    .font(.system(size: 11, design: .monospaced))
+                    #if os(macOS)
+                .font(.system(size: 13 * sidebarScale))
+                .monospacedDigit()
+                    #else
+                .font(.system(size: 11, design: .monospaced))
+                    #endif
                     .foregroundStyle(.secondary)
             }
 
