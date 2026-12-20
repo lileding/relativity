@@ -17,8 +17,6 @@ struct TranscriptDelta: Encodable {
     let role: String
     var text: String?
     var steps: [Step]?
-    var resolved: Bool?
-    var options: [String]?
     var hasDetail: Bool?
     var messageID: String?
     var images: [String]?
@@ -37,10 +35,6 @@ struct TranscriptDelta: Encodable {
         steps = run.items.map(Step.init)
       case .questionPrompt(let prompt):
         role = "question"
-        resolved = prompt.isResolved
-        if prompt.isCodex && !prompt.isResolved && prompt.questions.count == 1 {
-          options = prompt.questions.first?.options.map(\.displayText)
-        }
         text =
           (prompt.isResolved ? "Answered · " : "")
           + prompt.questions.map(\.question).joined(separator: "\n")

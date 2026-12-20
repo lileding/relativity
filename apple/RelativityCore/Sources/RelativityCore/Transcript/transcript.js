@@ -252,12 +252,6 @@ function render(entry, order) {
     case 'activity': renderRun(row, entry); break
     case 'question':
         row.replaceChildren(element('p', entry.text))
-        if (entry.options?.length) {
-            const list = element('ol')
-            for (const option of entry.options) list.append(element('li', option))
-            row.append(list)
-        }
-        if (!entry.resolved) row.append(button('Answer', () => post('answerQuestion', {id:entry.id})))
         break
     default: row.textContent = entry.text
     }
@@ -405,7 +399,7 @@ window.transcript = {
             }
         }
         if (onlineChanged || (!online && packet.entries?.length)) {
-            for (const control of main.querySelectorAll('.question button, .activity button')) control.disabled = !online
+            for (const control of main.querySelectorAll('.activity button')) control.disabled = !online
         }
         if (packet.state) {
             statusLine.textContent = online ? ({running:'Working…', waitingApproval:'Waiting for approval',

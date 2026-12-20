@@ -34,7 +34,6 @@ struct ConversationCanvasView: View {
     @State private var actionError: String?
     @State private var jump = 0
     @State private var unread = false
-    @State private var question: AskQuestionPrompt?
     @State private var file: ReadFileResponse?
     @State private var attachmentPreview: AttachmentDocument?
     @State private var download: AttachmentDocument?
@@ -50,7 +49,26 @@ struct ConversationCanvasView: View {
     }
 
     private var projectedEntries: [ConversationTimelineEntry] {
-        ConversationTimeline.project(items)
+        let drafts = manager.questionDrafts[scopedId] ?? []
+        var entries = ConversationTimeline.project(items)
+        entries.removeAll { entry in
+            guard case .questionPrompt(let prompt) = entry else { return false }
+            // A batch reply already includes each question next to its answer.
+            if prompt.isResolved { return prompt.isCodex && prompt.questions.count > 1 }
+            return drafts.contains { $0.prompt.id == prompt.id }
+        }
+        return entries
+    }
+
+    private var pendingQuestion: QuestionDraft? {
+        guard let drafts = manager.questionDrafts[scopedId] else { return nil }
+        return drafts.first { $0.isPresented && !$0.submitted } ?? drafts.first { !$0.submitted }
+    }
+
+    private var presentedQuestion: Binding<QuestionDraft?> {
+        let draft = pendingQuestion
+        let visible = draft?.isPresented == true ? draft : nil
+        return Binding(get: { visible }, set: { if $0 == nil { draft?.isPresented = false } })
     }
 
     private var host: HostProfile? {
@@ -126,7 +144,6 @@ struct ConversationCanvasView: View {
             }
             #endif
         case .diff: onToggleDiff?()
-        case .question(let prompt): question = prompt
         case .error(let message): actionError = message
         case .preview(let id, let path), .download(let id, let path):
             guard !loadingAttachment else { return }
@@ -250,24 +267,12 @@ struct ConversationCanvasView: View {
         ) { result in
             if case .failure(let error) = result { actionError = error.localizedDescription }
         }
-        .sheet(item: $question) { prompt in
-            VStack(alignment: .trailing) {
-                Button("Close") { question = nil }.keyboardShortcut(.cancelAction)
-                AskQuestionCardView(prompt: prompt, isHostOnline: isHostOnline) { answer in
-                    guard projectedEntries.contains(.questionPrompt(prompt)), !prompt.isResolved else {
-                        throw QuestionError.alreadyAnswered
-                    }
-                    try await manager.sendPrompt(to: scopedId, text: answer)
-                    question = nil
-                }
+        .sheet(item: presentedQuestion) { draft in
+            QuestionSheet(draft: draft, isHostOnline: isHostOnline) { answer in
+                guard pendingQuestion === draft else { throw QuestionError.alreadyAnswered }
+                try await manager.sendPrompt(to: scopedId, text: answer)
+                draft.submitted = true
             }
-            .padding()
-            #if os(macOS)
-            .frame(width: 560, height: 450)
-            #else
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
-            #endif
         }
         .sheet(isPresented: Binding(get: { file != nil }, set: { if !$0 { file = nil } })) {
             if let file {
@@ -372,6 +377,19 @@ struct ConversationCanvasView: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
                     .relativityGlassCard(cornerRadius: 12, tint: .red.opacity(0.15))
+            }
+
+            if let question = pendingQuestion, !question.isPresented {
+                Button {
+                    question.isPresented = true
+                } label: {
+                    Label(QuestionSheet.chinese ? "继续回答" : "Resume answer", systemImage: "square.and.pencil")
+                        .font(.callout.weight(.medium))
+                        .padding(.horizontal, 16)
+                        .frame(minHeight: 44)
+                        .relativityGlassCard(cornerRadius: 22, interactive: true)
+                }
+                .buttonStyle(.plain)
             }
 
             ComposerBarView(draft: draft, manager: manager, scopedId: scopedId, summary: summary)
@@ -605,390 +623,250 @@ struct ConversationCanvasView: View {
 
 }
 
-private struct AskQuestionCardView: View {
-    @Environment(\.relativityFontScale) private var fontScale
-
-    let prompt: AskQuestionPrompt
+private struct QuestionSheet: View {
+    @Bindable var draft: QuestionDraft
     let isHostOnline: Bool
     let onSubmit: (String) async throws -> Void
 
-    @State private var currentIndex: Int = 0
-    @State private var selectionsByQuestion: [Int: Set<Int>] = [:]
-    @State private var customAnswers: [Int: String] = [:]
-    @State private var skippedQuestions: Set<Int> = []
-    @State private var isSubmitting: Bool = false
-    @State private var submitError: String? = nil
-    @State private var isResolvedExpanded: Bool = false
+    @Environment(\.colorScheme) private var scheme
+    @FocusState private var editing: Bool
+    @State private var sending = false
+    @State private var failure: String?
+    @State private var contentHeight: CGFloat = 320
+    @State private var footerHeight: CGFloat = 72
 
-    private var safeIndex: Int {
-        min(max(currentIndex, 0), max(prompt.questions.count - 1, 0))
-    }
-
-    private var currentQuestion: AskQuestionItem? {
-        guard !prompt.questions.isEmpty else { return nil }
-        return prompt.questions[safeIndex]
+    static var chinese: Bool { Locale.preferredLanguages.first?.hasPrefix("zh") == true }
+    private var chinese: Bool { Self.chinese }
+    private var question: AskQuestionItem { draft.current }
+    private var accent: Color {
+        scheme == .dark ? Color(red: 1, green: 0.69, blue: 0.22) : Color(red: 1, green: 0.62, blue: 0.06)
     }
 
     var body: some View {
-        if prompt.isResolved {
-            ScrollView { resolvedView }
-        } else if let q = currentQuestion {
-            activeWizardView(q)
+        VStack(spacing: 0) {
+            ScrollViewReader { reader in
+                ScrollView {
+                    VStack(spacing: 14) {
+                        header
+                        VStack(spacing: 0) {
+                            ForEach(question.options) { option in
+                                choice(option)
+                                Divider().padding(.leading, 50).padding(.trailing, 14)
+                            }
+                            editor.id(question.id)
+                        }
+                        .background(scheme == .dark ? Color.white.opacity(0.075) : Color.white)
+                        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    }
+                    .padding(.top, 20)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 4)
+                    .id("title")
+                    .onGeometryChange(for: CGFloat.self) {
+                        ceil($0.size.height)
+                    } action: {
+                        contentHeight = $0
+                    }
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .onChange(of: editing) { _, focused in
+                    if focused {
+                        draft.beginEditing()
+                        reader.scrollTo(question.id, anchor: .bottom)
+                    }
+                }
+                .onChange(of: draft.page) { _, _ in reader.scrollTo("title", anchor: .top) }
+            }
+            footer.onGeometryChange(for: CGFloat.self) {
+                ceil($0.size.height)
+            } action: {
+                footerHeight = $0
+            }
         }
+        .tint(accent)
+        .buttonStyle(.plain)
+        .disabled(sending)
+        .interactiveDismissDisabled(sending)
+        #if os(macOS)
+        .frame(width: 500, height: min(620, contentHeight + footerHeight))
+        .background(Color(nsColor: .windowBackgroundColor))
+        #else
+        .presentationBackground(Color(uiColor: .systemGroupedBackground))
+        .presentationDetents([.height(contentHeight + footerHeight), .large])
+        .presentationDragIndicator(.visible)
+        #endif
     }
 
-    private var resolvedView: some View {
-        VStack(alignment: .leading, spacing: 8) {
+    private var header: some View {
+        HStack(alignment: .top, spacing: 8) {
+            VStack(alignment: .leading, spacing: 5) {
+                if draft.prompt.questions.count > 1 {
+                    HStack(spacing: 10) {
+                        Text("\(draft.page + 1) / \(draft.prompt.questions.count)").monospacedDigit()
+                        if question.isMultiSelect { Text(chinese ? "可多选" : "Select all that apply") }
+                    }
+                    .font(.subheadline).foregroundStyle(.secondary)
+                }
+                Text(verbatim: question.question)
+                    .font(.title3.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+                if question.isMultiSelect && draft.prompt.questions.count == 1 {
+                    Text(chinese ? "可多选" : "Select all that apply")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
             Button {
-                withAnimation(.easeOut(duration: 0.16)) {
-                    isResolvedExpanded.toggle()
-                }
+                draft.isPresented = false
             } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.tertiary)
-                        .rotationEffect(.degrees(isResolvedExpanded ? 90 : 0))
-                        .frame(width: 12)
+                Image(systemName: "xmark").font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.secondary).frame(width: 30, height: 30)
+                    .background(.quaternary, in: Circle())
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .padding(.top, -7).padding(.trailing, -7)
+            .accessibilityLabel(chinese ? "关闭" : "Close")
+            .keyboardShortcut(.cancelAction)
+        }
+        .padding(.horizontal, 4)
+    }
 
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 13))
-                        .foregroundStyle(.green)
+    private func choice(_ option: AskQuestionOption) -> some View {
+        let selected = draft.selected.contains(option.index)
+        let mark = RoundedRectangle(cornerRadius: question.isMultiSelect ? 6 : 11, style: .continuous)
+        return Button {
+            editing = false
+            draft.toggle(option.index)
+        } label: {
+            HStack(spacing: 13) {
+                mark.fill(selected ? accent : Color.clear)
+                    .overlay { if !selected { mark.strokeBorder(.secondary.opacity(0.7), lineWidth: 1.5) } }
+                    .overlay {
+                        if selected {
+                            Image(systemName: "checkmark").font(.system(size: 12, weight: .bold)).foregroundStyle(
+                                .black)
+                        }
+                    }
+                    .frame(width: 21, height: 21)
+                Text(verbatim: option.displayText)
+                    .fontWeight(selected ? .semibold : .regular)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                if option.isRecommended {
+                    Image(systemName: "star.fill").font(.caption).foregroundStyle(accent)
+                        .accessibilityLabel(chinese ? "推荐" : "Recommended")
+                }
+            }
+            .padding(.horizontal, 16).padding(.vertical, 10)
+            .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
+            .background(selected && !question.isMultiSelect ? accent.opacity(0.12) : Color.clear)
+            .contentShape(Rectangle())
+        }
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
 
-                    Text("Answered \(prompt.questions.count) \(prompt.questions.count == 1 ? "question" : "questions")")
-                        #if os(macOS)
-                        .font(.system(size: 13, weight: .medium))
-                        #else
-                        .font(.subheadline.weight(.medium))
-                        #endif
+    private var placeholder: String {
+        if question.options.isEmpty { return chinese ? "输入答案…" : "Your answer…" }
+        if question.isMultiSelect { return chinese ? "补充其他答案…" : "Add another answer…" }
+        return chinese ? "输入其他答案…" : "Other answer…"
+    }
+
+    private var editor: some View {
+        let active = editing || !draft.text.isEmpty
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        return HStack(alignment: .top, spacing: 13) {
+            Image(systemName: "square.and.pencil")
+                .frame(width: 21, height: 24)
+                .foregroundStyle(active ? accent : .secondary)
+            TextField(placeholder, text: $draft.text, axis: .vertical)
+                .textFieldStyle(.plain)
+                .lineLimit(1...5)
+                .focused($editing)
+                .frame(minHeight: 24)
+                .accessibilityLabel(placeholder)
+            if !draft.text.isEmpty {
+                Button {
+                    draft.text = ""
+                    editing = true
+                } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .padding(-10)
+                .accessibilityLabel(chinese ? "清空" : "Clear")
+            }
+        }
+        .padding(.horizontal, 16).padding(.vertical, 14)
+        .background(active ? accent.opacity(0.1) : Color.clear, in: shape)
+        .overlay { if editing { shape.strokeBorder(accent.opacity(0.75), lineWidth: 1.2) } }
+        .contentShape(Rectangle())
+        .onTapGesture { editing = true }
+    }
+
+    private var footer: some View {
+        VStack(spacing: 6) {
+            if let failure { Text(failure).font(.caption).foregroundStyle(.red) }
+            HStack(spacing: 12) {
+                if draft.page > 0 {
+                    Button {
+                        editing = false
+                        failure = nil
+                        draft.previous()
+                    } label: {
+                        Image(systemName: "chevron.left").frame(width: 44, height: 44).contentShape(Rectangle())
+                    }
+                    .accessibilityLabel(chinese ? "上一题" : "Previous question")
+                }
+                Button {
+                    draft.skip()
+                    advance()
+                } label: {
+                    Text(chinese ? "跳过" : "Skip")
                         .foregroundStyle(.secondary)
-
-                    Spacer()
+                        .frame(minWidth: 54, minHeight: 44).contentShape(Rectangle())
                 }
-                .padding(.vertical, 5)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            if isResolvedExpanded {
-                VStack(alignment: .leading, spacing: 10) {
-                    ForEach(prompt.questions) { q in
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack(spacing: 6) {
-                                Text("\(q.index + 1). \(q.question)")
-                                    .font(.system(size: 12.5, weight: .semibold))
-                                Text(q.isMultiSelect ? "Multiple choice" : "Single choice")
-                                    .font(.system(size: 10.5, weight: .medium))
-                                    .foregroundStyle(.secondary)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(Color.primary.opacity(0.06), in: Capsule())
-                            }
-                            ForEach(q.options) { opt in
-                                Text("[\(opt.index + 1)] \(opt.rawText)")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(.secondary)
-                                    .padding(.leading, 8)
-                            }
-                        }
-                    }
-                }
-                .padding(.leading, 20)
-                .padding(.bottom, 4)
-            }
-        }
-    }
-
-    private func questionOptions(_ q: AskQuestionItem) -> some View {
-        let selected = selectionsByQuestion[q.index] ?? []
-        return VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 8) {
-                Text("Question \(safeIndex + 1) of \(prompt.questions.count)")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(Color.accentColor.opacity(0.14), in: Capsule())
-
-                Label(
-                    q.options.isEmpty ? "Text" : (q.isMultiSelect ? "Multi-select" : "Single choice"),
-                    systemImage: q.isMultiSelect ? "checklist" : "circle.inset.filled"
-                )
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(Color.primary.opacity(0.06), in: Capsule())
-
+                .disabled(draft.isLast && !isHostOnline)
                 Spacer()
-
-                if prompt.questions.count > 1 {
-                    HStack(spacing: 5) {
-                        ForEach(0..<prompt.questions.count, id: \.self) { idx in
-                            let isCurrent = idx == safeIndex
-                            let hasAnswer =
-                                !(selectionsByQuestion[idx]?.isEmpty ?? true)
-                                || !customAnswers[idx, default: ""].isEmpty
-                            let isSkipped = skippedQuestions.contains(idx)
-                            Capsule()
-                                .fill(
-                                    isCurrent
-                                        ? Color.accentColor
-                                        : (hasAnswer
-                                            ? Color.accentColor.opacity(0.50)
-                                            : (isSkipped ? Color.orange.opacity(0.55) : Color.primary.opacity(0.18)))
-                                )
-                                .frame(width: isCurrent ? 18 : 6, height: 6)
-                                .animation(.easeInOut(duration: 0.18), value: safeIndex)
-                                .onTapGesture {
-                                    withAnimation(.easeInOut(duration: 0.16)) {
-                                        currentIndex = idx
-                                    }
-                                }
+                let enabled = draft.canAdvance && (!draft.isLast || isHostOnline)
+                Button(action: advance) {
+                    Group {
+                        if sending {
+                            ProgressView().controlSize(.small)
+                        } else if draft.isLast {
+                            Text(chinese ? "提交" : "Submit")
+                        } else {
+                            Text(chinese ? "下一题" : "Next")
                         }
                     }
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(enabled ? Color.black : Color.secondary)
+                    .padding(.horizontal, 20)
+                    .frame(minWidth: 108, minHeight: 44)
+                    .background(enabled ? accent : Color.secondary.opacity(0.12), in: Capsule())
                 }
-            }
-
-            Text(q.question)
-                #if os(macOS)
-                .font(.system(size: 15 * fontScale, weight: .semibold))
-                .lineSpacing(3 * fontScale)
-                #else
-                .font(.headline)
-                #endif
-                .foregroundStyle(.primary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            VStack(spacing: 8) {
-                ForEach(q.options) { opt in
-                    let isSelected = selected.contains(opt.index)
-                    Button {
-                        toggleOption(opt.index, for: q)
-                    } label: {
-                        HStack(alignment: .top, spacing: 10) {
-                            Image(
-                                systemName: q.isMultiSelect
-                                    ? (isSelected ? "checkmark.square.fill" : "square")
-                                    : (isSelected ? "largecircle.fill.circle" : "circle")
-                            )
-                            .font(.system(size: 15, weight: .medium))
-                            .foregroundStyle(isSelected ? Color.accentColor : Color.secondary.opacity(0.75))
-                            .padding(.top, 1)
-
-                            Text("\(opt.index + 1)")
-                                .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
-                                .frame(width: 20, height: 20)
-                                .background(
-                                    (isSelected ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.07)),
-                                    in: RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                )
-
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(opt.displayText)
-                                    #if os(macOS)
-                                    .font(.system(size: 13.5 * fontScale))
-                                    .lineSpacing(2 * fontScale)
-                                    #else
-                                    .font(.subheadline)
-                                    #endif
-                                    .foregroundStyle(.primary)
-                                    .multilineTextAlignment(.leading)
-                                    .fixedSize(horizontal: false, vertical: true)
-
-                                if opt.isRecommended {
-                                    Text("Recommended")
-                                        .font(.system(size: 10.5, weight: .semibold))
-                                        .foregroundStyle(Color.accentColor)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(Color.accentColor.opacity(0.14), in: Capsule())
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 10)
-                        #if os(iOS)
-                        .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
-                        #else
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        #endif
-                        .background(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(isSelected ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.04))
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .strokeBorder(
-                                    isSelected ? Color.accentColor.opacity(0.7) : Color.primary.opacity(0.10),
-                                    lineWidth: isSelected ? 1.25 : 0.75
-                                )
-                        )
-                        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(isSubmitting)
-                }
+                .disabled(!enabled)
+                .keyboardShortcut(.return, modifiers: .command)
             }
         }
+        .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 16)
     }
 
-    private func activeWizardView(_ q: AskQuestionItem) -> some View {
-        let selected = selectionsByQuestion[safeIndex] ?? []
-        let custom = customAnswers[q.index, default: ""].trimmingCharacters(in: .whitespacesAndNewlines)
-        let canSubmitCurrent = (!selected.isEmpty || !custom.isEmpty) && !isSubmitting && isHostOnline
-        let isLastQuestion = safeIndex + 1 >= prompt.questions.count
-
-        return VStack(alignment: .leading, spacing: 14) {
-            ScrollView {
-                questionOptions(q)
-            }
-            .id(q.id)
-
-            if prompt.isCodex {
-                TextField(
-                    "Your answer",
-                    text: Binding(
-                        get: { customAnswers[q.index, default: ""] },
-                        set: { text in
-                            customAnswers[q.index] = text
-                            selectionsByQuestion[q.index] = []
-                            skippedQuestions.remove(q.index)
-                        }), axis: .vertical
-                )
-                .textFieldStyle(.roundedBorder)
-                .lineLimit(1...6)
-                .disabled(isSubmitting)
-            }
-
-            if let submitError {
-                Text(submitError)
-                    .font(.caption)
-                    .foregroundStyle(.red)
-            }
-
-            HStack(spacing: 10) {
-                if safeIndex > 0 {
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.16)) {
-                            currentIndex = safeIndex - 1
-                        }
-                    } label: {
-                        Label("Back", systemImage: "chevron.left")
-                            #if os(macOS)
-                            .font(.system(size: 12.5, weight: .medium))
-                            #else
-                            .font(.subheadline.weight(.medium))
-                            #endif
-                    }
-                    .relativityGlassButton(prominent: false)
-                    .disabled(isSubmitting)
-                }
-
-                Spacer()
-
-                Button {
-                    skipQuestion(at: safeIndex)
-                } label: {
-                    Text("Skip")
-                        #if os(macOS)
-                        .font(.system(size: 12.5, weight: .medium))
-                        #else
-                        .font(.subheadline.weight(.medium))
-                        #endif
-                        .padding(.horizontal, 4)
-                }
-                .relativityGlassButton(prominent: false)
-                .disabled(isSubmitting || (isLastQuestion && !isHostOnline))
-
-                Button {
-                    advanceOrSubmit(from: safeIndex)
-                } label: {
-                    HStack(spacing: 6) {
-                        if isSubmitting && isLastQuestion {
-                            ProgressView()
-                                .controlSize(.small)
-                        }
-                        Text(isLastQuestion ? "Submit All" : "Next")
-                            #if os(macOS)
-                            .font(.system(size: 12.5, weight: .semibold))
-                            #else
-                            .font(.subheadline.weight(.semibold))
-                            #endif
-                    }
-                    .padding(.horizontal, 6)
-                }
-                .relativityGlassButton(prominent: true)
-                .disabled(!canSubmitCurrent)
-            }
-        }
-        .padding(16)
-        .relativityGlassCard(cornerRadius: 16)
-        .shadow(color: .black.opacity(0.08), radius: 10, x: 0, y: 3)
-    }
-
-    private func toggleOption(_ optionIndex: Int, for q: AskQuestionItem) {
-        submitError = nil
-        skippedQuestions.remove(q.index)
-        customAnswers[q.index] = nil
-        if q.isMultiSelect {
-            var current = selectionsByQuestion[q.index] ?? []
-            if current.contains(optionIndex) {
-                current.remove(optionIndex)
-            } else {
-                current.insert(optionIndex)
-            }
-            selectionsByQuestion[q.index] = current
-        } else {
-            selectionsByQuestion[q.index] = [optionIndex]
-        }
-    }
-
-    private func skipQuestion(at idx: Int) {
-        submitError = nil
-        selectionsByQuestion[idx] = []
-        customAnswers[idx] = nil
-        skippedQuestions.insert(idx)
-        advanceOrSubmit(from: idx)
-    }
-
-    private func advanceOrSubmit(from idx: Int) {
-        if idx + 1 < prompt.questions.count {
-            withAnimation(.easeInOut(duration: 0.18)) {
-                currentIndex = idx + 1
-            }
+    private func advance() {
+        editing = false
+        failure = nil
+        guard draft.isLast else {
+            draft.next()
             return
         }
-
-        var answerMap: [Int: AskQuestionAnswerFormatter.Answer] = [:]
-        for q in prompt.questions {
-            let chosen = Array(selectionsByQuestion[q.index] ?? []).sorted()
-            let skipped = skippedQuestions.contains(q.index) || (chosen.isEmpty && customAnswers[q.index] == nil)
-            answerMap[q.index] = AskQuestionAnswerFormatter.Answer(
-                selectedIndices: skipped ? [] : chosen,
-                skipped: skipped
-            )
-        }
-        submitError = nil
-        isSubmitting = true
+        guard !sending else { return }
+        sending = true
         Task {
+            defer { sending = false }
             do {
-                let formatted =
-                    prompt.isCodex
-                    ? try AskQuestionAnswerFormatter.codexReply(
-                        prompt: prompt, answers: answerMap, custom: customAnswers)
-                    : AskQuestionAnswerFormatter.format(prompt: prompt, answers: answerMap)
-                try await onSubmit(formatted)
-                await MainActor.run {
-                    isSubmitting = false
-                }
+                try await onSubmit(draft.reply())
             } catch {
-                await MainActor.run {
-                    submitError = error.localizedDescription
-                    isSubmitting = false
-                }
+                failure = error.localizedDescription
             }
         }
     }

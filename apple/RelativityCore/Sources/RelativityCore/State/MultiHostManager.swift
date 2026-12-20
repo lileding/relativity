@@ -23,6 +23,7 @@ public final class MultiHostManager {
     public private(set) var timelines: [ScopedSessionID: [TimelineItem]] = [:]
     public private(set) var historyErrors: [ScopedSessionID: String] = [:]
     public private(set) var lastSeqBySession: [ScopedSessionID: UInt64] = [:]
+    public private(set) var questionDrafts: [ScopedSessionID: [QuestionDraft]] = [:]
     public private(set) var pendingApprovals: [ScopedApproval] = []
     public private(set) var availableCommands: [ScopedSessionID: [AvailableCommand]] = [:]
     public private(set) var contextUsage: [ScopedSessionID: ContextUsage] = [:]
@@ -432,6 +433,7 @@ public final class MultiHostManager {
         cacheStore.saveSessions(list, forHost: scopedId.hostId)
         cacheTasks.removeValue(forKey: scopedId)?.cancel()
         readingPositions.removeValue(forKey: scopedId)
+        questionDrafts.removeValue(forKey: scopedId)
         windows.removeValue(forKey: scopedId)
         timelines.removeValue(forKey: scopedId)
         historyErrors.removeValue(forKey: scopedId)
@@ -613,12 +615,23 @@ public final class MultiHostManager {
         windows[id] = window
         timelines[id] = window.items
         lastSeqBySession[id] = window.through
+        if !page.delta || page.messages.contains(where: \.affectsQuestions) {
+            updateQuestions(in: window.tail, for: id)
+        }
         for update in [page.commands, page.usage].compactMap({ $0 }) {
             if let envelope = SessionUpdateEnvelope.parse(from: .object([
                 "sessionId": .string(id.sessionId), "update": update
             ])) { applySessionUpdate(hostId: id.hostId, envelope: envelope) }
         }
         scheduleCache(id)
+    }
+
+    private func updateQuestions(in items: [TimelineItem], for id: ScopedSessionID) {
+        let previous = questionDrafts[id] ?? []
+        let pending = QuestionDraft.pending(in: items, retaining: previous)
+        if !pending.elementsEqual(previous, by: { $0 === $1 }) {
+            questionDrafts[id] = pending.isEmpty ? nil : pending
+        }
     }
 
     private func scheduleCache(_ id: ScopedSessionID) {
@@ -722,6 +735,8 @@ public final class MultiHostManager {
         }
 
         switch envelope.update {
+        case .toolCall, .toolCallUpdate, .historyReplace, .userMessageChunk:
+            if windows[scopedId] == nil { updateQuestions(in: items, for: scopedId) }
         case .sessionInfoUpdate:
             // Titles come from authoritative session summaries so user renames are never overwritten on replay.
             break

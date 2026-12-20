@@ -54,17 +54,8 @@ test('isolated transcript: rendering, incremental updates, scrolling and actions
   await page.setViewportSize({width:375,height:650})
   await apply({reset:true,entries:[first,{...second,text:'a'.repeat(500)}]})
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),true)
-  await apply({reset:true,online:false,entries:[{role:'question',id:'ask:1',text:'Continue?'}]})
-  const answer = page.getByRole('button',{name:'Answer'})
-  assert.equal(await answer.isDisabled(),true)
-  await apply({online:true})
-  await answer.click()
-  assert.equal(await page.evaluate(() => events.some(e => e.action==='answerQuestion' && e.id==='ask:1')),true)
-
-  await apply({reset:true,online:true,entries:[{
-    role:'question',id:'ask:2',text:'Choose',options:['A','B <test>'],resolved:false
-  }]})
-  assert.deepEqual(await page.locator('.question li').allTextContents(), ['A','B <test>'])
+  await apply({reset:true,online:true,entries:[{role:'question',id:'ask:2',text:'Choose',resolved:false}]})
+  assert.equal(await page.locator('.question button, .question li').count(),0)
   await apply({entries:[{role:'question',id:'ask:2',text:'Answered · Choose',resolved:true}]})
   assert.equal(await page.locator('.question button, .question li').count(),0)
 
@@ -166,9 +157,9 @@ test('touch transcript keeps controls tappable and isolates wide content', async
   await page.locator('details details summary').tap()
   await page.getByText('Open file').tap()
   await page.getByText('Open diff').tap()
-  await page.getByText('Answer').tap()
+  assert.equal(await page.locator('.question button').count(),0)
   assert.deepEqual(await page.evaluate(() => events.map(e => e.action).filter(a => /^(open|answer)/.test(a))),
-    ['openFile','openDiff','answerQuestion'])
+    ['openFile','openDiff'])
   for (const width of [320, 820]) {
     await page.setViewportSize({width, height:480})
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))

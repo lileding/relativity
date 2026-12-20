@@ -154,8 +154,18 @@ public struct TimelineItem: Codable, Sendable, Equatable, Identifiable {
     struct CodexQuestion: Codable, Equatable, Sendable {
         let title: String
         let options: [String]?
+        var isMultiSelect: Bool?
+        var snakeCaseMultiSelect: Bool?
+
+        private enum CodingKeys: String, CodingKey {
+            case title, options, isMultiSelect
+            case snakeCaseMultiSelect = "is_multi_select"
+        }
     }
     var questions: [CodexQuestion]?
+    var affectsQuestions: Bool {
+        role == .user || questions != nil || toolCall?.rawInput?["questions"] != nil
+    }
     public var turnId: String?
     public var itemId: String?
     public var firstSeq: UInt64?

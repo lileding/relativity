@@ -212,43 +212,37 @@ public enum AskQuestionAnswerFormatter {
             let key: [JSONValue] = [
                 .string("request_user_input_async"), .string(prompt.toolCallId), .number(Double(index)),
             ]
-            let selection = answers[index]?.selectedIndices.first
-            let text = custom[index]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let choice = question.options.first { $0.index == selection }?.rawText
+            let parts = answerParts(for: question, answer: answers[index], custom: custom[index]) { $0.rawText }
             return CodexReply(
                 questionItemId: String(decoding: try encoder.encode(key), as: UTF8.self),
-                question: question.question, answer: text.isEmpty ? (choice ?? "") : text)
+                question: question.question, answer: parts.joined(separator: "\n"))
         }
         let payload = String(decoding: try encoder.encode(rows), as: UTF8.self)
         return "\(CodexReply.opening)\n\(payload)\n\(CodexReply.closing)"
     }
 
-    public static func format(prompt: AskQuestionPrompt, answers: [Int: Answer]) -> String {
-        guard !prompt.questions.isEmpty else { return "" }
-        if prompt.questions.count == 1 {
-            let q = prompt.questions[0]
-            guard let ans = answers[0], !ans.skipped, !ans.selectedIndices.isEmpty else {
-                return "Skipped"
-            }
-            let lines = ans.selectedIndices
-                .sorted()
-                .filter { $0 >= 0 && $0 < q.options.count }
-                .map { "[\($0 + 1)] \(q.options[$0].rawText)" }
-            return lines.isEmpty ? "Skipped" : lines.joined(separator: "\n")
-        }
+    private static func answerParts(
+        for question: AskQuestionItem, answer: Answer?, custom: String?, label: (AskQuestionOption) -> String
+    ) -> [String] {
+        guard answer?.skipped != true else { return [] }
+        let text = custom?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !question.isMultiSelect && !text.isEmpty { return [text] }
+        let selected = answer?.selectedIndices ?? []
+        var parts = question.options.filter { selected.contains($0.index) }.map(label)
+        if !text.isEmpty { parts.append(text) }
+        return parts
+    }
 
-        return prompt.questions.enumerated().map { idx, q in
-            guard let ans = answers[idx], !ans.skipped, !ans.selectedIndices.isEmpty else {
-                return "\(idx + 1). \(q.question)\n   Answer: Skipped"
+    public static func format(
+        prompt: AskQuestionPrompt, answers: [Int: Answer], custom: [Int: String] = [:]
+    ) -> String {
+        let single = prompt.questions.count == 1
+        return prompt.questions.enumerated().map { offset, question in
+            let parts = answerParts(for: question, answer: answers[question.index], custom: custom[question.index]) {
+                "[\($0.index + 1)] \($0.rawText)"
             }
-            let chosen = ans.selectedIndices
-                .sorted()
-                .filter { $0 >= 0 && $0 < q.options.count }
-                .map { "[\($0 + 1)] \(q.options[$0].rawText)" }
-            if chosen.isEmpty {
-                return "\(idx + 1). \(q.question)\n   Answer: Skipped"
-            }
-            return "\(idx + 1). \(q.question)\n   Answer: \(chosen.joined(separator: "; "))"
+            let answer = parts.isEmpty ? "Skipped" : parts.joined(separator: single ? "\n" : "; ")
+            return single ? answer : "\(offset + 1). \(question.question)\n   Answer: \(answer)"
         }.joined(separator: "\n\n")
     }
 }
@@ -271,6 +265,19 @@ public enum ConversationTimelineEntry: Identifiable, Equatable, Sendable {
 }
 
 public enum ConversationTimeline {
+    static func pendingQuestions(in items: [TimelineItem]) -> [AskQuestionPrompt] {
+        let candidates = items.filter(\.affectsQuestions)
+        guard candidates.contains(where: { $0.role != .user }) else { return [] }
+        let start =
+            candidates.lastIndex {
+                $0.role == .user && CodexReply.decode($0.text) == nil
+            }.map { $0 + 1 } ?? 0
+        return project(Array(candidates.dropFirst(start))).compactMap {
+            guard case .questionPrompt(let prompt) = $0, !prompt.isResolved else { return nil }
+            return prompt
+        }
+    }
+
     public static func project(_ items: [TimelineItem]) -> [ConversationTimelineEntry] {
         var entries: [ConversationTimelineEntry] = []
         var buffer: [TimelineItem] = []
@@ -311,7 +318,7 @@ public enum ConversationTimeline {
                         options: (question.options ?? []).enumerated().map {
                             AskQuestionOption(index: $0, rawText: $1)
                         },
-                        isMultiSelect: false)
+                        isMultiSelect: question.isMultiSelect ?? question.snakeCaseMultiSelect ?? false)
                 }
                 let prompt = AskQuestionPrompt(
                     toolCallId: call, status: resolved ? "completed" : "pending",

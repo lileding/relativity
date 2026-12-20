@@ -68,7 +68,6 @@
       case preview(String, String)
       case download(String, String)
       case diff
-      case question(AskQuestionPrompt)
       case error(String)
     }
 
@@ -384,12 +383,6 @@
           {
             current.onAction(.link(url))
           }
-        case "answerQuestion":
-          guard current.online, let id = body["id"] as? String,
-            case .questionPrompt(let prompt) = current.entries.first(where: { $0.id == id }),
-            !prompt.isResolved
-          else { return }
-          current.onAction(.question(prompt))
         case "openFile", "openDiff":
           guard current.online, let id = body["id"] as? String else { return }
           for case .activityRun(let run) in current.entries {
