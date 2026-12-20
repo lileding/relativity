@@ -15,6 +15,22 @@
     }
 
     @MainActor
+    func testCancelledOpenDoesNotRestoreStaleCache() async throws {
+      let manager = MultiHostManager.preview()
+      let id = ScopedSessionID(hostId: "preview-0", sessionId: UUID().uuidString)
+      let item = TimelineItem(id: "a", role: .user, text: "preview", position: 1)
+      manager.cacheStore.enqueueTimeline([item], lastAppliedSeq: 42, for: id)
+      defer { manager.cacheStore.deleteTimeline(for: id) }
+      let opening = Task { await manager.openSession(id) }
+      opening.cancel()
+      await opening.value
+      XCTAssertNil(manager.timelines[id])
+      await manager.openSession(id)
+      XCTAssertEqual(manager.timelines[id], [item])
+      XCTAssertEqual(manager.cachedSeq(for: id), 42)
+    }
+
+    @MainActor
     func testIsolatedWorkspace() async throws {
       let manager = MultiHostManager.preview()
       XCTAssertEqual(manager.allScopedSessions.count, 200)

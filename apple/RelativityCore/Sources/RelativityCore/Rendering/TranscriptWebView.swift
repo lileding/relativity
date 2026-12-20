@@ -176,16 +176,20 @@
             dirty = false
             let snapshot = current
             let appearance = dark
-            let delta = TranscriptDelta(previous: sent, current: snapshot.entries)
-            let data = try JSONEncoder().encode(delta)
-            guard var packet = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-              report("Invalid transcript update.")
-              return
-            }
+            var entries = snapshot.entries
+            #if os(iOS)
+              if sent?.isEmpty ?? true, snapshot.initialPosition == nil, !snapshot.hasNewer {
+                entries = TranscriptDelta.firstPaint(entries)
+              }
+            #endif
+            let partial = entries.count < snapshot.entries.count
+            let delta = try await TranscriptDelta.encoded(previous: sent, current: entries)
+            guard generation == version && !Task.isCancelled else { return }
+            var packet: [String: Any] = [:]
             #if os(iOS)
               packet["touchScrolling"] = true
             #endif
-            packet["hasOlder"] = snapshot.hasOlder
+            packet["hasOlder"] = !partial && snapshot.hasOlder
             packet["hasNewer"] = snapshot.hasNewer
             if sent == nil, let (id, y) = snapshot.initialPosition {
               packet["anchor"] = id
@@ -197,10 +201,15 @@
             packet["state"] = snapshot.state.rawValue
             packet["scrollToBottom"] = snapshot.jump != jump
             let _: Any? = try await web.callAsyncJavaScript(
-              "window.transcript.apply(packet)", arguments: ["packet": packet], in: nil,
+              """
+              window.transcript.apply(Object.assign(JSON.parse(delta), packet))
+              if (partial && !document.hidden) await new Promise(requestAnimationFrame)
+              """,
+              arguments: ["delta": delta, "packet": packet, "partial": partial], in: nil,
               contentWorld: .page)
             guard generation == version && !Task.isCancelled else { return }
-            sent = snapshot.entries
+            sent = entries
+            if partial { dirty = true }
             jump = snapshot.jump
             failed = false
 

@@ -333,6 +333,14 @@ public enum WorkspaceGroupingEngine {
         let activeWorkspaces = workspaces.filter { !$0.isDeleted }
         let workspaceById = Dictionary(uniqueKeysWithValues: activeWorkspaces.map { ($0.id, $0) })
 
+        // The first workspace claiming a directory wins, just like the ordered scan.
+        var directories: [String: [String: String]] = [:]
+        for workspace in activeWorkspaces.reversed() {
+            for directory in workspace.directories {
+                directories[workspace.hostId, default: [:]][directory.normalizedPath] = workspace.id
+            }
+        }
+
         var attention: [ScopedSession] = []
         var chats: [ScopedSession] = []
         var byWorkspaceId: [String: [ScopedSession]] = [:]
@@ -357,22 +365,18 @@ public enum WorkspaceGroupingEngine {
                 continue
             }
 
-            // Tier 2: worktree sourceRepoPath match on the same host
-            if s.executionMode == .worktree,
-               let repoPath = s.sourceRepoPath,
-               let matched = activeWorkspaces.first(where: {
-                   $0.hostId == item.hostId && $0.containsDirectory(repoPath)
-               }) {
-                byWorkspaceId[matched.id, default: []].append(item)
-                continue
-            }
-
-            // Tier 3: cwd match against WorkspaceRecord directories (legacy CLI compatibility)
-            if let matched = activeWorkspaces.first(where: {
-                $0.hostId == item.hostId && $0.containsDirectory(s.cwd)
-            }) {
-                byWorkspaceId[matched.id, default: []].append(item)
-                continue
+            // Tier 2: worktree source directory, then tier 3: the session directory.
+            if let paths = directories[item.hostId] {
+                if s.executionMode == .worktree, let repo = s.sourceRepoPath,
+                    let id = paths[WorkspaceDirectory.normalizePath(repo)]
+                {
+                    byWorkspaceId[id, default: []].append(item)
+                    continue
+                }
+                if let id = paths[WorkspaceDirectory.normalizePath(s.cwd)] {
+                    byWorkspaceId[id, default: []].append(item)
+                    continue
+                }
             }
 
             // Tier 4: unmatched workspace session goes to Discovered Projects

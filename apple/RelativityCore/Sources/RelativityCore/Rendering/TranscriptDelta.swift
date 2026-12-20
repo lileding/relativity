@@ -67,6 +67,19 @@ struct TranscriptDelta: Encodable {
     }
   }
 
+  static func firstPaint(_ entries: [ConversationTimelineEntry]) -> [ConversationTimelineEntry] {
+    // A screenful of recent messages can render while the rest of the page is prepared.
+    entries.count > 12 ? Array(entries.suffix(12)) : entries
+  }
+
+  static func encoded(
+    previous: [ConversationTimelineEntry]?, current: [ConversationTimelineEntry]
+  ) async throws -> String {
+    try Task.checkCancellation()
+    let delta = TranscriptDelta(previous: previous, current: current)
+    return String(decoding: try JSONEncoder().encode(delta), as: UTF8.self)
+  }
+
   init(previous: [ConversationTimelineEntry]?, current: [ConversationTimelineEntry]) {
     reset = previous == nil
     let old = previous ?? []

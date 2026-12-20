@@ -107,6 +107,37 @@ final class StorageAndGroupingTests: XCTestCase {
         XCTAssertEqual(result.discoveredProjects.count, 1)
         XCTAssertEqual(result.discoveredProjects[0].path, "/srv/other-repo")
         XCTAssertEqual(result.discoveredProjects[0].hostId, "h-linux")
+
+        let shared = WorkspaceDirectory(path: "/Users/dev/shared-lib/")
+        let second = WorkspaceRecord(id: "ws-2", hostId: "h-mac", displayName: "Second", directories: [shared])
+        let remote = WorkspaceRecord(id: "ws-3", hostId: "h-linux", displayName: "Remote", directories: [shared])
+        let grouped = WorkspaceGroupingEngine.group(
+            sessions: [
+                makeSession(id: "first", cwd: " /Users/dev/shared-lib/// "),
+                makeSession(id: "explicit", wsId: second.id, cwd: shared.path),
+                makeSession(id: "remote", hostId: remote.hostId, cwd: shared.path),
+            ],
+            workspaces: [remote, ws1, second]
+        )
+        let firstIDs = grouped.groupedWorkspaces.map { $0.sessions.first?.summary.sessionId }
+        XCTAssertEqual(firstIDs, ["remote", "first", "explicit"])
+    }
+
+    func testQueuedTimelineWritesAreOrderedWithReadsAndDeletion() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let cache = LocalCacheStore(directory: directory)
+        let id = ScopedSessionID(hostId: "host", sessionId: "session")
+        let first = TimelineItem(role: .user, text: "first")
+        let second = TimelineItem(role: .assistant, text: "second")
+        cache.enqueueTimeline([first], lastAppliedSeq: 1, for: id)
+        cache.enqueueTimeline([first, second], lastAppliedSeq: 2, for: id)
+        let payload = await cache.readTimeline(for: id)
+        XCTAssertEqual(payload?.items, [first, second])
+        XCTAssertEqual(payload?.lastAppliedSeq, 2)
+        cache.enqueueTimeline([first], lastAppliedSeq: 3, for: id)
+        cache.deleteTimeline(for: id)
+        XCTAssertNil(cache.loadTimeline(for: id))
+        try FileManager.default.removeItem(at: directory)
     }
 
     func testLocalCacheStoreRoundTrip() {

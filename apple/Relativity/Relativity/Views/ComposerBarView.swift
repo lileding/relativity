@@ -42,6 +42,8 @@ struct ComposerBarView: View {
     @Bindable var draft: ComposerDraft
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @State private var showModels = false
+    @FocusState private var editorFocused: Bool
     #endif
     let manager: MultiHostManager
     let scopedId: ScopedSessionID
@@ -49,6 +51,7 @@ struct ComposerBarView: View {
 
     @Environment(\.relativityFontScale) private var fontScale
     @Environment(\.colorScheme) private var scheme
+    @State private var applyingModel = false
     @State private var macEditorHeight: CGFloat = 24
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
     @State private var showPhotoPicker = false
@@ -86,8 +89,14 @@ struct ComposerBarView: View {
         return Array(commands.filter { $0.name.lowercased().contains(prefix) }.prefix(6))
     }
 
-    private var classifiedConfig: ComposerConfigClassification {
-        ComposerConfigClassification.classify(summary?.configOptions)
+    private let classifiedConfig: ComposerConfigClassification
+
+    init(draft: ComposerDraft, manager: MultiHostManager, scopedId: ScopedSessionID, summary: SessionSummary?) {
+        self.draft = draft
+        self.manager = manager
+        self.scopedId = scopedId
+        self.summary = summary
+        classifiedConfig = .classify(summary?.configOptions)
     }
 
     private var activeModelLabel: String? {
@@ -115,7 +124,7 @@ struct ComposerBarView: View {
     }
 
     private var canSend: Bool {
-        isHostOnline && (!trimmedDraft.isEmpty || !draft.attachments.isEmpty) && !draft.isSending
+        isHostOnline && !applyingModel && !draft.isSending && (!trimmedDraft.isEmpty || !draft.attachments.isEmpty)
     }
 
     var body: some View {
@@ -216,14 +225,15 @@ struct ComposerBarView: View {
             }
             #if os(iOS)
             .padding(.horizontal, 10)
-            .padding(.top, 14)
+            .padding(.top, 4)
             .padding(.bottom, 5)
+            .relativityGlassCard(cornerRadius: 26)
             #else
             .padding(.horizontal, 16)
             .padding(.top, 12)
             .padding(.bottom, 10)
-            #endif
             .relativityGlassCard(cornerRadius: 26, interactive: true)
+            #endif
             .shadow(color: .black.opacity(0.08), radius: 9, x: 0, y: 4)
         }
         #if os(macOS)
@@ -304,9 +314,14 @@ struct ComposerBarView: View {
         )
         .font(.body)
         .textFieldStyle(.plain)
+        .focused($editorFocused)
         .padding(.horizontal, 6)
         .lineLimit(1...7)
         .scrollIndicators(.automatic)
+        .frame(maxWidth: .infinity, minHeight: 44)
+        .background {
+            Color.clear.contentShape(Rectangle()).onTapGesture { editorFocused = true }
+        }
         .disabled(!isHostOnline)
         #endif
     }
@@ -393,71 +408,20 @@ struct ComposerBarView: View {
             .disabled(!isHostOnline)
             .help("Select model and thinking level")
             #else
-            Menu {
-                if let modelOpt, let thoughtOpt {
-                    ForEach(modelOpt.options) { modelChoice in
-                        Menu {
-                            Section("Thinking Level") {
-                                ForEach(thoughtOpt.options) { level in
-                                    Button {
-                                        selectModelAndThinking(
-                                            modelOpt: modelOpt,
-                                            modelValue: modelChoice.value,
-                                            thoughtOpt: thoughtOpt,
-                                            thoughtValue: level.value
-                                        )
-                                    } label: {
-                                        HStack {
-                                            Text(level.name)
-                                            if modelChoice.value == modelOpt.currentValue
-                                                && level.value == thoughtOpt.currentValue {
-                                                Image(systemName: "checkmark")
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        } label: {
-                            HStack {
-                                Text(modelChoice.name)
-                                if modelChoice.value == modelOpt.currentValue {
-                                    Image(systemName: "checkmark")
-                                }
-                            }
-                        }
-                    }
-                } else if let modelOpt {
-                    ForEach(modelOpt.options) { modelChoice in
-                        Button {
-                            selectOption(configId: modelOpt.id, value: modelChoice.value)
-                        } label: {
-                            HStack {
-                                Text(modelChoice.name)
-                                if modelChoice.value == modelOpt.currentValue {
-                                    Image(systemName: "checkmark")
-                                }
-                            }
-                        }
-                    }
-                } else if let thoughtOpt {
-                    ForEach(thoughtOpt.options) { level in
-                        Button {
-                            selectOption(configId: thoughtOpt.id, value: level.value)
-                        } label: {
-                            HStack {
-                                Text(level.name)
-                                if level.value == thoughtOpt.currentValue {
-                                    Image(systemName: "checkmark")
-                                }
-                            }
-                        }
-                    }
-                }
+            Button {
+                showModels = true
             } label: {
                 modelTriggerLabel(hasModel: modelOpt != nil)
             }
             .buttonStyle(.plain)
-            .disabled(!isHostOnline)
+            .disabled(!isHostOnline || applyingModel)
+            .sheet(isPresented: $showModels) {
+                ModelPickerSheet(model: modelOpt, thought: thoughtOpt, online: isHostOnline) { model, thought in
+                    selectModelAndThinking(
+                        modelOpt: modelOpt, modelValue: model, thoughtOpt: thoughtOpt, thoughtValue: thought
+                    )
+                }
+            }
             #endif
         }
     }
@@ -482,19 +446,24 @@ struct ComposerBarView: View {
                     .foregroundStyle(.primary)
                     .lineLimit(1)
             }
-            Image(systemName: "chevron.down")
-                .font(.system(size: 9, weight: .semibold))
-                .foregroundStyle(.secondary)
+            if applyingModel {
+                ProgressView().controlSize(.small)
+            } else {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
         }
         .padding(.horizontal, 8)
         #if os(iOS)
-        .frame(minHeight: 44)
+        .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .contentShape(Rectangle())
         .accessibilityLabel("Model and reasoning")
         .accessibilityValue([activeModelLabel, activeThoughtLabel].compactMap { $0 }.joined(separator: ", "))
         #else
         .frame(minHeight: 28)
-        #endif
         .contentShape(Capsule())
+        #endif
     }
 
     #if os(macOS)
@@ -760,24 +729,29 @@ struct ComposerBarView: View {
     }
 
     private func selectModelAndThinking(
-        modelOpt: ConfigOption,
-        modelValue: String,
-        thoughtOpt: ConfigOption,
-        thoughtValue: String
+        modelOpt: ConfigOption?,
+        modelValue: String?,
+        thoughtOpt: ConfigOption?,
+        thoughtValue: String?
     ) {
+        guard !applyingModel else { return }
+        applyingModel = true
         Task {
+            defer { applyingModel = false }
             do {
                 var latestOptions = summary?.configOptions ?? []
-                if modelValue != modelOpt.currentValue {
+                if let modelOpt, let modelValue, modelValue != modelOpt.currentValue {
                     latestOptions = try await manager.setConfigOption(
                         on: scopedId,
                         configId: modelOpt.id,
                         value: modelValue
                     )
                 }
-                if let updatedThought = latestOptions.first(where: { $0.id == thoughtOpt.id }),
-                   updatedThought.options.contains(where: { $0.value == thoughtValue }),
-                   updatedThought.currentValue != thoughtValue {
+                if let thoughtOpt, let thoughtValue,
+                    let updatedThought = latestOptions.first(where: { $0.id == thoughtOpt.id }),
+                    updatedThought.options.contains(where: { $0.value == thoughtValue }),
+                    updatedThought.currentValue != thoughtValue
+                {
                     try await manager.setConfigOption(
                         on: scopedId,
                         configId: thoughtOpt.id,
@@ -883,6 +857,103 @@ struct ComposerBarView: View {
     }
     #endif
 }
+
+#if os(iOS)
+private struct ModelPickerSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    let model: ConfigOption?
+    let thought: ConfigOption?
+    let online: Bool
+    let apply: (String?, String?) -> Void
+
+    @State private var selectedModel: String?
+    @State private var selectedThought: String?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let thought {
+                    if !dynamicTypeSize.isAccessibilitySize, thought.options.count <= 4,
+                        thought.options.allSatisfy({ $0.name.count <= 8 })
+                    {
+                        Section("Reasoning") {
+                            Picker(
+                                "Reasoning",
+                                selection: Binding(
+                                    get: { selectedThought ?? thought.currentValue },
+                                    set: { selectedThought = $0 }
+                                )
+                            ) {
+                                ForEach(thought.options) { choice in
+                                    Text(choice.name).tag(choice.value)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                            .listRowInsets(EdgeInsets())
+                            .listRowBackground(Color.clear)
+                        }
+                    } else {
+                        choices("Reasoning", option: thought, selection: $selectedThought)
+                    }
+                }
+                if let model {
+                    choices("Model", option: model, selection: $selectedModel)
+                }
+            }
+            .navigationTitle("Model and reasoning")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Apply") {
+                        apply(selectedModel, selectedThought ?? thought?.currentValue)
+                        dismiss()
+                    }
+                    .disabled(!online || !hasChanges)
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+
+    private var hasChanges: Bool {
+        if let selectedModel, model?.options.contains(where: { $0.value == selectedModel }) != true { return false }
+        if let selectedThought, thought?.options.contains(where: { $0.value == selectedThought }) != true {
+            return false
+        }
+        return (selectedModel ?? model?.currentValue) != model?.currentValue
+            || (selectedThought ?? thought?.currentValue) != thought?.currentValue
+    }
+
+    private func choices(_ title: LocalizedStringKey, option: ConfigOption, selection: Binding<String?>) -> some View {
+        Section(title) {
+            ForEach(option.options) { choice in
+                let checked = choice.value == (selection.wrappedValue ?? option.currentValue)
+                Button {
+                    selection.wrappedValue = choice.value
+                } label: {
+                    HStack {
+                        Text(choice.name).foregroundStyle(.primary)
+                        Spacer()
+                        if checked {
+                            Image(systemName: "checkmark").foregroundStyle(.tint)
+                        }
+                    }
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(checked ? .isSelected : [])
+                .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+            }
+        }
+    }
+}
+#endif
 
 private struct AttachmentChipView: View {
     let attachment: PromptAttachment
@@ -1161,7 +1232,7 @@ private final class SpeechDictationController {
     var isRecording = false
     var errorMessage: String?
 
-    private let recognizer = SFSpeechRecognizer()
+    @ObservationIgnored private lazy var recognizer = SFSpeechRecognizer()
     private var audioEngine: AVAudioEngine?
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?

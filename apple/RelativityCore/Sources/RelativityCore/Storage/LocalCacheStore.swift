@@ -14,6 +14,7 @@ public struct CachedSessionPayload: Codable, Sendable, Equatable {
 public final class LocalCacheStore: @unchecked Sendable {
     private let rootDir: URL
     private let lock = NSLock()
+    private let timelineQueue = DispatchQueue(label: "RelativityCache.timelines", qos: .userInitiated)
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
 
@@ -53,30 +54,58 @@ public final class LocalCacheStore: @unchecked Sendable {
         lastAppliedSeq: UInt64,
         for sessionId: ScopedSessionID
     ) {
-        lock.withLock {
-            let file = timelineFile(for: sessionId)
-            let payload = CachedSessionPayload(lastAppliedSeq: lastAppliedSeq, items: items)
-            if let data = try? encoder.encode(payload) {
-                try? data.write(to: file, options: .atomic)
-            }
+        timelineQueue.sync {
+            writeTimeline(CachedSessionPayload(lastAppliedSeq: lastAppliedSeq, items: items), for: sessionId)
+        }
+    }
+
+    func enqueueTimeline(_ items: [TimelineItem], lastAppliedSeq: UInt64, for sessionId: ScopedSessionID) {
+        let payload = CachedSessionPayload(lastAppliedSeq: lastAppliedSeq, items: items)
+        timelineQueue.async { self.writeTimeline(payload, for: sessionId) }
+    }
+
+    private func writeTimeline(_ payload: CachedSessionPayload, for sessionId: ScopedSessionID) {
+        do {
+            let data = try JSONEncoder().encode(payload)
+            try data.write(to: timelineFile(for: sessionId), options: .atomic)
+        } catch {
+            NSLog("Could not persist timeline: %@", error.localizedDescription)
         }
     }
 
     public func loadTimeline(for sessionId: ScopedSessionID) -> CachedSessionPayload? {
-        lock.withLock {
-            let file = timelineFile(for: sessionId)
-            guard let data = try? Data(contentsOf: file),
-                  let decoded = try? decoder.decode(CachedSessionPayload.self, from: data) else {
-                return nil
+        timelineQueue.sync { decodeTimeline(for: sessionId) }
+    }
+
+    func readTimeline(for sessionId: ScopedSessionID) async -> CachedSessionPayload? {
+        await withCheckedContinuation { continuation in
+            timelineQueue.async {
+                continuation.resume(returning: self.decodeTimeline(for: sessionId))
             }
-            return decoded
+        }
+    }
+
+    private func decodeTimeline(for sessionId: ScopedSessionID) -> CachedSessionPayload? {
+        do {
+            let data = try Data(contentsOf: timelineFile(for: sessionId))
+            return try JSONDecoder().decode(CachedSessionPayload.self, from: data)
+        } catch CocoaError.fileReadNoSuchFile {
+            return nil
+        } catch {
+            NSLog("Could not read timeline: %@", error.localizedDescription)
+            return nil
         }
     }
 
     public func deleteTimeline(for sessionId: ScopedSessionID) {
-        lock.withLock {
-            let file = timelineFile(for: sessionId)
-            try? FileManager.default.removeItem(at: file)
+        timelineQueue.sync {
+            do {
+                try FileManager.default.removeItem(at: timelineFile(for: sessionId))
+            } catch CocoaError.fileNoSuchFile {
+                // The timeline was never cached.
+            } catch {
+                NSLog("Could not delete timeline: %@", error.localizedDescription)
+            }
         }
     }
 

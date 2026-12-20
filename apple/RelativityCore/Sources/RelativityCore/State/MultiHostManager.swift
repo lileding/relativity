@@ -261,19 +261,26 @@ public final class MultiHostManager {
     // MARK: - Two-Tier Session Subscriptions
 
     public func openSession(_ scopedId: ScopedSessionID) async {
+        guard !Task.isCancelled else { return }
         if let previous = activeSessionId, previous != scopedId { closeActiveSession() }
         activeSessionId = scopedId
         unsubscribeTasks[scopedId]?.cancel()
         unsubscribeTasks.removeValue(forKey: scopedId)
 
-        if timelines[scopedId] == nil, let cached = cacheStore.loadTimeline(for: scopedId) {
-            timelines[scopedId] = Array(cached.items.suffix(100))
-            // A pre-pagination cache has random IDs and cannot be merged with server rows.
-            if let first = cached.items.first?.position {
-                var window = HistoryWindow()
-                window.replace(cached.items, older: first, through: cached.lastAppliedSeq)
-                windows[scopedId] = window
-                lastSeqBySession[scopedId] = cached.lastAppliedSeq
+        if timelines[scopedId] == nil {
+            let payload = await cacheStore.readTimeline(for: scopedId)
+            guard !Task.isCancelled, activeSessionId == scopedId else { return }
+            // Live history may have arrived while the cache was decoding.
+            if timelines[scopedId] == nil, let cached = payload {
+                let tail = Array(cached.items.suffix(100))
+                timelines[scopedId] = tail
+                // A pre-pagination cache has random IDs and cannot be merged with server rows.
+                if let first = tail.first?.position {
+                    var window = HistoryWindow()
+                    window.replace(tail, older: first, through: cached.lastAppliedSeq)
+                    windows[scopedId] = window
+                    lastSeqBySession[scopedId] = cached.lastAppliedSeq
+                }
             }
         }
 
@@ -633,9 +640,11 @@ public final class MultiHostManager {
             do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
             guard let self else { return }
             self.cacheTasks[id] = nil
-            if let window = self.windows[id] {
-                self.cacheStore.saveTimeline(window.tail, lastAppliedSeq: window.through, for: id)
-            }
+            guard let items = self.timelines[id] else { return }
+            let seq = self.cachedSeq(for: id)
+            let window = self.windows[id]
+            let tail = window?.through == seq ? window?.tail : nil
+            self.cacheStore.enqueueTimeline(tail ?? items, lastAppliedSeq: seq, for: id)
         }
     }
 
@@ -713,12 +722,12 @@ public final class MultiHostManager {
         timelines[scopedId] = items
         if newSeq > prevSeq {
             lastSeqBySession[scopedId] = newSeq
-            cacheStore.saveTimeline(items, lastAppliedSeq: newSeq, for: scopedId)
+            scheduleCache(scopedId)
+        } else if case .historyReplace = envelope.update {
+            scheduleCache(scopedId)
         }
 
         switch envelope.update {
-        case .historyReplace:
-            cacheStore.saveTimeline(items, lastAppliedSeq: newSeq, for: scopedId)
         case .sessionInfoUpdate:
             // Titles come from authoritative session summaries so user renames are never overwritten on replay.
             break

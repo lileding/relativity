@@ -932,26 +932,27 @@ private struct WorkspaceHeaderRow: View {
             .buttonStyle(.plain)
 
             #if os(macOS)
-            if isHovered {
-                HStack(spacing: 4) {
-                    if let onEditWorkspace {
-                        SidebarRowActionButton(
-                            symbol: "pencil",
-                            label: "Edit Workspace",
-                            helpText: "Edit Workspace...",
-                            action: onEditWorkspace
-                        )
-                    }
+            HStack(spacing: 4) {
+                if let onEditWorkspace {
                     SidebarRowActionButton(
-                        symbol: "plus",
-                        label: "New Conversation",
-                        helpText: "New Conversation",
-                        isDisabled: !isHostOnline,
-                        action: onNewSession
+                        symbol: "pencil",
+                        label: "Edit Workspace",
+                        helpText: "Edit Workspace...",
+                        action: onEditWorkspace
                     )
                 }
-                .padding(.trailing, -6)
+                SidebarRowActionButton(
+                    symbol: "plus",
+                    label: "New Conversation",
+                    helpText: "New Conversation",
+                    isDisabled: !isHostOnline,
+                    action: onNewSession
+                )
             }
+            .padding(.trailing, -6)
+            .opacity(isHovered ? 1 : 0)
+            .allowsHitTesting(isHovered)
+            .accessibilityHidden(!isHovered)
             #else
             SidebarRowActionButton(
                 symbol: "plus",
@@ -1078,23 +1079,24 @@ private struct DiscoveredProjectHeaderRow: View {
             .buttonStyle(.plain)
 
             #if os(macOS)
-            if isHovered {
-                HStack(spacing: 4) {
-                    SidebarRowActionButton(
-                        symbol: "pencil",
-                        label: "Pin and Edit Workspace",
-                        helpText: "Pin & Edit Workspace...",
-                        action: onPinAndEdit
-                    )
-                    SidebarRowActionButton(
-                        symbol: "pin",
-                        label: "Pin to Workspaces",
-                        helpText: "Pin to Workspaces",
-                        action: onPin
-                    )
-                }
-                .padding(.trailing, -6)
+            HStack(spacing: 4) {
+                SidebarRowActionButton(
+                    symbol: "pencil",
+                    label: "Pin and Edit Workspace",
+                    helpText: "Pin & Edit Workspace...",
+                    action: onPinAndEdit
+                )
+                SidebarRowActionButton(
+                    symbol: "pin",
+                    label: "Pin to Workspaces",
+                    helpText: "Pin to Workspaces",
+                    action: onPin
+                )
             }
+            .padding(.trailing, -6)
+            .opacity(isHovered ? 1 : 0)
+            .allowsHitTesting(isHovered)
+            .accessibilityHidden(!isHovered)
             #else
             HStack(spacing: 4) {
                 SidebarRowActionButton(

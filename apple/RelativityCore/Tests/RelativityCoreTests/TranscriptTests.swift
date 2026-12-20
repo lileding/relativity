@@ -3,6 +3,34 @@ import XCTest
 @testable import RelativityCore
 
 final class TranscriptTests: XCTestCase {
+  func testEncodedDeltaPreservesUnicodeAndIncrementalUpdates() async throws {
+    let first = ConversationTimelineEntry.message(TimelineItem(id: "1", role: .user, text: "hi"))
+    let next = ConversationTimelineEntry.message(
+      TimelineItem(id: "2", role: .assistant, text: "模型\n\"</script>\""))
+    let encoded = try await TranscriptDelta.encoded(previous: [first], current: [first, next])
+    let packet = try XCTUnwrap(
+      JSONSerialization.jsonObject(with: Data(encoded.utf8)) as? [String: Any])
+    let rows = try XCTUnwrap(packet["entries"] as? [[String: Any]])
+    XCTAssertEqual(rows.count, 1)
+    XCTAssertEqual(rows.first?["text"] as? String, "模型\n\"</script>\"")
+    XCTAssertEqual(packet["reset"] as? Bool, false)
+  }
+
+  func testFirstPaintThenBackfillPreservesRowsAndOrder() {
+    let entries = (0..<100).map {
+      ConversationTimelineEntry.message(TimelineItem(id: String($0), role: .assistant, text: "row"))
+    }
+    let first = TranscriptDelta.firstPaint(entries)
+    XCTAssertEqual(first.last, entries.last)
+    XCTAssertFalse(first.isEmpty)
+    XCTAssertLessThan(first.count, entries.count)
+    XCTAssertEqual(TranscriptDelta.firstPaint(first), first)
+    let backfill = TranscriptDelta(previous: first, current: entries)
+    XCTAssertFalse(backfill.reset)
+    XCTAssertEqual(backfill.order, entries.map(\.id))
+    XCTAssertEqual(backfill.entries.map(\.id) + first.map(\.id), entries.map(\.id))
+  }
+
   func testIncrementalTranscript() throws {
     let a = ConversationTimelineEntry.message(TimelineItem(id: "a", role: .user, text: "hi"))
     let b = ConversationTimelineEntry.message(
