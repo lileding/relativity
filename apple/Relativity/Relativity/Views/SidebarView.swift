@@ -7,8 +7,12 @@ enum SidebarScope: Sendable {
     case chatsOnly
 }
 
-private enum SidebarLayout {
+enum SidebarLayout {
+    static let capsuleInset: CGFloat = 10
     #if os(macOS)
+    // Match the native sidebar row inset inside the two glass capsules.
+    static let capsulePadding: CGFloat = 16 - capsuleInset
+    static let statusWidth: CGFloat = 16
     static let workspaceIconSize: CGFloat = 22
     static let workspaceIconSpacing: CGFloat = 8
     #else
@@ -20,6 +24,17 @@ private enum SidebarLayout {
     #endif
     static var workspaceTitleLeadingIndent: CGFloat { workspaceIconSize + workspaceIconSpacing }
 }
+
+#if os(macOS)
+private struct SidebarLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: SidebarLayout.workspaceIconSpacing) {
+            configuration.icon.frame(width: SidebarLayout.workspaceIconSize)
+            configuration.title
+        }
+    }
+}
+#endif
 
 struct SidebarView: View {
     let manager: MultiHostManager
@@ -78,6 +93,51 @@ struct SidebarView: View {
         return WorkspaceGroupingEngine.group(sessions: filteredSessions, workspaces: filteredWorkspaces)
     }
 
+    #if os(macOS)
+    private var sidebarHeader: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: SidebarLayout.workspaceIconSpacing) {
+                Image(nsImage: NSApplication.shared.applicationIconImage)
+                    .resizable()
+                    .frame(width: 28, height: 28)
+                    .frame(width: SidebarLayout.workspaceIconSize)
+                Text("Relativity").font(.title3.weight(.semibold))
+            }
+            .padding(.horizontal, SidebarLayout.capsulePadding)
+            Button(action: onNewChat) {
+                Label("New Chat", systemImage: "square.and.pencil")
+                    .labelStyle(SidebarLabelStyle())
+                    .padding(.horizontal, SidebarLayout.capsulePadding)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            HStack(spacing: SidebarLayout.workspaceIconSpacing) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(.secondary)
+                    .frame(width: SidebarLayout.workspaceIconSize)
+                TextField("Search", text: $searchText)
+                    .textFieldStyle(.plain)
+                if !searchText.isEmpty {
+                    Button {
+                        searchText = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .frame(width: SidebarLayout.statusWidth)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Clear search")
+                }
+            }
+            .padding(.horizontal, SidebarLayout.capsulePadding)
+            .frame(height: 30)
+            .relativityGlassCapsule()
+        }
+        .padding(.horizontal, SidebarLayout.capsuleInset)
+        .padding(.vertical, 10)
+    }
+    #endif
+
     var body: some View {
         let currentGrouping = grouping
         let duplicateKeys = duplicateProjectNameKeys(in: currentGrouping.discoveredProjects)
@@ -91,34 +151,7 @@ struct SidebarView: View {
                 .listStyle(.sidebar)
                 .environment(\.defaultMinListRowHeight, 28)
                 .safeAreaInset(edge: .top, spacing: 0) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        HStack(spacing: 9) {
-                            Image(nsImage: NSApplication.shared.applicationIconImage)
-                                .resizable().frame(width: 32, height: 32)
-                            Text("Relativity").font(.title3.weight(.semibold))
-                        }
-                        Button(action: onNewChat) {
-                            Label("New Chat", systemImage: "square.and.pencil")
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        HStack {
-                            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                            TextField("Search", text: $searchText)
-                                .textFieldStyle(.plain)
-                            if !searchText.isEmpty {
-                                Button { searchText = "" } label: {
-                                    Image(systemName: "xmark.circle.fill")
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("Clear search")
-                            }
-                        }
-                        .padding(.horizontal, 10).frame(height: 30)
-                        .relativityGlassCapsule()
-                    }
-                    .padding(.horizontal, 16).padding(.vertical, 10)
+                    sidebarHeader
                 }
                 .relativityAutomaticScrollEdges(.top)
                 .relativitySoftScrollEdges(.bottom)
@@ -216,7 +249,9 @@ struct SidebarView: View {
                     Text("No active chats")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                        #if os(iOS)
+                        #if os(macOS)
+                        .padding(.leading, SidebarLayout.workspaceTitleLeadingIndent)
+                        #else
                         .listRowInsets(SidebarLayout.iOSSessionRowInsets)
                         #endif
                 }
@@ -302,6 +337,7 @@ struct SidebarView: View {
                 } label: {
                     Label("Add Workspace...", systemImage: "folder.badge.plus")
                         #if os(macOS)
+                        .labelStyle(SidebarLabelStyle())
                         .font(.system(size: 13, weight: .medium))
                         #else
                         .font(.body)
@@ -360,14 +396,23 @@ struct SidebarView: View {
             childSessionRows(sessions: group.sessions)
             if group.sessions.isEmpty {
                 let isHostOnline = manager.hostStates[group.workspace.hostId]?.isConnected == true
-                Button("New Conversation") {
+                Button {
                     onNewWorkspaceSession(group.workspace)
+                } label: {
+                    #if os(macOS)
+                    Label("New Conversation", systemImage: "plus")
+                        .labelStyle(SidebarLabelStyle())
+                    #else
+                    Text("New Conversation")
+                    #endif
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .padding(.leading, SidebarLayout.workspaceTitleLeadingIndent)
                 .disabled(!isHostOnline)
-                #if os(iOS)
+                #if os(macOS)
+                .buttonStyle(.plain)
+                #else
                 .listRowInsets(SidebarLayout.iOSSessionRowInsets)
                 #endif
             }
@@ -578,6 +623,9 @@ private struct SidebarSectionHeader: View {
             }
         }
         #if os(macOS)
+        // Native section headers have different insets from the rows below.
+        .padding(.leading, 2)
+        .padding(.trailing, 10)
         .padding(.top, 8)
         #else
         .padding(.top, 2)
@@ -682,6 +730,12 @@ private struct AttentionShortcutRow: View {
     var body: some View {
         let needsApproval = item.summary.runState == .waitingApproval || item.summary.pendingApprovalCount > 0
         HStack(alignment: .center, spacing: 8) {
+            #if os(macOS)
+            Image(systemName: "bubble.left")
+                .frame(width: SidebarLayout.workspaceIconSize)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            #endif
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.summary.title)
                     #if os(macOS)
@@ -705,6 +759,9 @@ private struct AttentionShortcutRow: View {
             }
             .layoutPriority(1)
             SessionStatusGlyph(summary: item.summary)
+                #if os(macOS)
+            .frame(width: SidebarLayout.statusWidth)
+                #endif
         }
         #if os(macOS)
         .frame(minHeight: 38)
@@ -739,6 +796,7 @@ private struct SessionListRow: View {
         HStack(alignment: .center, spacing: 8) {
             #if os(macOS)
             Image(systemName: "bubble.left")
+                .frame(width: SidebarLayout.workspaceIconSize)
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
             #endif
@@ -778,17 +836,18 @@ private struct SessionListRow: View {
                 }
             }
             .layoutPriority(1)
-            #if os(iOS)
             if item.summary.runState != .idle || item.summary.pendingApprovalCount > 0 {
                 SessionStatusGlyph(summary: item.summary)
+                    #if os(macOS)
+                .frame(width: SidebarLayout.statusWidth)
+                    #endif
             } else {
+                #if os(iOS)
                 Image(systemName: "chevron.right")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.tertiary)
+                #endif
             }
-            #else
-            SessionStatusGlyph(summary: item.summary)
-            #endif
         }
         .padding(.leading, leadingIndent)
         #if os(macOS)

@@ -563,7 +563,7 @@ struct OverviewWorkspaceView: View {
                 #endif
             }
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, SidebarLayout.capsuleInset)
         .padding(.top, 6)
         .padding(.bottom, 10)
     }
@@ -575,15 +575,20 @@ struct OverviewWorkspaceView: View {
         trailing: String?
     ) -> some View {
         HStack(spacing: 8) {
-            if let symbol {
-                Image(systemName: symbol)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
-            } else if let dotColor {
-                Circle()
-                    .fill(dotColor)
-                    .frame(width: 7, height: 7)
+            Group {
+                if let symbol {
+                    Image(systemName: symbol)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                } else if let dotColor {
+                    Circle()
+                        .fill(dotColor)
+                        .frame(width: 7, height: 7)
+                }
             }
+            #if os(macOS)
+            .frame(width: SidebarLayout.workspaceIconSize)
+            #endif
 
             Text(title)
                 .font(.system(size: 13, weight: .medium))
@@ -601,8 +606,15 @@ struct OverviewWorkspaceView: View {
             Image(systemName: symbol != nil ? "chevron.right" : "chevron.up.chevron.down")
                 .font(.system(size: 10, weight: .semibold))
                 .foregroundStyle(.tertiary)
+                #if os(macOS)
+            .frame(width: SidebarLayout.statusWidth)
+                #endif
         }
+        #if os(macOS)
+        .padding(.horizontal, SidebarLayout.capsulePadding)
+        #else
         .padding(.horizontal, 12)
+        #endif
         .frame(maxWidth: .infinity, minHeight: 36)
         .relativityGlassCapsule(interactive: true)
         .shadow(color: .black.opacity(0.08), radius: 8, x: 0, y: 2)
