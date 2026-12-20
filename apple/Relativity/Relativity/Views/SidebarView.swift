@@ -945,14 +945,15 @@ private struct WorkspaceHeaderRow: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(group.workspace.displayName)
                             #if os(macOS)
-                            .font(.system(size: 13 * sidebarScale, weight: .medium))
-                            .foregroundStyle(isHostOnline ? .primary : .secondary)
+                        .font(.system(size: 13 * sidebarScale, weight: .medium))
+                        .foregroundStyle(isHostOnline ? .primary : .secondary)
+                        .truncationMode(.tail)
                             #else
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(isHostOnline ? Color.primary : Color.primary.opacity(0.84))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(isHostOnline ? Color.primary : Color.primary.opacity(0.84))
+                        .truncationMode(.middle)
                             #endif
                             .lineLimit(1)
-                            .truncationMode(.middle)
                             .multilineTextAlignment(.leading)
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1113,12 +1114,12 @@ private struct DiscoveredProjectHeaderRow: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(title)
                             #if os(macOS)
-                            .font(.system(size: 13 * sidebarScale, weight: .medium))
-                            .lineLimit(1)
-                            .truncationMode(.middle)
+                        .font(.system(size: 13 * sidebarScale, weight: .medium))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                             #else
-                            .font(.system(size: 15.5, weight: .semibold))
-                            .lineLimit(nil)
+                        .font(.system(size: 15.5, weight: .semibold))
+                        .lineLimit(nil)
                             #endif
                             .multilineTextAlignment(.leading)
                             .fixedSize(horizontal: false, vertical: true)
