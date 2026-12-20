@@ -339,6 +339,7 @@ function restore(position) {
     lastAnchor = anchor()
 }
 window.addEventListener('resize', () => restore(lastAnchor))
+document.fonts.addEventListener('loadingdone', () => restore(lastAnchor))
 main.addEventListener('toggle', event => {
     if (event.target.tagName === 'DETAILS' && !pinned) lastAnchor = anchor()
 },true)
@@ -361,6 +362,7 @@ window.transcript = {
         }
         if (packet.bottomInset !== undefined) document.body.style.paddingBottom = packet.bottomInset + 'px'
         if (packet.dark !== undefined) document.documentElement.classList.toggle('dark', packet.dark)
+        if (packet.mobile !== undefined) document.documentElement.classList.toggle('mobile', packet.mobile)
         if (packet.scale) document.documentElement.style.fontSize = 15*packet.scale+'px'
         const onlineChanged = packet.online !== undefined && online !== packet.online
         if (onlineChanged) {
@@ -416,7 +418,7 @@ window.transcript = {
             position = {node:rows.get(packet.anchor), y:packet.offset}
         }
         if (packet.scrollToBottom) pin(true)
-        if (packet.reset || packet.scrollToBottom) following = !!packet.touchScrolling
+        if (packet.reset || packet.scrollToBottom) following = !!packet.mobile
         restore(position)
         // A short page (often one collapsed tool run) cannot produce a scroll event.
         if (online && pinned && hasOlder && !hasNewer && main.childElementCount &&

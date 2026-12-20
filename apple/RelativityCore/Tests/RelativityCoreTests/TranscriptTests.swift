@@ -69,10 +69,33 @@ final class TranscriptTests: XCTestCase {
 }
 
 #if os(macOS) || os(iOS)
+  import CoreText
   import SwiftUI
   import WebKit
 
   extension TranscriptTests {
+    func testComposerUsesBundledMonoAndChineseFallback() throws {
+      let page = try XCTUnwrap(TranscriptResources.page)
+      let directory = page.deletingLastPathComponent()
+      let license = try String(
+        contentsOf: directory.appendingPathComponent("GoogleSansCode-OFL.txt"), encoding: .utf8)
+      XCTAssertTrue(license.contains("SIL OPEN FONT LICENSE"))
+      for size: CGFloat in [14, 18, 24] {
+        let font = ConversationFont.composer(size: size)
+        XCTAssertEqual(CTFontCopyPostScriptName(font) as String, "GoogleSansCode-Regular")
+        XCTAssertEqual(CTFontGetSize(font), size)
+        let chinese = CTFontCreateForString(font, "中" as CFString, CFRange(location: 0, length: 1))
+        XCTAssertEqual(CTFontCopyPostScriptName(chinese) as String, "PingFangSC-Regular")
+        let narrow = CTLineCreateWithAttributedString(
+          NSAttributedString(string: "iiii", attributes: [.font: font]))
+        let wide = CTLineCreateWithAttributedString(
+          NSAttributedString(string: "WWWW", attributes: [.font: font]))
+        XCTAssertEqual(
+          CTLineGetTypographicBounds(narrow, nil, nil, nil),
+          CTLineGetTypographicBounds(wide, nil, nil, nil), accuracy: 0.01)
+      }
+    }
+
     @MainActor
     func testWebKitRoundTrip() async throws {
       #if os(macOS)
@@ -109,6 +132,13 @@ final class TranscriptTests: XCTestCase {
             let icon = try await web.evaluateJavaScript(
               "document.querySelector('button[aria-label=Copy]')?.textContent === ''")
             XCTAssertEqual(icon as? Bool, true)
+            let loaded = try await web.callAsyncJavaScript(
+              """
+              const faces = await document.fonts.load('18px "Google Sans Code"', 'vm_fault')
+              return faces.length > 0 && faces.every(face => face.status === 'loaded') &&
+                getComputedStyle(document.querySelector("strong")).fontFamily.includes("Google Sans Code")
+              """, arguments: [:], in: nil, contentWorld: .page)
+            XCTAssertEqual(loaded as? Bool, true)
             let result = try await web.evaluateJavaScript(
               """
               window.transcript.apply({topInset:52,bottomInset:120,hasOlder:false,entries:[{id:'old',role:'assistant',

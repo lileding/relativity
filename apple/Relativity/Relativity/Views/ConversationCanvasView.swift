@@ -26,7 +26,8 @@ struct ConversationCanvasView: View {
     @Environment(MobileDrafts.self) private var drafts
     private var draft: ComposerDraft { drafts[scopedId] }
     @Environment(\.openURL) private var openURL
-    @ScaledMetric(relativeTo: .body) private var fontScale: CGFloat = 16.0 / 15.0
+    @ScaledMetric(relativeTo: .body) private var bodySize: CGFloat = 18
+    private var fontScale: CGFloat { bodySize / 15 }
     #endif
 
     @State private var composerHeight: CGFloat = 0

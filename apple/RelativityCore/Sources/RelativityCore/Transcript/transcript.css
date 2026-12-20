@@ -1,3 +1,8 @@
+@font-face {
+    font-family: "Google Sans Code";
+    src: url("GoogleSansCode.ttf") format("truetype");
+    font-weight: 300 800;
+}
 :root {
     color-scheme: light;
     background: #fff; --ink: #212123;
@@ -8,7 +13,16 @@
     --accent: #1459bf;
     --keyword: #8825a9;
     --literal: #9a4016;
-    font: 15px/1.55 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+    font: 15px/1.55 "Google Sans Code", "PingFang SC", ui-monospace, monospace;
+    font-variant-ligatures: none;
+    font-kerning: none;
+    --code-size: .875rem;
+    --detail-size: .88rem;
+}
+:root.mobile {
+    line-height: 1.65;
+    --code-size: calc(17rem / 18);
+    --detail-size: calc(16rem / 18);
 }
 :root.dark {
     color-scheme: dark;
@@ -47,7 +61,8 @@ a { color: var(--accent); }
 blockquote { padding-left: 1em; border-left: 3px solid var(--line); color: var(--muted); }
 figure, .table, details details { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
 figcaption { display: flex; align-items: center; justify-content: space-between; padding: 6px 12px; border-bottom: 1px solid var(--line); }
-code, pre { font: .875rem/1.55 ui-monospace, "SF Mono", Menlo, monospace; }
+code, pre { font-family: inherit; font-size: var(--code-size); line-height: 1.55; }
+.mobile :not(pre) > code { font-size: 1rem; line-height: inherit; }
 code { background: var(--panel); border-radius: 4px; padding: 1px 3px; }
 pre { margin: 0; padding: 10px 14px; overflow-x: auto; tab-size: 4; }
 pre code { padding: 0; background: none; }
@@ -60,7 +75,7 @@ pre code { padding: 0; background: none; }
 .table { overflow-x: auto; }
 table { border-collapse: collapse; width: 100%; }
 td, th { padding: 6px 12px; border: 1px solid var(--line); min-width: 4em; }
-button, summary, figcaption, .system, .activity { color: var(--muted); font-size: .88rem; }
+button, summary, figcaption, .system, .activity { color: var(--muted); font-size: var(--detail-size); }
 button, summary { cursor: pointer; }
 button { font-family: inherit; border: 0; background: transparent; padding: 3px 6px; border-radius: 6px; }
 button svg {
@@ -80,7 +95,7 @@ details details summary { padding: 6px 12px; }
 .question p { margin: 0; font-weight: 600; white-space: pre-wrap; }
 .activity button { border: 1px solid var(--line); padding: 6px 12px; color: var(--accent); }
 @media (max-width: 600px) { main { padding: 14px 16px; } }
-footer:not(:empty) { max-width: 800px; padding: 0 24px 12px; margin: auto; font-size: .88rem; color: var(--muted); }
+footer:not(:empty) { max-width: 800px; padding: 0 24px 12px; margin: auto; font-size: var(--detail-size); color: var(--muted); }
 @media (prefers-contrast: more) { :root { --muted: var(--ink); --line: currentColor; } }
 @media (any-pointer: coarse) {
     html { -webkit-text-size-adjust: 100%; }

@@ -266,7 +266,7 @@
             guard generation == version && !Task.isCancelled else { return }
             var packet: [String: Any] = [:]
             #if os(iOS)
-              packet["touchScrolling"] = true
+              packet["mobile"] = true
             #endif
             packet["hasOlder"] = !partial && snapshot.hasOlder
             packet["hasNewer"] = snapshot.hasNewer

@@ -24,6 +24,13 @@ test('isolated transcript: rendering, incremental updates, scrolling and actions
   const first = { id: 'msg:a', role: 'assistant', text: '## Review\n\n|a|b|\n|---|---|\n|x\\|y|z|\n\n```c\nint x = 0;\n```\n<img src=x onerror=alert(1)> [bad](javascript:alert(1)) ![external](https://example.org/x)' }
   const second = { id: 'msg:b', role: 'assistant', text: 'stream' }
   await apply({reset:true, entries:[first, second], online:true, scale:1, dark:false})
+  const typography = () => page.evaluate(() => {
+    const size = selector => parseFloat(getComputedStyle(document.querySelector(selector)).fontSize)
+    const style = getComputedStyle(document.querySelector('.assistant'))
+    return [size('.assistant'), size('pre code'), style.fontFamily.includes('Google Sans Code'),
+      style.fontFamily.includes('PingFang SC'), style.fontVariantLigatures]
+  })
+  assert.deepEqual(await typography(), [15, 13.125, true, true, 'none'])
   assert.equal(await page.locator('td').first().textContent(), 'x|y')
   assert.equal(await page.locator('img, a, script:not([src])').count(), 0)
   assert.equal(await page.locator('pre code span').count() > 0, true)
@@ -31,6 +38,7 @@ test('isolated transcript: rendering, incremental updates, scrolling and actions
   assert.equal(await page.evaluate(() => events.some(e => e.action === 'copyCode' && e.text.trim() === 'int x = 0;')), true)
   await page.evaluate(() => window.firstNode = document.querySelector('pre'))
   await apply({entries:[{...second,text:'done'}],dark:true,scale:1.4})
+  assert.deepEqual(await typography(), [21, 18.375, true, true, 'none'])
   assert.equal(await page.evaluate(() => firstNode === document.querySelector('pre')), true)
   assert.equal(await page.locator('main').innerText().then(s => s.includes('done')),true)
   await apply({entries:[],remove:['msg:b']})
@@ -60,12 +68,12 @@ test('isolated transcript: rendering, incremental updates, scrolling and actions
   assert.equal(await page.locator('.question button, .question li').count(),0)
 
   const history = Array.from({length:50},(_,i)=>({...second,id:'history'+i,text:'Row '+i}))
-  await apply({reset:true,entries:history,topInset:110,bottomInset:140,touchScrolling:true})
+  await apply({reset:true,entries:history,topInset:110,bottomInset:140,mobile:true})
   const lastBottom = () => page.evaluate(() => innerHeight-document.querySelector('main').lastChild.getBoundingClientRect().bottom)
   assert.ok(await lastBottom() >= 140)
   await apply({bottomInset:230})
   assert.ok(await lastBottom() >= 230)
-  await apply({reset:true,entries:history,anchor:'history20',offset:100,touchScrolling:true,topInset:110,bottomInset:140})
+  await apply({reset:true,entries:history,anchor:'history20',offset:100,mobile:true,topInset:110,bottomInset:140})
   const savedTop = () => page.locator('[data-id="history20"]').evaluate(row=>row.getBoundingClientRect().top)
   assert.ok(Math.abs(await savedTop()-100)<1)
   // WebKit may restore an old scroll offset just after attaching the page.
@@ -117,7 +125,7 @@ test('isolated transcript: rendering, incremental updates, scrolling and actions
   assert.ok(await page.evaluate(() => target.isConnected), 'preserve the joined activity')
   assert.ok(Math.abs(await top()-runTop)<1)
   assert.equal(await page.locator('details details[open]').count(),1)
-  await apply({reset:true,entries:bubbles,hasOlder:true,touchScrolling:true})
+  await apply({reset:true,entries:bubbles,hasOlder:true,mobile:true})
   await page.evaluate(() => { window.events=[]; window.scrollTo(0,0) })
   await page.waitForTimeout(150)
   assert.ok(await page.evaluate(() => scrollY > 0 && !events.some(e=>e.action==='older')))
@@ -142,16 +150,23 @@ test('touch transcript keeps controls tappable and isolates wide content', async
   const apply = packet => page.evaluate(message => window.transcript.apply(message), packet)
   const table = '| Left | Centre | Right |\n| :--- | :---: | ---: |\n| primary \\| alternate | ' + '多行内容'.repeat(15) + ' | 42 |'
   const text = table + '\n\n```swift\n' + 'let value = 42; '.repeat(18) + '\n```'
-  await apply({ reset:true, dark:true, online:true, entries:[
-    {role:'assistant', id:'msg:a', text},
+  await apply({ reset:true, dark:true, online:true, mobile:true, scale:18/15, entries:[
+    {role:'assistant', id:'msg:a', text:text+'\n\n中文 `vm_fault`'},
     {role:'activity', id:'run:a', steps:[{id:'s1', title:'Read file', text:'ok', status:'completed', path:'a', diff:true}]},
     {role:'question', id:'ask:1', text:'Continue?'}
   ]})
+  const mobileSizes = () => page.evaluate(() => {
+    const style = selector => getComputedStyle(document.querySelector(selector))
+    return ['.assistant', 'p code', 'pre code', '.activity'].map(s => +parseFloat(style(s).fontSize).toFixed(2))
+      .concat(parseFloat(style('.assistant').lineHeight))
+  })
+  assert.deepEqual(await mobileSizes(), [18, 18, 17, 16, 29.7])
   assert.deepEqual(await page.locator('td').evaluateAll(cells => cells.map(c => c.align)), ['left','center','right'])
   assert.equal(await page.locator('td').first().textContent(), 'primary | alternate')
   const height = async () => (await page.locator('tr').last().boundingBox()).height
   const before = await height()
   await apply({scale:1.4})
+  assert.deepEqual(await mobileSizes(), [21, 21, 19.83, 18.67, 34.65])
   assert.ok(await height() > before)
   await page.locator('summary').first().tap()
   await page.locator('details details summary').tap()

@@ -42,6 +42,7 @@ struct ComposerBarView: View {
     @Bindable var draft: ComposerDraft
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @ScaledMetric(relativeTo: .body) private var editorSize: CGFloat = 18
     @State private var showModels = false
     @FocusState private var editorFocused: Bool
     #endif
@@ -69,9 +70,12 @@ struct ComposerBarView: View {
     }
 
     private var placeholderText: String {
-        isRunning
-            ? "Steer current turn..."
-            : "Message \(summary?.harnessId ?? "agent") (type / for commands)..."
+        if isRunning { return "Steer current turn..." }
+        let prompt = "Message \(summary?.harnessId ?? "agent")"
+        #if os(iOS)
+        if sizeClass == .compact { return "\(prompt) · / commands" }
+        #endif
+        return "\(prompt) (type / for commands)..."
     }
 
     private var commands: [AvailableCommand] {
@@ -312,7 +316,7 @@ struct ComposerBarView: View {
             prompt: Text(placeholderText),
             axis: .vertical
         )
-        .font(.body)
+        .font(Font(ConversationFont.composer(size: editorSize)))
         .textFieldStyle(.plain)
         .focused($editorFocused)
         .padding(.horizontal, 6)
@@ -1110,7 +1114,7 @@ private struct AutoGrowingMacTextView: NSViewRepresentable {
         textView.isRichText = false
         textView.importsGraphics = false
         textView.allowsUndo = true
-        textView.font = .systemFont(ofSize: fontSize)
+        textView.font = ConversationFont.composer(size: fontSize) as NSFont
         textView.textColor = .labelColor
         textView.insertionPointColor = .labelColor
         textView.placeholderText = placeholder
@@ -1144,7 +1148,7 @@ private struct AutoGrowingMacTextView: NSViewRepresentable {
             textView.placeholderText = placeholder
         }
         if abs((textView.font?.pointSize ?? 14) - fontSize) > 0.1 {
-            textView.font = .systemFont(ofSize: fontSize)
+            textView.font = ConversationFont.composer(size: fontSize) as NSFont
             textView.needsDisplay = true
         }
         if textView.string != text && !textView.hasMarkedText() {
