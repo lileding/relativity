@@ -45,6 +45,47 @@ private struct SidebarRow: Identifiable {
     var id: SidebarSelection { SidebarSelection(session: item.id, source: source) }
 }
 
+private struct HarnessIcon: View {
+    let id: String
+
+    var body: some View {
+        switch id {
+        case "codex":
+            Image("Codex").resizable().scaledToFit()
+        case "agy":
+            Canvas { context, size in
+                context.scaleBy(x: size.width / 24, y: size.height / 24)
+                var path = Path()
+                path.move(to: .init(x: 0.7, y: 20))
+                path.addCurve(
+                    to: .init(x: 12, y: 3), control1: .init(x: 5.6, y: 18), control2: .init(x: 7.2, y: 3))
+                path.addCurve(
+                    to: .init(x: 23.3, y: 20), control1: .init(x: 16.8, y: 3), control2: .init(x: 18.4, y: 18))
+                path.addCurve(
+                    to: .init(x: 13.2, y: 11.7), control1: .init(x: 18.4, y: 21), control2: .init(x: 15.5, y: 15.3))
+                path.addQuadCurve(to: .init(x: 10.8, y: 11.7), control: .init(x: 12, y: 9.7))
+                path.addCurve(
+                    to: .init(x: 0.7, y: 20), control1: .init(x: 8.5, y: 15.3), control2: .init(x: 5.6, y: 21))
+                context.fill(path, with: .foreground)
+            }
+        case "claude":
+            Canvas { context, size in
+                context.translateBy(x: size.width / 2, y: size.height / 2)
+                context.scaleBy(x: size.width / 24, y: size.height / 24)
+                context.rotate(by: .degrees(9))
+                for index in 0..<6 {
+                    let length: CGFloat = index.isMultiple(of: 3) ? 21 : 19
+                    let ray = CGRect(x: -1.3, y: -length / 2, width: 2.6, height: length)
+                    context.fill(Path(roundedRect: ray, cornerRadius: 1.3), with: .foreground)
+                    context.rotate(by: .degrees(30))
+                }
+            }
+        default:
+            Image(systemName: "bubble.left").resizable().scaledToFit()
+        }
+    }
+}
+
 // Keep native keyboard selection, but draw only the inset highlight for each row.
 private struct SidebarHighlightStyle: NSViewRepresentable {
     final class Marker: NSView {
@@ -79,6 +120,7 @@ struct SidebarView: View {
     var onOpenHostWindow: ((String) -> Void)? = nil
 
     @Environment(\.relativityFontScale) private var scale
+    @Environment(\.colorScheme) private var colorScheme
     @AppStorage("relativity.sidebar.pinned") private var pinnedData = Data()
     @AppStorage("relativity.sidebar.showPinned") private var showPinned = true
     @AppStorage("relativity.sidebar.showRecent") private var showRecent = true
@@ -317,26 +359,44 @@ struct SidebarView: View {
         }
     }
 
+    private func iconColor(_ host: HostProfile?) -> Color {
+        guard let host else { return .secondary }
+        let color: Color =
+            switch (colorScheme, host.accentColor) {
+            case (.light, .blue): Color(red: 0, green: 0.43, blue: 0.75)
+            case (.light, .purple): Color(red: 0.56, green: 0.27, blue: 0.78)
+            case (.dark, .blue): Color(red: 0.40, green: 0.74, blue: 1)
+            case (.dark, .purple): Color(red: 0.80, green: 0.60, blue: 1)
+            case (.dark, .indigo): Color(red: 0.62, green: 0.60, blue: 1)
+            default: host.accentColor.swiftUIColor
+            }
+        return color.opacity(manager.hostStates[host.id]?.isConnected == true ? 1 : 0.55)
+    }
+
     private func conversation(_ row: SidebarRow, selected: Bool) -> some View {
         let item = row.item
-        let source = row.source
-        let approval = source == .approval
+        let approval = row.source == .approval
         let pinned = pins.contains(item.id)
         let online = manager.hostStates[item.hostId]?.isConnected == true
-        let symbol = approval ? "hand.raised.fill" : source == .pinned ? "pin.fill" : "bubble.left"
+        let host = manager.host(for: item.hostId)
+        let harnessID = item.summary.harnessId
+        let harnesses = manager.hostInfos[item.hostId]?.harnesses
+        let harness = harnesses?.first { $0.id == harnessID }?.name ?? harnessID
+        let origin = "\(harness) · \(host?.displayName ?? item.hostId)"
+        let size = min(17 * scale, SidebarLayout.workspaceIconSize)
         return HStack(spacing: SidebarLayout.workspaceIconSpacing) {
-            Image(systemName: symbol)
-                .rotationEffect(.degrees(source == .pinned ? 42 : 0))
-                .foregroundStyle(approval ? Color.orange : Color.primary.opacity(0.65))
+            HarnessIcon(id: harnessID)
+                .foregroundStyle(iconColor(host))
+                .frame(width: size, height: size)
                 .frame(width: SidebarLayout.workspaceIconSize)
-                .accessibilityHidden(true)
+                .accessibilityLabel(origin)
             Text(item.summary.title)
                 .font(sidebarFont)
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            if !approval && (item.summary.runState != .idle || item.summary.pendingApprovalCount > 0) {
-                SessionStatusGlyph(summary: item.summary)
+            if approval || item.summary.runState != .idle || item.summary.pendingApprovalCount > 0 {
+                SessionStatusGlyph(summary: item.summary, needsApproval: approval)
                     .frame(width: SidebarLayout.statusWidth)
             }
         }
@@ -352,7 +412,7 @@ struct SidebarView: View {
             }
         }
         .contentShape(Rectangle())
-        .help(item.summary.title)
+        .help("\(item.summary.title)\n\(origin)")
         .tag(row.id)
         .contextMenu {
             Button {
@@ -376,7 +436,7 @@ struct SidebarView: View {
             let online = manager.hostStates[workspace.hostId]?.isConnected == true
             projectHeader(
                 id: group.id, title: workspace.displayName, hostID: workspace.hostId,
-                symbol: workspace.icon, color: workspace.accentColor.swiftUIColor,
+                symbol: workspace.icon,
                 path: workspace.primaryPath,
                 enabled: online, action: { onNewWorkspaceSession(workspace) }
             )
@@ -403,7 +463,7 @@ struct SidebarView: View {
         ForEach(groups.discoveredProjects) { project in
             projectHeader(
                 id: project.id, title: project.displayName, hostID: project.hostId,
-                symbol: "folder.fill", color: .cyan, path: nil
+                symbol: "folder.fill", path: nil
             )
             .contextMenu {
                 if let onOpenHostWindow { Button("Open Host Window") { onOpenHostWindow(project.hostId) } }
@@ -415,12 +475,12 @@ struct SidebarView: View {
     }
 
     private func projectHeader(
-        id: String, title: String, hostID: String, symbol: String, color: Color,
+        id: String, title: String, hostID: String, symbol: String,
         path: String?, enabled: Bool = true, action: (() -> Void)? = nil
     ) -> some View {
         let open = expanded.contains(id)
-        let host = manager.host(for: hostID)?.displayName
-        let tooltip = [title, host, path].compactMap { $0 }.joined(separator: "\n")
+        let host = manager.host(for: hostID)
+        let tooltip = [title, host?.displayName, path].compactMap { $0 }.joined(separator: "\n")
         let hovered = hoveredProject == id
         return Button {
             if open { expanded.remove(id) } else { expanded.insert(id) }
@@ -428,7 +488,7 @@ struct SidebarView: View {
             HStack(spacing: SidebarLayout.workspaceIconSpacing) {
                 Image(systemName: symbol)
                     .font(.system(size: 17))
-                    .foregroundStyle(manager.hostStates[hostID]?.isConnected == true ? color : .secondary)
+                    .foregroundStyle(iconColor(host))
                     .frame(width: SidebarLayout.workspaceIconSize)
                 Text(title)
                     .font(sidebarFont)
@@ -1204,9 +1264,10 @@ private struct DiscoveredProjectHeaderRow: View {
 
 private struct SessionStatusGlyph: View {
     let summary: SessionSummary
+    var needsApproval = false
 
     var body: some View {
-        if summary.pendingApprovalCount > 0 || summary.runState == .waitingApproval {
+        if needsApproval || summary.pendingApprovalCount > 0 || summary.runState == .waitingApproval {
             Image(systemName: "hand.raised.fill")
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(.orange)
