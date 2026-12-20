@@ -182,7 +182,7 @@ test('touch transcript keeps controls tappable and isolates wide content', async
   }
 })
 
-test('session images, downloads and scroll bridge traffic', async t => {
+test('session images, file previews and scroll bridge traffic', async t => {
   const browser = await chromium.launch({
     executablePath: process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
     chromiumSandbox: true,
@@ -210,7 +210,7 @@ test('session images, downloads and scroll bridge traffic', async t => {
   assert.deepEqual(await page.evaluate(()=>events.filter(e=>e.action==='thumbnail').map(e=>[e.id,e.path])),[['149','/Users/example/work/My Screenshot.png']])
   assert.equal(await page.locator('a, img[src^="http"]').count(),0)
   await page.getByText('archive',{exact:true}).click()
-  assert.ok(await page.evaluate(()=>events.some(e=>e.action==='download'&&e.path==='shots.zip'&&e.id==='149')))
+  assert.ok(await page.evaluate(()=>events.some(e=>e.action==='preview'&&e.path==='shots.zip'&&e.id==='149')))
   await page.locator('article:last-child img').click()
   assert.ok(await page.evaluate(()=>events.some(e=>e.action==='preview'&&e.id==='149')))
   const count=await page.evaluate(async()=>{
@@ -233,7 +233,7 @@ test('session images, downloads and scroll bridge traffic', async t => {
   await page.locator('article.user img').last().click()
   assert.ok(await page.evaluate(()=>events.some(e=>e.action==='preview'&&e.id==='c'&&e.path==='image-1.png')))
   await page.getByText('metrics',{exact:true}).click()
-  assert.ok(await page.evaluate(()=>events.some(e=>e.action==='download'&&e.path==='metrics.json')))
+  assert.ok(await page.evaluate(()=>events.some(e=>e.action==='preview'&&e.path==='metrics.json')))
 })
 
 test('HTML links open an isolated preview only after a click', async t => {
@@ -265,6 +265,50 @@ test('HTML links open an isolated preview only after a click', async t => {
     {action:'preview',id:'a',path:file},{action:'preview',id:'a',path:'My Page.HTM'},
     {action:'openLink',url:'https://example.org/a.html'}
   ])
+})
+
+test('file links in tables keep anchors separate and never load files before a click', async t => {
+  const browser = await chromium.launch({
+    executablePath: process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    chromiumSandbox: true,
+  })
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 375, height: 640 }, isMobile: true, hasTouch: true })
+  await page.addInitScript(() => {
+    window.events = []
+    window.webkit = {messageHandlers:{transcript:{postMessage:event => events.push(event)}}}
+  })
+  const root = '/home/lileding/projects/dfly-drm/sys/dev/drm/compat-linux/'
+  const base = path.join(__dirname, '../RelativityCore/Sources/RelativityCore/Transcript')
+  await page.goto(pathToFileURL(path.join(base, 'index.html')).href)
+  const text = '| 文件 | 改动 |\n| --- | --- |\n| [linux_fence-array.c]('+root+'linux_fence-array.c#L119) | ANY |\n' +
+    '| [linux_fence.c]('+root+'linux_fence.c#L73-L89) | sleep |\n\n' +
+    '[build](Makefile) [binary](a%20%23b(1).bin "Binary") [pdf](demo.pdf) [unknown][a]\n\n[a]: plan.dat\n\n' +
+    '[unsafe](%2e%2e/file) [bad](javascript:alert) [file](file:///tmp/a) [site](https://example.org/p#L9) https://example.org/docs\n\n`[code](a.c)`'
+  await page.evaluate(text => window.transcript.apply({reset:true,online:true,mobile:true,
+    entries:[{role:'assistant',id:'msg:1',messageID:'1',text}]}), text)
+  assert.equal(await page.locator('td .attachment').count(), 2)
+  assert.equal(await page.locator('article').innerText().then(s => s.includes('/home/')), false)
+  assert.equal(await page.locator('.attachment').count(), 6)
+  assert.equal(await page.locator('a').count(), 2)
+  assert.equal(await page.evaluate(()=>events.some(e=>e.action==='preview')), false)
+  for (const button of await page.locator('.attachment').all()) await button.tap()
+  assert.deepEqual(await page.evaluate(()=>events.filter(e=>e.action==='preview').map(e=>[e.path,e.line??null])), [
+    [root+'linux_fence-array.c',119],[root+'linux_fence.c',73],['Makefile',null],
+    ['a #b(1).bin',null],['demo.pdf',null],['plan.dat',null]
+  ])
+  await page.evaluate(()=>window.transcript.apply({reset:true,online:true,entries:[
+    {role:'user',id:'msg:u',messageID:'u',text:'[source](lib/foo.rs#L9) https://example.org'}
+  ]}))
+  await page.locator('.user .attachment').tap()
+  assert.ok(await page.evaluate(()=>events.some(e=>e.action==='preview'&&e.id==='u'&&e.path==='lib/foo.rs'&&e.line===9)))
+  await page.goto(pathToFileURL(path.join(base, 'source.html')).href)
+  await page.evaluate(()=>showSource('int a;\n'.repeat(118)+'int target = 0;\n<script>window.injected=1</script>\n'+'// end\n'.repeat(30),'c',119))
+  assert.equal(await page.evaluate(()=>window.injected), undefined)
+  assert.ok(await page.locator('code .hljs-type, code .hljs-keyword').count() > 0)
+  assert.equal(await page.locator('#target').textContent(), '119')
+  assert.ok(await page.evaluate(()=>scrollY > 0 && document.querySelector('#target').getBoundingClientRect().top > 0))
+  assert.ok((await page.locator('code').textContent()).includes('<script>window.injected=1</script>'))
 })
 
 test('continuous history: prefetch, collapsed pages, reverse and lazy detail', async t => {

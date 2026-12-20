@@ -1,4 +1,5 @@
 use base64::{engine::general_purpose::STANDARD, Engine};
+use pulldown_cmark::{Event, Options, Parser, Tag};
 use rustix::fs::{open, openat, Mode, OFlags};
 use serde_json::{json, Value};
 use std::fs::File;
@@ -102,19 +103,12 @@ pub(crate) fn input_bytes(block: &Value) -> Option<(&'static str, Vec<u8>)> {
 }
 
 fn references(text: &str, path: &str) -> bool {
-    text.match_indices("](").any(|(index, _)| {
-        let tail = &text[index + 2..];
-        let Some(end) = tail.find(['\r', '\n', ')']) else {
+    Parser::new_ext(text, Options::ENABLE_TABLES).any(|event| {
+        let Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) = event else {
             return false;
         };
-        if tail.as_bytes()[end] != b')' {
-            return false;
-        }
-        let destination = tail[..end].trim();
-        let destination = destination
-            .strip_prefix('<')
-            .and_then(|s| s.strip_suffix('>'))
-            .unwrap_or(destination);
+        // Split before decoding so a literal %23 in a filename stays part of the path.
+        let destination = dest_url.split(['#', '?']).next().unwrap_or_default();
         percent_encoding::percent_decode_str(destination)
             .decode_utf8()
             .is_ok_and(|s| s == path)
@@ -135,29 +129,6 @@ pub(crate) fn chunk(
         return Err(AttachmentError::Invalid);
     }
     let requested = Path::new(path);
-    let extension = requested
-        .extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    if !matches!(
-        extension.as_str(),
-        "png"
-            | "jpg"
-            | "jpeg"
-            | "webp"
-            | "gif"
-            | "zip"
-            | "pdf"
-            | "txt"
-            | "md"
-            | "csv"
-            | "json"
-            | "html"
-            | "htm"
-    ) {
-        return Err(AttachmentError::Invalid);
-    }
     let relative = if requested.is_absolute() {
         requested
             .strip_prefix(root)
@@ -235,13 +206,48 @@ mod tests {
         assert!(chunk(root, "plain a b.png", "a b.png", 0).is_err());
         assert!(chunk(root, &text, "a b.png", 8).is_err());
         std::fs::write(root.join("key"), b"private").unwrap();
-        assert!(chunk(root, "[key](key)", "key", 0).is_err());
+        assert!(chunk(root, "[other](other)", "key", 0).is_err());
         assert!(chunk(root, "[x](../a.png)", "../a.png", 0).is_err());
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(&file, root.join("other.png")).unwrap();
             assert!(chunk(root, "[x](other.png)", "other.png", 0).is_err());
         }
+    }
+
+    #[test]
+    fn file_links_resolve_fragments_without_changing_the_original_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let bytes = b"\x00\xff\r\n";
+        for (name, link) in [
+            (
+                "linux_fence-array.c",
+                "[linux_fence-array.c](linux_fence-array.c#L119)",
+            ),
+            ("linux_fence.c", "[linux_fence.c](linux_fence.c#L73-L89)"),
+            ("Makefile", "[Build](Makefile)"),
+            ("a #b(1).bin", "[binary](a%20%23b(1).bin \"Binary\")"),
+            ("a#L5", "[data](a%23L5)"),
+            ("plan.dat", "[artifact][a]\n\n[a]: plan.dat"),
+        ] {
+            let file = root.join(name);
+            std::fs::write(&file, bytes).unwrap();
+            let result = chunk(root, link, name, 0).unwrap();
+            assert_eq!(result["data"], STANDARD.encode(bytes));
+            assert!(chunk(root, link, "other", 0).is_err());
+        }
+        assert!(chunk(root, "`[sample](Makefile)`", "Makefile", 0).is_err());
+        let source = root.join("linux_fence.c");
+        let full = source.to_str().unwrap();
+        let table = format!("| [linux_fence.c]({full}#L73) | change |");
+        assert_eq!(chunk(root, &table, full, 0).unwrap()["total"], 4);
+        assert!(chunk(root, "[x](a%23L5)", "a", 0).is_err());
+        assert!(chunk(root, "[x](Makefile.bak#L5)", "Makefile", 0).is_err());
+        std::fs::write(root.join(".env"), bytes).unwrap();
+        assert!(chunk(root, "[x](.env#L1)", ".env", 0).is_err());
+        assert!(chunk(root, "[x](../Makefile#L1)", "../Makefile", 0).is_err());
+        assert!(chunk(root, "[x](https://host/Makefile)", "Makefile", 0).is_err());
     }
 
     #[test]

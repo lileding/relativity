@@ -74,6 +74,28 @@ final class TranscriptTests: XCTestCase {
   import WebKit
 
   extension TranscriptTests {
+    func testFilePreviewPreservesOriginalForSharingAndExport() async throws {
+      let bytes = Data("int x;\r\n".utf8)
+      let file = try await TranscriptFile(path: "/project/src/linux_fence.c", data: bytes, line: 73)
+      XCTAssertEqual(file.name, "linux_fence.c")
+      XCTAssertEqual(file.line, 73)
+      XCTAssertEqual(file.url.lastPathComponent, file.name)
+      XCTAssertEqual(try Data(contentsOf: file.url), bytes)
+      XCTAssertEqual(file.data, bytes)
+      guard case .source(let text) = file.content else { return XCTFail("Expected source") }
+      XCTAssertEqual(text, "int x;\r\n")
+      for name in ["blob.any", "bad.png", "bad.pdf"] {
+        let bytes = Data([0, 255, 43, 10])
+        let file = try await TranscriptFile(path: name, data: bytes)
+        guard case .unavailable = file.content else { return XCTFail("Expected fallback") }
+        XCTAssertEqual(try Data(contentsOf: file.url), bytes)
+        XCTAssertEqual(file.data, bytes)
+      }
+      let html = try await TranscriptFile(
+        path: "Design.HTM", data: Data("<button>OK</button>".utf8))
+      guard case .html = html.content else { return XCTFail("Expected isolated HTML") }
+    }
+
     func testComposerUsesBundledMonoAndChineseFallback() throws {
       let page = try XCTUnwrap(TranscriptResources.page)
       let directory = page.deletingLastPathComponent()

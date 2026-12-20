@@ -1,3 +1,4 @@
+import PDFKit
 import RelativityCore
 import SwiftUI
 import UniformTypeIdentifiers
@@ -36,8 +37,7 @@ struct ConversationCanvasView: View {
     @State private var jump = 0
     @State private var unread = false
     @State private var file: ReadFileResponse?
-    @State private var attachmentPreview: AttachmentDocument?
-    @State private var download: AttachmentDocument?
+    @State private var attachmentPreview: TranscriptFile?
     @State private var loadingAttachment = false
     @State private var isPinnedToBottom = true
 
@@ -146,7 +146,7 @@ struct ConversationCanvasView: View {
             #endif
         case .diff: onToggleDiff?()
         case .error(let message): actionError = message
-        case .preview(let id, let path), .download(let id, let path):
+        case .preview(let id, let path, let line):
             guard !loadingAttachment else { return }
             actionError = nil
             loadingAttachment = true
@@ -154,18 +154,7 @@ struct ConversationCanvasView: View {
                 defer { loadingAttachment = false }
                 do {
                     let data = try await attachment(id, path)
-                    let url = URL(fileURLWithPath: path)
-                    let name = url.lastPathComponent
-                    if case .preview = action {
-                        if ["html", "htm"].contains(url.pathExtension.lowercased()) {
-                            attachmentPreview = AttachmentDocument(name: name, data: data)
-                        } else {
-                            let image = try await TranscriptImage.decode(data, maxPixels: 4096)
-                            attachmentPreview = AttachmentDocument(name: name, data: data, image: image)
-                        }
-                    } else {
-                        download = AttachmentDocument(name: name, data: data)
-                    }
+                    attachmentPreview = try await TranscriptFile(path: path, data: data, line: line)
                 } catch { actionError = error.localizedDescription }
             }
         case .file(let path):
@@ -269,12 +258,6 @@ struct ConversationCanvasView: View {
         .overlay { if loadingAttachment { ProgressView().padding().background(.regularMaterial, in: Circle()) } }
         .sheet(item: $attachmentPreview) { document in
             AttachmentPreview(document: document) { attachmentPreview = nil }
-        }
-        .fileExporter(
-            isPresented: Binding(get: { download != nil }, set: { if !$0 { download = nil } }),
-            document: download, contentType: download?.type ?? .data, defaultFilename: download?.name
-        ) { result in
-            if case .failure(let error) = result { actionError = error.localizedDescription }
         }
         .sheet(item: presentedQuestion) { draft in
             QuestionSheet(draft: draft, isHostOnline: isHostOnline) { answer in
@@ -881,23 +864,15 @@ private struct QuestionSheet: View {
     }
 }
 
-private struct AttachmentDocument: FileDocument, Identifiable {
+private struct AttachmentDocument: FileDocument {
     static var readableContentTypes: [UTType] { [.data] }
-    let name: String
     let data: Data
-    let image: CGImage?
-    var id: String { name }
-    var type: UTType { UTType(filenameExtension: (name as NSString).pathExtension) ?? .data }
 
-    init(name: String, data: Data, image: CGImage? = nil) {
-        self.name = name
-        self.data = data
-        self.image = image
-    }
+    init(data: Data) { self.data = data }
 
     init(configuration: ReadConfiguration) throws {
         guard let bytes = configuration.file.regularFileContents else { throw CocoaError(.fileReadCorruptFile) }
-        self.init(name: configuration.file.filename ?? "Attachment", data: bytes)
+        self.init(data: bytes)
     }
 
     func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
@@ -906,37 +881,51 @@ private struct AttachmentDocument: FileDocument, Identifiable {
 }
 
 private struct AttachmentPreview: View {
-    let document: AttachmentDocument
+    let document: TranscriptFile
     let close: () -> Void
     @State private var zoom = false
     @State private var saving = false
     @State private var saveError: String?
+    @State private var previewFailed = false
+    #if os(iOS)
+    @ScaledMetric(relativeTo: .body) private var sourceSize: CGFloat = 16
+    #else
+    @Environment(\.relativityFontScale) private var fontScale
+    private var sourceSize: CGFloat { 15 * fontScale }
+    #endif
 
     var body: some View {
         VStack(spacing: 12) {
-            HStack {
+            HStack(spacing: 4) {
                 Text(document.name).lineLimit(1).truncationMode(.middle)
                 Spacer()
-                if document.image != nil {
+                if case .image = document.content {
                     Button {
                         zoom.toggle()
                     } label: {
                         Label(
                             zoom ? "Fit" : "Actual Size",
-                            systemImage: zoom ? "minus.magnifyingglass" : "plus.magnifyingglass")
+                            systemImage: zoom ? "minus.magnifyingglass" : "plus.magnifyingglass"
+                        ).frame(minWidth: 44, minHeight: 44)
                     }
+                }
+                ShareLink(item: document.url, preview: SharePreview(document.name)) {
+                    Label("Share", systemImage: "square.and.arrow.up").frame(minWidth: 44, minHeight: 44)
                 }
                 Button {
                     saving = true
                 } label: {
-                    Label("Save", systemImage: "square.and.arrow.down")
+                    Label("Download", systemImage: "square.and.arrow.down").frame(minWidth: 44, minHeight: 44)
                 }
-                Button(action: close) { Label("Close", systemImage: "xmark") }.keyboardShortcut(.cancelAction)
+                Button(action: close) {
+                    Label("Close", systemImage: "xmark").frame(minWidth: 44, minHeight: 44)
+                }.keyboardShortcut(.cancelAction)
             }
             .labelStyle(.iconOnly)
-            .controlSize(.large)
+            .buttonStyle(.borderless)
             if let saveError { Text(saveError).foregroundStyle(.red) }
-            if let image = document.image {
+            switch document.content {
+            case .image(let image):
                 let picture = Image(decorative: image, scale: 1)
                 Group {
                     if zoom {
@@ -946,9 +935,20 @@ private struct AttachmentPreview: View {
                     }
                 }
                 .onTapGesture(count: 2) { zoom.toggle() }
-            } else {
+            case .html:
                 HTMLAttachmentPreview(data: document.data)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            case .pdf(let pdf):
+                PDFPreview(document: pdf)
+            case .source(let text) where !previewFailed:
+                SourceAttachmentPreview(text: text, file: document, size: sourceSize, failed: $previewFailed)
+                    .id(sourceSize)
+            default:
+                ContentUnavailableView {
+                    Label(document.name, systemImage: "doc")
+                } description: {
+                    Text(ByteCountFormatter.string(fromByteCount: Int64(document.data.count), countStyle: .file))
+                    Text("Preview unavailable")
+                }
             }
         }
         .padding()
@@ -956,9 +956,35 @@ private struct AttachmentPreview: View {
         .frame(width: 880, height: 630)
         #endif
         .fileExporter(
-            isPresented: $saving, document: document, contentType: document.type, defaultFilename: document.name
+            isPresented: $saving, document: AttachmentDocument(data: document.data),
+            contentType: UTType(filenameExtension: document.url.pathExtension) ?? .data,
+            defaultFilename: document.name
         ) { result in
             if case .failure(let error) = result { saveError = error.localizedDescription }
         }
     }
 }
+
+@MainActor
+private struct PDFPreview {
+    let document: PDFDocument
+
+    func makeView() -> PDFView {
+        let view = PDFView()
+        view.document = document
+        view.autoScales = true
+        return view
+    }
+}
+
+#if os(macOS)
+extension PDFPreview: NSViewRepresentable {
+    func makeNSView(context: Context) -> PDFView { makeView() }
+    func updateNSView(_ view: PDFView, context: Context) {}
+}
+#else
+extension PDFPreview: UIViewRepresentable {
+    func makeUIView(context: Context) -> PDFView { makeView() }
+    func updateUIView(_ view: PDFView, context: Context) {}
+}
+#endif

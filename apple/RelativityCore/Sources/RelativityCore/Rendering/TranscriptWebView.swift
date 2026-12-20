@@ -65,8 +65,7 @@
       case copy(String)
       case link(URL)
       case file(String)
-      case preview(String, String)
-      case download(String, String)
+      case preview(String, String, line: Int?)
       case diff
       case error(String)
     }
@@ -302,13 +301,18 @@
         }
       }
 
-      private func ownsMessage(_ id: String, path: String) -> Bool {
-        current.online
-          && current.entries.contains { entry in
-            guard case .message(let item) = entry else { return false }
-            return item.id == id
-              && (item.role == .assistant || (item.role == .user && item.images?.contains(path) == true))
-          }
+      private func message(_ id: String) -> TimelineItem? {
+        guard current.online else { return nil }
+        for case .message(let item) in current.entries where item.id == id {
+          return item
+        }
+        return nil
+      }
+
+      private func canLoadThumbnail(_ id: String, path: String) -> Bool {
+        guard let item = message(id) else { return false }
+        return item.role == .assistant
+          || (item.role == .user && item.images?.contains(path) == true)
       }
 
       public func userContentController(
@@ -330,7 +334,8 @@
           replyHandler(nil, "Step unavailable")
           return
         }
-        guard let path = body["path"] as? String, ownsMessage(id, path: path), let fetch = current.attachment
+        guard let path = body["path"] as? String, canLoadThumbnail(id, path: path),
+          let fetch = current.attachment
         else {
           replyHandler(nil, "Attachment unavailable")
           return
@@ -339,7 +344,8 @@
         Task { [weak self] in
           do {
             let bytes = try await fetch(id, path)
-            guard let self, self.web != nil, self.generation == version, self.ownsMessage(id, path: path)
+            guard let self, self.web != nil, self.generation == version,
+              self.canLoadThumbnail(id, path: path)
             else {
               replyHandler(nil, "Message removed")
               return
@@ -372,10 +378,11 @@
           if let pinned = body["pinned"] as? Bool { current.onAction(.pinned(pinned)) }
         case "copyCode":
           if let text = body["text"] as? String { current.onAction(.copy(text)) }
-        case "preview", "download":
-          guard let id = body["id"] as? String, let path = body["path"] as? String, ownsMessage(id, path: path)
+        case "preview":
+          guard let id = body["id"] as? String, let path = body["path"] as? String,
+            let item = self.message(id), item.role == .assistant || item.role == .user
           else { return }
-          current.onAction(action == "preview" ? .preview(id, path) : .download(id, path))
+          current.onAction(.preview(id, path, line: body["line"] as? Int))
         case "openLink":
           if let string = body["url"] as? String, let url = URL(string: string),
             let scheme = url.scheme?.lowercased(), ["https", "http"].contains(scheme),

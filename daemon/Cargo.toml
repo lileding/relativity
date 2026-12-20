@@ -30,6 +30,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tower-http = { version = "0.6", features = ["cors", "trace"] }
 qrcode = "0.14"
 percent-encoding = "2"
+pulldown-cmark = { version = "0.13", default-features = false }
 thiserror = "2"
 tokio-tungstenite = "0.26"
 tempfile = "3"

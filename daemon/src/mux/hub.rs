@@ -775,13 +775,18 @@ impl Hub {
             let message = store
                 .message(session, id)
                 .map_err(|e| RpcError::new(-32602, e.to_string()))?;
-            if message["role"] == "user" {
-                return store
-                    .input_image(session, id, path, offset)
-                    .map_err(|_| RpcError::new(-32602, "Input image unavailable"));
-            }
-            if message["role"] != "assistant" {
-                return Err(RpcError::new(-32602, "Expected an assistant message"));
+            match message["role"].as_str() {
+                Some("user")
+                    if message["images"]
+                        .as_array()
+                        .is_some_and(|images| images.iter().any(|name| name == path)) =>
+                {
+                    return store
+                        .input_image(session, id, path, offset)
+                        .map_err(|_| RpcError::new(-32602, "Input image unavailable"));
+                }
+                Some("assistant" | "user") => {}
+                _ => return Err(RpcError::new(-32602, "Expected a chat message")),
             }
             crate::workspace::attachment::chunk(
                 Path::new(&record.cwd),

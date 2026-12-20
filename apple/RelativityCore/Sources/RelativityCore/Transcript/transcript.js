@@ -4,14 +4,15 @@ const rows = new Map()
 const statusLine = element('footer')
 statusLine.setAttribute('role','status')
 document.body.append(statusLine)
-const markdown = window.markdownit({ html: false, linkify: false })
+const markdown = window.markdownit({ html: false, linkify: true })
+markdown.linkify.set({fuzzyLink:false, fuzzyEmail:false})
 const imagePath = /\.(png|jpe?g|gif|webp)$/i
 const htmlPath = /\.html?$/i
 function attachmentPath(url) {
     try {
-        const path = decodeURIComponent(url)
-        if (/^(?:[a-z][\w+.-]*:|\/\/)|[\\\x00-\x1f]|\.\.(\/|$)/i.test(path)) return null
-        return imagePath.test(path) || htmlPath.test(path) || /\.(zip|pdf|txt|md|csv|json)$/i.test(path) ? path : null
+        const path = decodeURIComponent(url.split(/[?#]/, 1)[0])
+        if (!path || /^(?:[a-z][\w+.-]*:|\/\/)|[\\\x00-\x1f]|(?:^|\/)\.\.(?:\/|$)/i.test(path)) return null
+        return path
     } catch { return null }
 }
 const validateLink = markdown.validateLink
@@ -140,7 +141,18 @@ function renderUser(row, entry) {
             observeImage(control, entry.messageID, path)
         }
     }
-    if (entry.text) row.append(element('div', entry.text))
+    if (entry.text) {
+        const body = element('div', entry.text)
+        if (/\[.*?\]|https?:\/\//i.test(entry.text)) {
+            const inline = markdown.renderInline(entry.text)
+            if (inline.includes('<a ')) {
+                body.innerHTML = inline
+                for (const image of body.querySelectorAll('.thumbnail')) image.replaceWith(image.textContent)
+                bindLinks(body, entry.messageID)
+            }
+        }
+        row.append(body)
+    }
 }
 
 function renderMarkdown(row, text, id) {
@@ -172,14 +184,21 @@ function renderMarkdown(row, text, id) {
     for (const control of row.querySelectorAll('.thumbnail')) {
         observeImage(control, id, control.dataset.path)
     }
+    bindLinks(row, id)
+    row.append(copyButton('Copy', text))
+}
+
+function bindLinks(row, id) {
     for (const link of row.querySelectorAll('a')) {
-        const path = attachmentPath(link.getAttribute('href'))
+        const href = link.getAttribute('href')
+        const path = attachmentPath(href)
         if (path) {
-            const isHTML = htmlPath.test(path)
-            const control = button(link.textContent || path.split('/').pop(),
-                () => post(isHTML || imagePath.test(path) ? 'preview' : 'download', {id, path}))
+            const target = {id, path}
+            const anchor = href.match(/#L([1-9]\d*)(?:C\d+)?(?:-L?\d+(?:C\d+)?)?$/i)
+            if (anchor && Number.isSafeInteger(+anchor[1])) target.line = +anchor[1]
+            const control = button(link.textContent || path.split('/').pop(), () => post('preview', target))
             control.className = 'attachment'
-            if (isHTML) {
+            if (htmlPath.test(path)) {
                 const icon = element('span', '</>')
                 icon.setAttribute('aria-hidden', 'true')
                 control.prepend(icon)
@@ -193,7 +212,6 @@ function renderMarkdown(row, text, id) {
             post('openLink', {url: link.href})
         }
     }
-    row.append(copyButton('Copy', text))
 }
 
 function renderRun(row, entry) {

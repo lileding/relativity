@@ -68,6 +68,8 @@ async fn shared_thread_history_live_turn_approval_and_cancel() {
 [{"questionItemId":"[\"request_user_input_async\",\"call_q\",0]","question":"Which?","answer":"B"}]
 </send_user_message_question_reply>"#;
     let tmp = tempfile::tempdir().unwrap();
+    let cwd = tmp.path().to_owned();
+    std::fs::write(cwd.join("linux_fence.c"), b"int i;\r\n").unwrap();
     let control = tmp.path().join("app-server-control");
     std::fs::create_dir(&control).unwrap();
     let listener = UnixListener::bind(control.join("app-server-control.sock")).unwrap();
@@ -77,7 +79,7 @@ async fn shared_thread_history_live_turn_approval_and_cancel() {
         let mut ws = accept_async(listener.accept().await.unwrap().0)
             .await
             .unwrap();
-        let thread = json!({"id":"shared","sessionId":"different","cwd":"/tmp","name":"From CLI","projectId":"native","updatedAt":1760000000,"turns":[{"id":"old","status":"completed","items":[{"id":"u","type":"userMessage","content":[{"type":"text","text":"hello"},{"type":"image","url":"data:image/png;base64,YWJj"}]},{"id":"a","type":"agentMessage","text":"history"}]}]});
+        let thread = json!({"id":"shared","sessionId":"different","cwd":cwd,"name":"From CLI","projectId":"native","updatedAt":1760000000,"turns":[{"id":"old","status":"completed","items":[{"id":"u","type":"userMessage","content":[{"type":"text","text":"[source](linux_fence.c#L73)"},{"type":"image","url":"data:image/png;base64,YWJj"}]},{"id":"a","type":"agentMessage","text":"history"}]}]});
         loop {
             let q = receive(&mut ws).await;
             let id = &q["id"];
@@ -168,7 +170,7 @@ async fn shared_thread_history_live_turn_approval_and_cancel() {
     )
     .await;
     let user = &page["messages"][1];
-    assert_eq!(user["text"], "hello");
+    assert_eq!(user["text"], "[source](linux_fence.c#L73)");
     let chunk = call(
         &h,
         "x-relativity/session.attachment",
@@ -176,6 +178,13 @@ async fn shared_thread_history_live_turn_approval_and_cancel() {
     )
     .await;
     assert_eq!(chunk["data"], "YWJj");
+    let source = call(
+        &h,
+        "x-relativity/session.attachment",
+        json!({"sessionId":"shared","id":user["id"],"path":"linux_fence.c","offset":0}),
+    )
+    .await;
+    assert_eq!(source["data"], "aW50IGk7DQo=");
     assert_eq!(
         history["params"]["update"]["items"][0]["content"]["text"],
         "earlier"
