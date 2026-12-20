@@ -36,7 +36,7 @@ struct ConversationCanvasView: View {
     @State private var unread = false
     @State private var question: AskQuestionPrompt?
     @State private var file: ReadFileResponse?
-    @State private var imagePreview: AttachmentDocument?
+    @State private var attachmentPreview: AttachmentDocument?
     @State private var download: AttachmentDocument?
     @State private var loadingAttachment = false
     @State private var isPinnedToBottom = true
@@ -136,10 +136,15 @@ struct ConversationCanvasView: View {
                 defer { loadingAttachment = false }
                 do {
                     let data = try await attachment(id, path)
-                    let name = URL(fileURLWithPath: path).lastPathComponent
+                    let url = URL(fileURLWithPath: path)
+                    let name = url.lastPathComponent
                     if case .preview = action {
-                        let image = try await TranscriptImage.decode(data, maxPixels: 4096)
-                        imagePreview = AttachmentDocument(name: name, data: data, image: image)
+                        if ["html", "htm"].contains(url.pathExtension.lowercased()) {
+                            attachmentPreview = AttachmentDocument(name: name, data: data)
+                        } else {
+                            let image = try await TranscriptImage.decode(data, maxPixels: 4096)
+                            attachmentPreview = AttachmentDocument(name: name, data: data, image: image)
+                        }
                     } else {
                         download = AttachmentDocument(name: name, data: data)
                     }
@@ -236,8 +241,8 @@ struct ConversationCanvasView: View {
             conversation
         }
         .overlay { if loadingAttachment { ProgressView().padding().background(.regularMaterial, in: Circle()) } }
-        .sheet(item: $imagePreview) { document in
-            AttachmentPreview(document: document) { imagePreview = nil }
+        .sheet(item: $attachmentPreview) { document in
+            AttachmentPreview(document: document) { attachmentPreview = nil }
         }
         .fileExporter(
             isPresented: Binding(get: { download != nil }, set: { if !$0 { download = nil } }),
@@ -1025,12 +1030,14 @@ private struct AttachmentPreview: View {
             HStack {
                 Text(document.name).lineLimit(1).truncationMode(.middle)
                 Spacer()
-                Button {
-                    zoom.toggle()
-                } label: {
-                    Label(
-                        zoom ? "Fit" : "Actual Size",
-                        systemImage: zoom ? "minus.magnifyingglass" : "plus.magnifyingglass")
+                if document.image != nil {
+                    Button {
+                        zoom.toggle()
+                    } label: {
+                        Label(
+                            zoom ? "Fit" : "Actual Size",
+                            systemImage: zoom ? "minus.magnifyingglass" : "plus.magnifyingglass")
+                    }
                 }
                 Button {
                     saving = true
@@ -1052,6 +1059,9 @@ private struct AttachmentPreview: View {
                     }
                 }
                 .onTapGesture(count: 2) { zoom.toggle() }
+            } else {
+                HTMLAttachmentPreview(data: document.data)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .padding()

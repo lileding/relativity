@@ -142,7 +142,19 @@ pub(crate) fn chunk(
         .to_ascii_lowercase();
     if !matches!(
         extension.as_str(),
-        "png" | "jpg" | "jpeg" | "webp" | "gif" | "zip" | "pdf" | "txt" | "md" | "csv" | "json"
+        "png"
+            | "jpg"
+            | "jpeg"
+            | "webp"
+            | "gif"
+            | "zip"
+            | "pdf"
+            | "txt"
+            | "md"
+            | "csv"
+            | "json"
+            | "html"
+            | "htm"
     ) {
         return Err(AttachmentError::Invalid);
     }
@@ -229,6 +241,31 @@ mod tests {
         {
             std::os::unix::fs::symlink(&file, root.join("other.png")).unwrap();
             assert!(chunk(root, "[x](other.png)", "other.png", 0).is_err());
+        }
+    }
+
+    #[test]
+    fn html_requires_a_referenced_file_in_the_session_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let body = b"<!doctype html><button>Try</button>";
+        for name in ["Preview.html", "preview.HTM"] {
+            let path = root.join(name);
+            std::fs::write(&path, body).unwrap();
+            let path = path.to_str().unwrap();
+            let text = format!("**[打开可交互设计稿，亲自试一下]({path})**");
+            let result = chunk(root, &text, path, 0).unwrap();
+            assert_eq!(result["data"], STANDARD.encode(body));
+            assert!(chunk(root, "Preview.html", path, 0).is_err());
+            assert!(chunk(root, &text, path, body.len() as u64 + 1).is_err());
+        }
+        let sub = root.join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        assert!(chunk(&sub, "[x](../Preview.html)", "../Preview.html", 0).is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.join("Preview.html"), sub.join("link.html")).unwrap();
+            assert!(chunk(&sub, "[x](link.html)", "link.html", 0).is_err());
         }
     }
 

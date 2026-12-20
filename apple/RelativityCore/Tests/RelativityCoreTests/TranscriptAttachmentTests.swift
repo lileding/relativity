@@ -33,3 +33,55 @@ final class TranscriptAttachmentTests: XCTestCase {
     } catch is AttachmentError {}
   }
 }
+
+#if os(macOS) || os(iOS)
+  import WebKit
+
+  extension TranscriptAttachmentTests {
+    @MainActor
+    func testInteractiveHTMLPreview() async throws {
+      #if os(macOS)
+        guard ProcessInfo.processInfo.environment["RELATIVITY_WEBKIT_TEST"] == "1" else {
+          throw XCTSkip("Run with RELATIVITY_WEBKIT_TEST=1 in a graphical login.")
+        }
+      #endif
+      let source = """
+        <!doctype html><meta charset="utf-8">
+        <button id="pick" onclick="this.textContent='已选 &amp; 保存'">选择</button>
+        <script>
+        window.onmessage = () => {
+          const button = document.getElementById('pick')
+          button.click()
+          parent.postMessage(button.textContent, '*')
+        }
+        </script>
+        """
+      let preview = HTMLAttachmentPreview(data: Data(source.utf8))
+      let coordinator = preview.makeCoordinator()
+      let web = preview.makeWebView(coordinator)
+      defer { web.stopLoading() }
+      XCTAssertFalse(web.configuration.websiteDataStore.isPersistent)
+      for _ in 0..<100 {
+        try await Task.sleep(for: .milliseconds(50))
+        if web.isLoading { continue }
+        let status = try await web.evaluateJavaScript(
+          """
+          (() => {
+            const frame = document.querySelector('iframe')
+            if (!frame) return ''
+            if (frame.sandbox.value !== 'allow-scripts' || frame.contentDocument !== null) return 'unexpected access'
+            if (window.webkit?.messageHandlers?.transcript) return 'unexpected bridge'
+            window.onmessage = event => { document.title = event.data }
+            frame.contentWindow.postMessage('pick', '*')
+            return document.title
+          })()
+          """)
+        if let title = status as? String, !title.isEmpty {
+          XCTAssertEqual(title, "已选 & 保存")
+          return
+        }
+      }
+      XCTFail("The isolated document did not respond.")
+    }
+  }
+#endif

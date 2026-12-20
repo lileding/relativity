@@ -6,11 +6,12 @@ statusLine.setAttribute('role','status')
 document.body.append(statusLine)
 const markdown = window.markdownit({ html: false, linkify: false })
 const imagePath = /\.(png|jpe?g|gif|webp)$/i
+const htmlPath = /\.html?$/i
 function attachmentPath(url) {
     try {
         const path = decodeURIComponent(url)
         if (/^(?:[a-z][\w+.-]*:|\/\/)|[\\\x00-\x1f]|\.\.(\/|$)/i.test(path)) return null
-        return imagePath.test(path) || /\.(zip|pdf|txt|md|csv|json)$/i.test(path) ? path : null
+        return imagePath.test(path) || htmlPath.test(path) || /\.(zip|pdf|txt|md|csv|json)$/i.test(path) ? path : null
     } catch { return null }
 }
 const validateLink = markdown.validateLink
@@ -174,9 +175,15 @@ function renderMarkdown(row, text, id) {
     for (const link of row.querySelectorAll('a')) {
         const path = attachmentPath(link.getAttribute('href'))
         if (path) {
+            const isHTML = htmlPath.test(path)
             const control = button(link.textContent || path.split('/').pop(),
-                () => post(imagePath.test(path) ? 'preview' : 'download', {id, path}))
+                () => post(isHTML || imagePath.test(path) ? 'preview' : 'download', {id, path}))
             control.className = 'attachment'
+            if (isHTML) {
+                const icon = element('span', '</>')
+                icon.setAttribute('aria-hidden', 'true')
+                control.prepend(icon)
+            }
             control.title = path.split('/').pop()
             link.replaceWith(control)
             continue

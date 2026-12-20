@@ -100,6 +100,7 @@ button.thumbnail {
 }
 .thumbnail img { display: block; width: 100%; height: 100%; object-fit: contain; }
 button.attachment { color: var(--accent); font-size: inherit; padding: 0; overflow-wrap: anywhere; }
+button.attachment > span { font: .88em ui-monospace, monospace; margin-inline-end: .45em; }
 button.attachment:hover { text-decoration: underline; }
 @media (any-pointer: coarse) {
     button[aria-label] { min-height: 44px; min-width: 44px; }

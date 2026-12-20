@@ -230,6 +230,37 @@ test('session images, downloads and scroll bridge traffic', async t => {
   assert.ok(await page.evaluate(()=>events.some(e=>e.action==='download'&&e.path==='metrics.json')))
 })
 
+test('HTML links open an isolated preview only after a click', async t => {
+  const browser = await chromium.launch({
+    executablePath: process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    chromiumSandbox: true
+  })
+  t.after(() => browser.close())
+  const page = await browser.newPage({viewport:{width:375,height:650},offline:true})
+  await page.addInitScript(() => {
+    window.events = []
+    window.webkit = {messageHandlers:{transcript:{postMessage:e => events.push(e)}}}
+  })
+  await page.goto(pathToFileURL(path.join(__dirname, '../RelativityCore/Sources/RelativityCore/Transcript/index.html')).href)
+  const file = '/Users/lileding/Documents/Codex/2026-12-16/ipad/Relativity-Question-Design/Preview.html'
+  const label = '打开可交互设计稿，亲自试一下'
+  const text = '**['+label+']('+file+')**\n\n[relative](My%20Page.HTM) [site](https://example.org/a.html) ' +
+    '[bad](../test.html) [local](file:///tmp/a.html) ![no](test.html) <iframe></iframe>'
+  await page.evaluate(text => window.transcript.apply({reset:true,online:true,
+    entries:[{role:'assistant',id:'msg:a',messageID:'a',text}]}), text)
+  assert.equal(await page.locator('button.attachment').count(),2)
+  assert.equal(await page.locator('iframe, img').count(),0)
+  assert.equal((await page.locator('article').innerText()).includes(file),false)
+  assert.equal(await page.evaluate(()=>events.some(e=>['preview','download','thumbnail'].includes(e.action))),false)
+  await page.getByRole('button',{name:label,exact:true}).click()
+  await page.getByRole('button',{name:'relative',exact:true}).click()
+  await page.getByText('site',{exact:true}).click()
+  assert.deepEqual(await page.evaluate(()=>events.filter(e=>['preview','download','openLink'].includes(e.action))),[
+    {action:'preview',id:'a',path:file},{action:'preview',id:'a',path:'My Page.HTM'},
+    {action:'openLink',url:'https://example.org/a.html'}
+  ])
+})
+
 test('continuous history: prefetch, collapsed pages, reverse and lazy detail', async t => {
   const browser = await chromium.launch({
     executablePath: process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
