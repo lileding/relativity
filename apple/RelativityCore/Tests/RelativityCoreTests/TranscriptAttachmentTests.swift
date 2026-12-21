@@ -47,18 +47,21 @@ final class TranscriptAttachmentTests: XCTestCase {
       #endif
       let source = """
         <!doctype html><meta charset="utf-8">
+        <div style="height:3000px"></div>
         <button id="pick" onclick="this.textContent='已选 &amp; 保存'">选择</button>
         <script>
         window.onmessage = () => {
           const button = document.getElementById('pick')
           button.click()
-          parent.postMessage(button.textContent, '*')
+          const rail = innerWidth - document.documentElement.clientWidth
+          parent.postMessage(button.textContent + '|' + rail, '*')
         }
         </script>
         """
       let preview = HTMLAttachmentPreview(data: Data(source.utf8))
       let coordinator = preview.makeCoordinator()
       let web = preview.makeWebView(coordinator)
+      web.frame = CGRect(x: 0, y: 0, width: 640, height: 420)
       defer { web.stopLoading() }
       XCTAssertFalse(web.configuration.websiteDataStore.isPersistent)
       for _ in 0..<100 {
@@ -77,7 +80,12 @@ final class TranscriptAttachmentTests: XCTestCase {
           })()
           """)
         if let title = status as? String, !title.isEmpty {
-          XCTAssertEqual(title, "已选 & 保存")
+          let result = title.components(separatedBy: "|")
+          XCTAssertEqual(result.first, "已选 & 保存")
+          #if os(macOS)
+            let rail = try XCTUnwrap(Int(result.last ?? ""))
+            XCTAssertEqual(rail, 10)
+          #endif
           return
         }
       }

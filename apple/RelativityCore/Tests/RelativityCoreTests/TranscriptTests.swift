@@ -131,6 +131,49 @@ final class TranscriptTests: XCTestCase {
       }
     }
 
+    #if os(macOS)
+      @MainActor
+      func testMacAttachmentScrollbars() async throws {
+        guard ProcessInfo.processInfo.environment["RELATIVITY_WEBKIT_TEST"] == "1" else {
+          throw XCTSkip("Run with RELATIVITY_WEBKIT_TEST=1 in a graphical login.")
+        }
+        let text =
+          "| A | B | C | D | E | F |\n|---|---|---|---|---|---|\n"
+          + String(repeating: "| a | b | c | d | e | f |\n", count: 100)
+        let file = try await TranscriptFile(path: "table.md", data: Data(text.utf8))
+        let preview = TextAttachmentPreview(
+          content: file.content, file: file, size: 16, failed: .constant(false))
+        let coordinator = preview.makeCoordinator()
+        let web = preview.makeWebView(coordinator)
+        web.frame = CGRect(x: 0, y: 0, width: 520, height: 320)
+        defer { withExtendedLifetime(coordinator) { web.stopLoading() } }
+        for _ in 0..<100 {
+          try await Task.sleep(for: .milliseconds(50))
+          if web.isLoading { continue }
+          let result = try await web.evaluateJavaScript(
+            """
+            (() => {
+              const table = document.querySelector('.report .table')
+              if (!table) return null
+              const vertical = innerWidth - document.documentElement.clientWidth
+              table.style.border = 'none'
+              const horizontal = table.offsetHeight - table.clientHeight
+              table.scrollLeft = 100
+              scrollTo(0, 100)
+              const offsets = [scrollY, table.scrollLeft]
+              document.body.replaceChildren('Short')
+              return [vertical, horizontal, ...offsets, innerWidth - document.documentElement.clientWidth]
+            })()
+            """)
+          if let sizes = result as? [Int] {
+            XCTAssertEqual(sizes, [10, 10, 100, 100, 0])
+            return
+          }
+        }
+        XCTFail("The Markdown table did not render.")
+      }
+    #endif
+
     @MainActor
     func testWebKitRoundTrip() async throws {
       #if os(macOS)

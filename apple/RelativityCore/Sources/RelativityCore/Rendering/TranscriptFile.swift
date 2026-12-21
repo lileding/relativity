@@ -79,6 +79,39 @@
     }
   }
 
+  extension WKWebViewConfiguration {
+    static func attachmentPreview() -> WKWebViewConfiguration {
+      let config = WKWebViewConfiguration()
+      config.websiteDataStore = .nonPersistent()
+      #if os(macOS)
+        // Give overflowing documents and tables a draggable track even with overlay scrollers.
+        // An isolated stylesheet also reaches the sandboxed HTML frame without modifying its source.
+        let scrollbars = WKUserScript(
+          source: """
+            const sheet = new CSSStyleSheet()
+            sheet.replaceSync(`
+              ::-webkit-scrollbar { width: 10px; height: 10px; }
+              ::-webkit-scrollbar-track { background: rgba(128,128,128,.1); }
+              ::-webkit-scrollbar-thumb {
+                background: rgba(128,128,128,.75);
+                border: 2px solid transparent;
+                background-clip: padding-box;
+                border-radius: 10px;
+                min-height: 24px;
+                min-width: 24px;
+              }
+              ::-webkit-scrollbar-thumb:hover { background-color: #888; }
+              ::-webkit-scrollbar-corner { background: transparent; }
+            `)
+            document.adoptedStyleSheets.push(sheet)
+            """,
+          injectionTime: .atDocumentEnd, forMainFrameOnly: false, in: .defaultClient)
+        config.userContentController.addUserScript(scrollbars)
+      #endif
+      return config
+    }
+  }
+
   @MainActor public struct TextAttachmentPreview {
     let content: TranscriptFile.Content
     @Environment(\.openURL) private var openURL
@@ -162,9 +195,8 @@
       }
     }
 
-    private func makeWebView(_ coordinator: Coordinator) -> WKWebView {
-      let config = WKWebViewConfiguration()
-      config.websiteDataStore = .nonPersistent()
+    func makeWebView(_ coordinator: Coordinator) -> WKWebView {
+      let config = WKWebViewConfiguration.attachmentPreview()
       let web = WKWebView(frame: .zero, configuration: config)
       web.navigationDelegate = coordinator
       if let url = Bundle.module.url(

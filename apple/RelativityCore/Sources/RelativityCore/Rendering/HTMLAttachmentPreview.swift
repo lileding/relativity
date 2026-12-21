@@ -27,8 +27,7 @@
     }
 
     func makeWebView(_ coordinator: Coordinator) -> WKWebView {
-      let config = WKWebViewConfiguration()
-      config.websiteDataStore = .nonPersistent()
+      let config = WKWebViewConfiguration.attachmentPreview()
       config.preferences.javaScriptCanOpenWindowsAutomatically = false
       let web = WKWebView(frame: .zero, configuration: config)
       web.navigationDelegate = coordinator
