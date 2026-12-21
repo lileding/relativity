@@ -96,6 +96,19 @@ final class TranscriptTests: XCTestCase {
       guard case .html = html.content else { return XCTFail("Expected isolated HTML") }
     }
 
+    func testMarkdownPreviewKeepsSourceAndOriginalBytes() async throws {
+      let text = "# 中文报告\r\n\r\n| 位置 | 说明 |\r\n|---|---|\r\n| [file.c](file.c#L7) | 测试 |"
+      for name in ["sites.md", "Analysis.MARKDOWN", "Report.Md"] {
+        let file = try await TranscriptFile(path: name, data: Data(text.utf8))
+        guard case .markdown(let body) = file.content else { return XCTFail("Expected Markdown") }
+        XCTAssertEqual(body, text)
+        XCTAssertEqual(try Data(contentsOf: file.url), Data(text.utf8))
+        XCTAssertEqual(file.data, Data(text.utf8))
+      }
+      let broken = try await TranscriptFile(path: "invalid.md", data: Data([0xff, 0x00]))
+      guard case .unavailable = broken.content else { return XCTFail("Expected fallback") }
+    }
+
     func testComposerUsesBundledMonoAndChineseFallback() throws {
       let page = try XCTUnwrap(TranscriptResources.page)
       let directory = page.deletingLastPathComponent()

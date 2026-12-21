@@ -359,3 +359,42 @@ test('continuous history: prefetch, collapsed pages, reverse and lazy detail', a
   assert.equal(await page.evaluate(()=>events.includes('newer')),false)
   assert.equal(await page.evaluate(()=>events.filter(e=>e==='older').length),2)
 })
+
+test('Markdown attachment renders a report without file or network access', async t => {
+  const browser = await chromium.launch({
+    executablePath: process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    chromiumSandbox: true
+  })
+  t.after(() => browser.close())
+  const page = await browser.newPage({viewport:{width:375,height:680},colorScheme:'dark'})
+  const requests = []
+  page.on('request', req => { if (/^https?:/.test(req.url())) requests.push(req.url()) })
+  const url = pathToFileURL(path.join(__dirname, '../RelativityCore/Sources/RelativityCore/Transcript/source.html')).href
+  const text = '# 调用清单\n\n| 位置 | 类型 | 回调 | 说明 |\n|---|---|---|---|\n' +
+    '| [linux_fence.c:73](/project/linux_fence.c#L73) | immediate | `signal` | 复核 |\n'.repeat(470) +
+    '\n```c\nint value;\n```\n\n[web](https://example.org) ![outside](https://example.org/image)\n\n' +
+    '<script>window.injected = 1</script>\n\n[file](file:///etc/passwd) [bad](javascript:alert)'
+  await page.goto(url)
+  await page.evaluate(text => showMarkdown(text, 17), text)
+  assert.equal(await page.locator('h1').innerText(), '调用清单')
+  assert.equal(await page.locator('tbody tr').count(), 470)
+  assert.equal(await page.locator('td').first().innerText(), 'linux_fence.c:73')
+  const reference = page.locator('td .attachment').first()
+  await reference.click()
+  assert.equal(await page.locator('.destination').first().innerText(), '/project/linux_fence.c#L73')
+  assert.equal(page.url(), url)
+  await reference.click()
+  assert.equal(await page.locator('.destination').first().isVisible(), false)
+  assert.equal(await page.locator('.table').evaluate(el => el.scrollWidth > el.clientWidth), true)
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
+  assert.equal(await page.locator('a[href="https://example.org"]').count(), 1)
+  assert.equal(await page.locator('img,iframe,a[href^="file:"],a[href^="javascript:"],#numbers').count(), 0)
+  assert.ok(await page.locator('pre .hljs-type,pre .hljs-keyword').count())
+  assert.equal(await page.evaluate(() => window.injected), undefined)
+  assert.deepEqual(requests, [])
+  assert.equal(await page.locator('html.dark').count(), 1)
+  await page.goto(url)
+  await page.evaluate(text => showSource(text,'md',0,17), text)
+  assert.equal(await page.locator('table').count(), 0)
+  assert.equal(await page.locator('code').textContent(), text)
+})

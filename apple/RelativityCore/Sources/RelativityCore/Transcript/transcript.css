@@ -124,3 +124,17 @@ body.source { display: flex; position: relative; width: max-content; min-width: 
 #numbers { text-align: right; color: var(--muted); user-select: none; -webkit-user-select: none; border-right: 1px solid var(--line); }
 #target { color: var(--ink); }
 #target::before { content: ""; position: absolute; left: 0; right: 0; height: 1lh; background: #ff9f004d; }
+
+.report article { max-width: 68rem; margin: auto; padding: 1.4rem clamp(16px, 3vw, 36px) 3rem; }
+.report h1 { font-size: 1.55rem; letter-spacing: -.025em; }
+.report h2 { margin-top: 1.7em; }
+.report p { line-height: 1.7; }
+.report pre { background: var(--panel); border-radius: 10px; }
+.report table { font-size: .94em; background: var(--panel); }
+.report th { text-align: left; background: var(--bubble); }
+.report td, .report th { min-width: 8em; padding: .6em .85em; vertical-align: top; }
+.report td:has(.attachment) { min-width: 18em; }
+.report .attachment { line-height: inherit; }
+.report p .attachment { min-height: 0; vertical-align: baseline; }
+.report tr:nth-child(even) { background: color-mix(in srgb, var(--ink) 3%, transparent); }
+.report .destination:not([hidden]) { display: block; margin-top: .4em; color: var(--muted); font-size: .9em; }

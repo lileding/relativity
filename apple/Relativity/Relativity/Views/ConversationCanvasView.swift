@@ -257,7 +257,16 @@ struct ConversationCanvasView: View {
         }
         .overlay { if loadingAttachment { ProgressView().padding().background(.regularMaterial, in: Circle()) } }
         .sheet(item: $attachmentPreview) { document in
-            AttachmentPreview(document: document) { attachmentPreview = nil }
+            let panel = AttachmentPreview(document: document) { attachmentPreview = nil }
+            #if os(iOS)
+            if #available(iOS 18, *) {
+                panel.presentationSizing(.page)
+            } else {
+                panel
+            }
+            #else
+            panel
+            #endif
         }
         .sheet(item: presentedQuestion) { draft in
             QuestionSheet(draft: draft, isHostOnline: isHostOnline) { answer in
@@ -880,6 +889,28 @@ private struct AttachmentDocument: FileDocument {
     }
 }
 
+#if os(macOS)
+private struct AttachmentSheetWindow: NSViewRepresentable {
+    final class Anchor: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let window else { return }
+            DispatchQueue.main.async { [weak self, weak window] in
+                guard let window, self?.window === window, window.sheetParent != nil else { return }
+                window.styleMask.insert(.resizable)
+                window.minSize = NSSize(width: 620, height: 420)
+                let visible = window.screen?.visibleFrame.size ?? window.frame.size
+                window.setContentSize(NSSize(width: min(960, visible.width), height: min(700, visible.height)))
+                window.makeFirstResponder(nil)
+            }
+        }
+    }
+
+    func makeNSView(context: Context) -> Anchor { Anchor() }
+    func updateNSView(_ view: Anchor, context: Context) {}
+}
+#endif
+
 private struct AttachmentPreview: View {
     let document: TranscriptFile
     let close: () -> Void
@@ -894,73 +925,156 @@ private struct AttachmentPreview: View {
     private var sourceSize: CGFloat { 15 * fontScale }
     #endif
 
-    var body: some View {
-        VStack(spacing: 12) {
-            HStack(spacing: 4) {
-                Text(document.name).lineLimit(1).truncationMode(.middle)
-                Spacer()
+    @State private var showingSource = false
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var widthClass
+    #endif
+
+    private var canSwitch: Bool {
+        switch document.content {
+        case .markdown, .html: return true
+        default: return false
+        }
+    }
+
+    private var content: TranscriptFile.Content {
+        if showingSource {
+            switch document.content {
+            case .markdown(let text): return .source(text)
+            case .html: return .source(String(decoding: document.data, as: UTF8.self))
+            default: break
+            }
+        }
+        return document.content
+    }
+
+    private var modePicker: some View {
+        Picker("Display", selection: $showingSource) {
+            Text("预览").tag(false)
+            Text("源码").tag(true)
+        }
+        .labelsHidden()
+        .pickerStyle(.segmented)
+        .frame(width: 144)
+    }
+
+    private func icon(_ name: String) -> some View {
+        Image(systemName: name)
+            .font(.system(size: 19, weight: .medium))
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+    }
+
+    private var actions: some View {
+        HStack(spacing: 12) {
+            HStack(spacing: 2) {
                 if case .image = document.content {
                     Button {
                         zoom.toggle()
                     } label: {
-                        Label(
-                            zoom ? "Fit" : "Actual Size",
-                            systemImage: zoom ? "minus.magnifyingglass" : "plus.magnifyingglass"
-                        ).frame(minWidth: 44, minHeight: 44)
+                        icon(zoom ? "minus.magnifyingglass" : "plus.magnifyingglass")
                     }
+                    .accessibilityLabel(zoom ? "Fit" : "Actual Size")
+                    .help(zoom ? "Fit" : "Actual Size")
                 }
                 ShareLink(item: document.url, preview: SharePreview(document.name)) {
-                    Label("Share", systemImage: "square.and.arrow.up").frame(minWidth: 44, minHeight: 44)
+                    icon("square.and.arrow.up")
                 }
+                .accessibilityLabel("Share")
+                .help("Share")
                 Button {
                     saving = true
                 } label: {
-                    Label("Download", systemImage: "square.and.arrow.down").frame(minWidth: 44, minHeight: 44)
+                    icon("square.and.arrow.down")
                 }
-                Button(action: close) {
-                    Label("Close", systemImage: "xmark").frame(minWidth: 44, minHeight: 44)
-                }.keyboardShortcut(.cancelAction)
+                .accessibilityLabel("Download")
+                .help("Download")
             }
-            .labelStyle(.iconOnly)
-            .buttonStyle(.borderless)
+            .padding(.horizontal, 4)
+            .relativityGlassCapsule()
+            Button(action: close) { icon("xmark") }
+                .keyboardShortcut(.cancelAction)
+                .accessibilityLabel("Close")
+                .help("Close")
+                .relativityGlassCapsule()
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.primary)
+    }
+
+    private var header: some View {
+        HStack(spacing: 14) {
+            Text(verbatim: document.name)
+                .font(.headline)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Spacer(minLength: 0)
+            #if os(macOS)
+            if canSwitch { modePicker }
+            #else
+            if canSwitch && widthClass != .compact { modePicker }
+            #endif
+            actions.fixedSize()
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 12) {
+            header
+            #if os(iOS)
+            if canSwitch && widthClass == .compact { modePicker }
+            #endif
             if let saveError { Text(saveError).foregroundStyle(.red) }
-            switch document.content {
-            case .image(let image):
-                let picture = Image(decorative: image, scale: 1)
-                Group {
-                    if zoom {
-                        ScrollView([.horizontal, .vertical]) { picture }
-                    } else {
-                        picture.resizable().scaledToFit().frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
-                }
-                .onTapGesture(count: 2) { zoom.toggle() }
-            case .html:
-                HTMLAttachmentPreview(data: document.data)
-            case .pdf(let pdf):
-                PDFPreview(document: pdf)
-            case .source(let text) where !previewFailed:
-                SourceAttachmentPreview(text: text, file: document, size: sourceSize, failed: $previewFailed)
-                    .id(sourceSize)
-            default:
-                ContentUnavailableView {
-                    Label(document.name, systemImage: "doc")
-                } description: {
-                    Text(ByteCountFormatter.string(fromByteCount: Int64(document.data.count), countStyle: .file))
-                    Text("Preview unavailable")
-                }
-            }
+            preview
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .padding()
+        .onChange(of: showingSource) { previewFailed = false }
         #if os(macOS)
-        .frame(width: 880, height: 630)
+        .frame(
+            minWidth: 620, idealWidth: 960, maxWidth: .infinity,
+            minHeight: 420, idealHeight: 700, maxHeight: .infinity
+        )
+        .background(AttachmentSheetWindow())
         #endif
         .fileExporter(
             isPresented: $saving, document: AttachmentDocument(data: document.data),
-            contentType: UTType(filenameExtension: document.url.pathExtension) ?? .data,
+            contentType: .data,
             defaultFilename: document.name
         ) { result in
             if case .failure(let error) = result { saveError = error.localizedDescription }
+        }
+    }
+
+    @ViewBuilder
+    private var preview: some View {
+        let display = content
+        switch display {
+        case .image(let image):
+            let picture = Image(decorative: image, scale: 1)
+            Group {
+                if zoom {
+                    ScrollView([.horizontal, .vertical]) { picture }
+                } else {
+                    picture.resizable().scaledToFit().frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+            .onTapGesture(count: 2) { zoom.toggle() }
+        case .html:
+            HTMLAttachmentPreview(data: document.data)
+        case .pdf(let pdf):
+            PDFPreview(document: pdf)
+        case .markdown where !previewFailed, .source where !previewFailed:
+            TextAttachmentPreview(content: display, file: document, size: sourceSize, failed: $previewFailed)
+                .id(sourceSize)
+                .id(showingSource)
+        default:
+            ContentUnavailableView {
+                Label(document.name, systemImage: "doc")
+            } description: {
+                Text(ByteCountFormatter.string(fromByteCount: Int64(document.data.count), countStyle: .file))
+                Text("Preview unavailable")
+            }
         }
     }
 }

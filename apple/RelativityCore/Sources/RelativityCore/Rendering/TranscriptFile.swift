@@ -8,6 +8,7 @@
     public enum Content {
       case image(CGImage)
       case html
+      case markdown(String)
       case pdf(PDFDocument)
       case source(String)
       case unavailable
@@ -57,7 +58,10 @@
         if data.count <= 2 * 1024 * 1024, !data.contains(0),
           let text = String(data: data, encoding: .utf8)
         {
-          content = .source(text)
+          switch url.pathExtension.lowercased() {
+          case "md", "markdown": content = .markdown(text)
+          default: content = .source(text)
+          }
         } else {
           content = .unavailable
         }
@@ -75,15 +79,18 @@
     }
   }
 
-  @MainActor public struct SourceAttachmentPreview {
-    let text: String
+  @MainActor public struct TextAttachmentPreview {
+    let content: TranscriptFile.Content
+    @Environment(\.openURL) private var openURL
     let fileExtension: String
     let line: Int
     let size: CGFloat
     @Binding var failed: Bool
 
-    public init(text: String, file: TranscriptFile, size: CGFloat, failed: Binding<Bool>) {
-      self.text = text
+    public init(
+      content: TranscriptFile.Content, file: TranscriptFile, size: CGFloat, failed: Binding<Bool>
+    ) {
+      self.content = content
       fileExtension = file.url.pathExtension.lowercased()
       line = file.line ?? 0
       self.size = size
@@ -93,18 +100,54 @@
     public func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     @MainActor public final class Coordinator: NSObject, WKNavigationDelegate {
-      private let preview: SourceAttachmentPreview
-      fileprivate init(_ preview: SourceAttachmentPreview) { self.preview = preview }
+      private let preview: TextAttachmentPreview
+      fileprivate init(_ preview: TextAttachmentPreview) { self.preview = preview }
+
+      public func webView(
+        _ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+      ) {
+        if action.navigationType == .other, action.request.url == pageURL {
+          decisionHandler(.allow)
+          return
+        }
+        decisionHandler(.cancel)
+        if action.navigationType == .linkActivated, let url = action.request.url,
+          ["http", "https"].contains(url.scheme?.lowercased() ?? "")
+        {
+          preview.openURL(url)
+        }
+      }
+
+      fileprivate var pageURL: URL?
 
       public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         Task {
           do {
+            let script: String
+            let text: String
+            switch preview.content {
+            case .markdown(let body):
+              script = "showMarkdown(text, size)"
+              text = body
+            case .source(let source):
+              script = "showSource(text, ext, line, size)"
+              text = source
+            default:
+              preview.failed = true
+              return
+            }
             let _: Any? = try await webView.callAsyncJavaScript(
-              "showSource(text, ext, line, size)",
+              script,
               arguments: [
-                "text": preview.text, "ext": preview.fileExtension, "line": preview.line,
+                "text": text, "ext": preview.fileExtension, "line": preview.line,
                 "size": Double(preview.size),
               ], in: nil, contentWorld: .page)
+            #if os(macOS)
+              if let window = webView.window, window.firstResponder === window {
+                window.makeFirstResponder(webView)
+              }
+            #endif
           } catch {
             preview.failed = true
           }
@@ -127,6 +170,7 @@
       if let url = Bundle.module.url(
         forResource: "source", withExtension: "html", subdirectory: "Transcript")
       {
+        coordinator.pageURL = url
         web.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
       } else {
         Task { failed = true }
@@ -136,12 +180,12 @@
   }
 
   #if os(macOS)
-    extension SourceAttachmentPreview: NSViewRepresentable {
+    extension TextAttachmentPreview: NSViewRepresentable {
       public func makeNSView(context: Context) -> WKWebView { makeWebView(context.coordinator) }
       public func updateNSView(_ view: WKWebView, context: Context) {}
     }
   #else
-    extension SourceAttachmentPreview: UIViewRepresentable {
+    extension TextAttachmentPreview: UIViewRepresentable {
       public func makeUIView(context: Context) -> WKWebView { makeWebView(context.coordinator) }
       public func updateUIView(_ view: WKWebView, context: Context) {}
     }
