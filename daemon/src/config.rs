@@ -3,6 +3,7 @@ use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use qrcode::render::unicode;
 use qrcode::QrCode;
 use serde::Deserialize;
+use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, UdpSocket};
@@ -82,6 +83,8 @@ pub struct DaemonFileConfig {
     #[serde(default)]
     pub workspace_roots: Vec<PathBuf>,
     pub max_events_per_session: Option<usize>,
+    #[serde(default)]
+    pub attachment_roots: HashMap<PathBuf, Vec<PathBuf>>,
 }
 
 #[derive(Debug, Clone)]
@@ -98,6 +101,8 @@ pub struct DaemonConfig {
     pub api_token: String,
     pub workspace_roots: Vec<PathBuf>,
     pub max_events_per_session: usize,
+    /// Additional read-only attachment directories keyed by exact session cwd.
+    pub attachment_roots: HashMap<PathBuf, Vec<PathBuf>>,
 }
 
 impl DaemonConfig {
@@ -182,6 +187,7 @@ impl DaemonConfig {
             worktrees_dir,
             api_token,
             workspace_roots,
+            attachment_roots: file_cfg.attachment_roots,
             max_events_per_session,
         })
     }

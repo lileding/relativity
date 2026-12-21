@@ -944,3 +944,95 @@ async fn paged_resume_reads_the_head_before_replacing_history() {
     assert_eq!(kept["messages"].as_array().unwrap().len(), 2);
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn report_attachments_are_scoped_to_the_authorized_workspace() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let cwd = base.join("dfly-drm");
+    let reports = base.join("dfly-drm-local");
+    let extra = base.join("extra");
+    let unrelated = base.join("dfly-drm-local-other");
+    for dir in [&cwd, &reports, &extra, &unrelated, &base.join("cfg")] {
+        std::fs::create_dir(dir).unwrap();
+    }
+    std::fs::write(
+        base.join("cfg/daemon.toml"),
+        format!("[attachment_roots]\n{cwd:?} = [{reports:?}]\n"),
+    )
+    .unwrap();
+    let h = hub(&base, &base);
+    let report = reports.join("ownership.md");
+    let sites = reports.join("sites.md");
+    let note = extra.join("note.md");
+    let other = unrelated.join("other.md");
+    let hidden = reports.join(".env");
+    let unlinked = reports.join("private.md");
+    let link = reports.join("link.md");
+    for path in [&report, &sites, &note, &other, &hidden, &unlinked] {
+        std::fs::write(path, b"abc").unwrap();
+    }
+    std::os::unix::fs::symlink(&other, &link).unwrap();
+    let escape = reports.join("../dfly-drm-local-other/other.md");
+    let text = [&report, &sites, &note, &other, &hidden, &link, &escape]
+        .map(|path| format!("- [报告]({})", path.display()))
+        .join("\n");
+    for (session, root) in [("drm", &cwd), ("other", &base.join("cfg"))] {
+        h.store
+            .upsert_session(&relativityd::store::NewSessionRecord {
+                session_id: session.into(),
+                harness_id: "codex".into(),
+                session_kind: "workspace".into(),
+                workspace_id: None,
+                execution_mode: "local".into(),
+                cwd: root.display().to_string(),
+                additional_directories: vec![extra.display().to_string()],
+                source_repo_path: None,
+                worktree_branch: None,
+                worktree_base_ref: None,
+                title: "drm(4)".into(),
+                config_options: None,
+                modes: None,
+                run_state: "idle".into(),
+            })
+            .unwrap();
+        h.store
+            .append_event(
+                session,
+                "session/update",
+                &json!({"update":{"sessionUpdate":"agent_message_chunk","content":{"text":text}}}),
+                5000,
+            )
+            .unwrap();
+        let page = call(
+            &h,
+            "x-relativity/session.history",
+            json!({"sessionId":session}),
+        )
+        .await;
+        let id = &page["messages"][0]["id"];
+        assert!(id.is_string());
+        for path in [
+            &report, &sites, &note, &other, &hidden, &unlinked, &link, &escape,
+        ] {
+            let reply = h
+                .handle_client_request(
+                    "apple",
+                    RpcId::Int(1),
+                    "x-relativity/session.attachment",
+                    json!({"sessionId":session,"id":id,"path":path,"offset":0}),
+                )
+                .await;
+            if path == &note || (root == &cwd && (path == &report || path == &sites)) {
+                assert!(
+                    reply.error.is_none(),
+                    "{session} {path:?}: {:?}",
+                    reply.error
+                );
+                assert_eq!(reply.result.unwrap()["data"], "YWJj");
+            } else {
+                assert_eq!(reply.error.unwrap().code, -32602, "{session} {path:?}");
+            }
+        }
+    }
+}

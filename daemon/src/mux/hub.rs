@@ -760,6 +760,7 @@ impl Hub {
     }
 
     async fn rpc_attachment(&self, params: Value) -> Result<Value, RpcError> {
+        let attachment_roots = self.config.attachment_roots.clone();
         let store = self.store.clone();
         tokio::task::spawn_blocking(move || {
             let session = require_str(&params, "sessionId")?;
@@ -788,8 +789,16 @@ impl Hub {
                 Some("assistant" | "user") => {}
                 _ => return Err(RpcError::new(-32602, "Expected a chat message")),
             }
+            let cwd = Path::new(&record.cwd);
+            let configured = attachment_roots.get(cwd).into_iter().flatten();
+            let extra_roots = record
+                .additional_directories
+                .iter()
+                .map(Path::new)
+                .chain(configured.map(PathBuf::as_path));
             crate::workspace::attachment::chunk(
-                Path::new(&record.cwd),
+                cwd,
+                extra_roots,
                 message["text"].as_str().unwrap_or_default(),
                 path,
                 offset,

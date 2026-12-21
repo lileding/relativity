@@ -115,8 +115,9 @@ fn references(text: &str, path: &str) -> bool {
     })
 }
 
-pub(crate) fn chunk(
+pub(crate) fn chunk<'a>(
     root: &Path,
+    mut extra_roots: impl Iterator<Item = &'a Path>,
     text: &str,
     path: &str,
     offset: u64,
@@ -129,20 +130,29 @@ pub(crate) fn chunk(
         return Err(AttachmentError::Invalid);
     }
     let requested = Path::new(path);
-    let relative = if requested.is_absolute() {
-        requested
-            .strip_prefix(root)
-            .map_err(|_| AttachmentError::Invalid)?
-    } else {
-        requested
-    };
-    // Walk from the stored session directory. Do not follow symlinks between validation and open.
     let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
-    let mut parent = open(
-        root,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        Mode::empty(),
-    )?;
+    let directory = flags | OFlags::DIRECTORY;
+    // Relative links always resolve in the session cwd. Never search for a matching basename.
+    let (mut parent, relative) = if !requested.is_absolute() || requested.starts_with(root) {
+        let relative = requested.strip_prefix(root).unwrap_or(requested);
+        (open(root, directory, Mode::empty())?, relative)
+    } else {
+        let extra = extra_roots
+            .find(|dir| dir.is_absolute() && dir.parent().is_some() && requested.starts_with(dir))
+            .ok_or(AttachmentError::Invalid)?;
+        // Walk even the authorized prefix without following symlinks. It may have been replaced.
+        let mut parent = open("/", directory, Mode::empty())?;
+        for component in extra.components().skip(1) {
+            let Component::Normal(name) = component else {
+                return Err(AttachmentError::Invalid);
+            };
+            parent = openat(&parent, name, directory, Mode::empty())?;
+        }
+        let relative = requested
+            .strip_prefix(extra)
+            .map_err(|_| AttachmentError::Invalid)?;
+        (parent, relative)
+    };
     let mut components = relative.components().peekable();
     while let Some(component) = components.next() {
         if component == Component::CurDir {
@@ -179,6 +189,42 @@ pub(crate) fn chunk(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn chunk(root: &Path, text: &str, path: &str, offset: u64) -> Result<Value, AttachmentError> {
+        super::chunk(root, std::iter::empty(), text, path, offset)
+    }
+
+    #[test]
+    fn extra_directories_require_an_absolute_link_and_cannot_be_redirected() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let cwd = base.join("workspace");
+        let reports = base.join("reports");
+        std::fs::create_dir(&cwd).unwrap();
+        std::fs::create_dir(&reports).unwrap();
+        let file = reports.join("report.md");
+        std::fs::write(&file, b"abcdef").unwrap();
+        let path = file.to_str().unwrap();
+        let read = |root: &Path, name: &str| {
+            super::chunk(
+                &cwd,
+                [root].into_iter(),
+                &format!("[report]({name})"),
+                name,
+                2,
+            )
+        };
+        assert_eq!(
+            read(&reports, path).unwrap()["data"],
+            STANDARD.encode(b"cdef")
+        );
+        assert!(read(&reports, "report.md").is_err());
+        assert!(read(Path::new("/"), path).is_err());
+        let moved = base.join("moved");
+        std::fs::rename(&reports, &moved).unwrap();
+        std::os::unix::fs::symlink(moved, &reports).unwrap();
+        assert!(read(&reports, path).is_err());
+    }
 
     #[test]
     fn only_serves_referenced_workspace_files() {
