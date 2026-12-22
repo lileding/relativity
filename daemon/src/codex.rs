@@ -225,6 +225,7 @@ fn key() -> ProcessKey {
     ProcessKey {
         harness_id: "codex".into(),
         cwd: String::new(),
+        history_reader: false,
     }
 }
 

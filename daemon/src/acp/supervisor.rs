@@ -58,6 +58,7 @@ impl SupervisorError {
 pub struct ProcessKey {
     pub harness_id: String,
     pub cwd: String,
+    pub(crate) history_reader: bool,
 }
 
 pub fn canonicalize_cwd(cwd: &str) -> String {
@@ -264,18 +265,18 @@ impl AcpSupervisor {
         ProcessKey {
             harness_id: harness_id.to_string(),
             cwd: resolved_cwd,
+            history_reader: false,
         }
     }
 
     async fn get_or_spawn(
         &self,
-        harness_id: &str,
-        cwd: &str,
+        key: &ProcessKey,
     ) -> Result<Arc<HarnessProcessHandle>, SupervisorError> {
-        let key = self.resolve_key(harness_id, cwd);
+        let harness_id = key.harness_id.as_str();
         {
             let guard = self.processes.lock().await;
-            if let Some(proc_arc) = guard.get(&key) {
+            if let Some(proc_arc) = guard.get(key) {
                 if proc_arc.alive.load(Ordering::SeqCst) {
                     return Ok(Arc::new(HarnessProcessHandle {
                         inner: proc_arc.clone(),
@@ -287,7 +288,7 @@ impl AcpSupervisor {
         let _spawn_guard = self.spawn_lock.lock().await;
         {
             let guard = self.processes.lock().await;
-            if let Some(proc_arc) = guard.get(&key) {
+            if let Some(proc_arc) = guard.get(key) {
                 if proc_arc.alive.load(Ordering::SeqCst) {
                     return Ok(Arc::new(HarnessProcessHandle {
                         inner: proc_arc.clone(),
@@ -317,10 +318,10 @@ impl AcpSupervisor {
             )));
         }
 
-        let proc_arc = self.spawn_process(&spec, &key).await?;
+        let proc_arc = self.spawn_process(&spec, key).await?;
         {
             let mut guard = self.processes.lock().await;
-            guard.insert(key, proc_arc.clone());
+            guard.insert(key.clone(), proc_arc.clone());
         }
         Ok(Arc::new(HarnessProcessHandle { inner: proc_arc }))
     }
@@ -330,10 +331,7 @@ impl AcpSupervisor {
         spec: &HarnessSpec,
         key: &ProcessKey,
     ) -> Result<Arc<HarnessProcess>, SupervisorError> {
-        let executable = spec
-            .resolved_command
-            .as_deref()
-            .unwrap_or(&spec.command);
+        let executable = spec.resolved_command.as_deref().unwrap_or(&spec.command);
         let spawn_dir = if !key.cwd.is_empty() && Path::new(&key.cwd).is_dir() {
             PathBuf::from(&key.cwd)
         } else {
@@ -575,9 +573,16 @@ impl AcpSupervisor {
                 let mut routes = routes_map.lock().await;
                 routes.retain(|_, v| v != &exit_key);
             }
-            let _ = event_tx.send(DownstreamEvent::ProcessExited {
-                process_key: exit_key,
-            });
+            // A reader owns no active turns or pending approvals in this directory.
+            if !exit_key.history_reader
+                && event_tx
+                    .send(DownstreamEvent::ProcessExited {
+                        process_key: exit_key,
+                    })
+                    .is_err()
+            {
+                debug!("ACP event receiver disconnected");
+            }
         });
 
         let mut capabilities = json!({
@@ -623,7 +628,11 @@ impl AcpSupervisor {
                 .call(&self.registry, &self.event_tx, method, params)
                 .await;
         }
-        let proc_handle = self.get_or_spawn(harness_id, cwd).await?;
+        let mut key = self.resolve_key(harness_id, cwd);
+        // Claude forbids reading an open session on its writer connection, even for New Chat.
+        key.history_reader =
+            harness_id == "claude" && matches!(method, "_session/read" | "session/list");
+        let proc_handle = self.get_or_spawn(&key).await?;
         if method == "session/load"
             && proc_handle.inner.init_result.lock().await["agentCapabilities"]["loadSession"]
                 != true
@@ -749,7 +758,7 @@ impl AcpSupervisor {
             return Ok((!result.is_null()).then_some(result));
         }
         let key = self.resolve_key(harness_id, cwd);
-        let proc_handle = self.get_or_spawn(harness_id, &key.cwd).await?;
+        let proc_handle = self.get_or_spawn(&key).await?;
         {
             let attached = proc_handle.inner.attached_sessions.lock().await;
             if attached.contains(session_id) {

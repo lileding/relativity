@@ -11,6 +11,7 @@ use tokio::time::timeout;
 
 const AGENT: &str = r#"
 import sys,json,os
+opened=set()
 def send(**msg):
  print(json.dumps(dict(jsonrpc="2.0",**msg)),flush=True)
 def update(text):
@@ -34,6 +35,9 @@ for line in sys.stdin:
    assert p["cursor"]=="second"
    result=dict(sessions=[dict(sessionId="external",cwd=sys.argv[1],title="Terminal")])
  elif m=="_session/read":
+  if p["sessionId"] in opened:
+   send(id=mid,error=dict(code=-32600,message="The session is open or changing on this connection.",data=dict(reason="session_already_open",sessionId=p["sessionId"])))
+   continue
   if p["sessionId"]=="owned":
    send(id=mid,error=dict(code=-32002,message="Resource not found",data={"sessionId":"owned"}))
    continue
@@ -50,11 +54,15 @@ for line in sys.stdin:
    result=dict(cursorId="a")
  elif m in ("session/resume","session/load","session/close"):
   assert p["sessionId"]!="external"
+  if m=="session/close": opened.discard(p["sessionId"])
+  else: opened.add(p["sessionId"])
   result=dict(sessionId=p["sessionId"])
  elif m=="session/fork":
   assert p["cwd"]==sys.argv[1] and p["mcpServers"]==[]
+  opened.add("branch")
   result=dict(sessionId="branch")
  elif m=="session/new":
+  opened.add("owned")
   result=dict(sessionId="owned",configOptions=[dict(id="model",name="Model",type="select",currentValue="sonnet",options=[dict(name="Sonnet",value="sonnet")]),dict(id="toggle",type="boolean",currentValue=True)])
  elif m=="session/prompt":
   prompt=mid
@@ -155,6 +163,33 @@ async fn external_is_read_only_and_replays_transactionally() {
         .await["stopReason"],
         "end_turn"
     );
+}
+
+#[tokio::test]
+async fn new_chat_can_refresh_while_open_in_the_default_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = server(&dir.path().canonicalize().unwrap());
+    let _events = hub.register_client("test".into()).await;
+    let new = call(
+        &hub,
+        "session/new",
+        json!({"mcpServers":[],"_meta":{"sessionKind":"chat","harnessId":"claude"}}),
+    )
+    .await;
+    let id = &new["sessionId"];
+    let sub = call(
+        &hub,
+        "x-relativity/session.subscribe",
+        json!({"sessionId":id,"paged":true,"cacheFirst":true,"afterSeq":0}),
+    )
+    .await;
+    assert_eq!(sub["canRefresh"], true);
+    let session = json!({"sessionId":id});
+    let refresh = || call(&hub, "x-relativity/session.refresh", session.clone());
+    assert_eq!(refresh().await["refreshed"], true);
+    call(&hub, "session/close", session.clone()).await;
+    call(&hub, "session/resume", session.clone()).await;
+    assert_eq!(refresh().await["refreshed"], true);
 }
 
 #[tokio::test]
