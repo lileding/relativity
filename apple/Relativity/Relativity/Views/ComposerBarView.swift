@@ -44,6 +44,7 @@ struct ComposerBarView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @ScaledMetric(relativeTo: .body) private var editorSize: CGFloat = 17
     @State private var showModels = false
+    @State private var showReasoning = false
     #endif
     let manager: MultiHostManager
     let scopedId: ScopedSessionID
@@ -259,6 +260,40 @@ struct ComposerBarView: View {
             handleFileImport(result)
         }
         #if os(iOS)
+        .accessibilityHidden(showReasoning)
+        .overlay(alignment: .bottom) {
+            if showReasoning, let thought = classifiedConfig.thought, !thought.options.isEmpty {
+                ReasoningSlider(option: thought, modelName: activeModelLabel) {
+                    showModels = true
+                } select: { level in
+                    showReasoning = false
+                    if isHostOnline, level.value != thought.currentValue {
+                        selectOption(configId: thought.id, value: level.value)
+                    }
+                }
+                .frame(maxWidth: 400)
+                .padding(.horizontal, 24)
+                .padding(.bottom, 8)
+                .background(alignment: .bottom) {
+                    Rectangle()
+                    .fill(.ultraThinMaterial)
+                    .frame(height: 350)
+                    .mask(LinearGradient(colors: [.clear, .black, .black], startPoint: .top, endPoint: .bottom))
+                    .offset(y: 64)
+                    .containerRelativeFrame([.horizontal, .vertical], alignment: .bottom)
+                    .contentShape(Rectangle())
+                    .onTapGesture { showReasoning = false }
+                    .accessibilityHidden(true)
+                }
+                .accessibilityAction(.escape) { showReasoning = false }
+                .transition(.opacity.combined(with: .offset(y: 8)))
+            }
+        }
+        .animation(.snappy(duration: 0.2), value: showReasoning)
+        .onChange(of: scopedId) { showReasoning = false }
+        .onChange(of: classifiedConfig.thought?.options.isEmpty == false && isHostOnline) { _, available in
+            if !available { showReasoning = false }
+        }
         .sheet(isPresented: $showCamera) {
             CameraCaptureSheet { imageData in
                 if let imageData {
@@ -410,7 +445,11 @@ struct ComposerBarView: View {
             .help("Select model and thinking level")
             #else
             Button {
-                showModels = true
+                if thoughtOpt?.options.isEmpty == false {
+                    showReasoning = true
+                } else {
+                    showModels = true
+                }
             } label: {
                 modelTriggerLabel(hasModel: modelOpt != nil)
             }
@@ -419,10 +458,10 @@ struct ComposerBarView: View {
             .accessibilityLabel("Model and reasoning")
             .accessibilityValue([activeModelLabel, activeThoughtLabel].compactMap { $0 }.joined(separator: ", "))
             .popover(isPresented: $showModels, arrowEdge: .bottom) {
-                ModelPickerSheet(
-                    model: modelOpt, thought: thoughtOpt, online: isHostOnline, inPopover: sizeClass == .regular
-                ) { id, value in
-                    try await manager.setConfigOption(on: scopedId, configId: id, value: value)
+                if let modelOpt {
+                    ModelPickerSheet(model: modelOpt, online: isHostOnline, inPopover: sizeClass == .regular) { value in
+                        try await manager.setConfigOption(on: scopedId, configId: modelOpt.id, value: value)
+                    }
                 }
             }
             #endif
@@ -945,96 +984,127 @@ private struct MobileComposerEditor: UIViewRepresentable {
     }
 }
 
+private struct ReasoningSlider: View {
+    let option: ConfigOption
+    let modelName: String?
+    let browse: () -> Void
+    let select: (ConfigOptionChoice) -> Void
+    @GestureState private var preview: Int?
+    @Environment(\.layoutDirection) private var direction
+
+    var body: some View {
+        let levels = option.options
+        let current = levels.firstIndex { $0.value == option.currentValue }
+        let index = preview.flatMap { levels.indices.contains($0) ? $0 : nil } ?? current
+        let name = index.map { levels[$0].name } ?? option.currentValue
+        let title = name.prefix(1).uppercased() + name.dropFirst()
+        VStack(spacing: 10) {
+            Button(action: browse) {
+                HStack(spacing: 7) {
+                    if let modelName { Text(modelName).fontWeight(.medium) }
+                    Text(title).foregroundStyle(.secondary).layoutPriority(1)
+                    if modelName != nil {
+                        Image(systemName: "chevron.right").font(.subheadline.bold()).foregroundStyle(.secondary)
+                    }
+                }
+                .font(.title2)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Choose model")
+            .accessibilityValue(modelName ?? "")
+            .accessibilityHidden(modelName == nil)
+            .disabled(modelName == nil)
+
+            GeometryReader { geometry in
+                let span = max(1, geometry.size.width - 48)
+                let step = span / CGFloat(max(1, levels.count - 1))
+                let position = CGFloat(index ?? 0) * step
+                ZStack(alignment: .leading) {
+                    if index != nil {
+                        Capsule()
+                            .fill(Color(red: 0.97, green: 0.77, blue: 0.25))
+                            .frame(width: position + 48)
+                    }
+                    ForEach(levels.indices, id: \.self) { tick in
+                        Circle()
+                            .fill(tick <= (index ?? -1) ? Color.black.opacity(0.16) : Color.primary.opacity(0.28))
+                            .frame(width: 12, height: 12)
+                            .padding(.leading, 18 + CGFloat(tick) * step)
+                    }
+                    if index != nil {
+                        Circle().fill(.white)
+                            .frame(width: 40, height: 40)
+                            .shadow(color: .black.opacity(0.2), radius: 2, y: 1)
+                            .padding(.leading, position + 4)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .updating($preview) { value, state, _ in
+                            state = nearestLevel(value.location.x, step: step)
+                        }
+                        .onEnded { value in
+                            select(levels[nearestLevel(value.location.x, step: step)])
+                        }
+                )
+            }
+            .frame(height: 48)
+            .padding(12)
+            .relativityGlassCapsule()
+            .accessibilityElement(children: .ignore)
+            .accessibilityIdentifier("Reasoning slider")
+            .accessibilityLabel("Reasoning")
+            .accessibilityValue(title)
+            .accessibilityAdjustableAction { adjustment in
+                let next = (index ?? 0) + (adjustment == .increment ? 1 : -1)
+                if levels.indices.contains(next) { select(levels[next]) }
+            }
+        }
+    }
+
+    private func nearestLevel(_ x: CGFloat, step: CGFloat) -> Int {
+        let last = option.options.count - 1
+        let tick = min(last, max(0, Int(((x - 24) / step).rounded())))
+        return direction == .rightToLeft ? last - tick : tick
+    }
+}
+
 private struct ModelPickerSheet: View {
     @Environment(\.dismiss) private var dismiss
-    let model: ConfigOption?
-    let thought: ConfigOption?
+    let model: ConfigOption
     let online: Bool
     let inPopover: Bool
-    let apply: (String, String) async throws -> Void
+    let apply: (String) async throws -> Void
 
-    @State private var browsing = false
     @State private var search = ""
-    @State private var panelHeight: CGFloat = 292
     @State private var saving = false
     @State private var failure: String?
 
     var body: some View {
-        let height = browsing ? 432 : panelHeight
         VStack(spacing: 16) {
             HStack(spacing: 14) {
-                if browsing {
-                    roundButton("chevron.left", label: "Back") { showPanel() }
-                }
-                Text(browsing ? "Models" : model == nil ? "Reasoning" : "Model")
-                    .font(.title2.bold())
+                Text("Models").font(.title2.bold())
                 Spacer()
                 if saving { ProgressView() }
-                if !browsing {
-                    roundButton("xmark", label: "Close") { dismiss() }
-                }
+                roundButton("xmark", label: "Close") { dismiss() }
             }
-            if browsing, let model {
-                modelList(model)
-            } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 20) {
-                        if let model {
-                            let modelName =
-                                model.options.first { $0.value == model.currentValue }?.name ?? model.currentValue
-                            Button {
-                                browsing = true
-                            } label: {
-                                HStack {
-                                    Text(modelName)
-                                        .font(.body.weight(.semibold))
-                                    Spacer()
-                                    Image(systemName: "chevron.up.chevron.down")
-                                        .font(.subheadline.weight(.medium))
-                                        .foregroundStyle(.secondary)
-                                }
-                                .padding(.horizontal, 16)
-                                .frame(minHeight: 52)
-                                .background(.quaternary, in: RoundedRectangle(cornerRadius: 17))
-                                .relativityGlassCard(cornerRadius: 17, interactive: true)
-                                .contentShape(Rectangle())
-                            }
-                            .accessibilityLabel("Choose model")
-                            .accessibilityValue(modelName)
-                        }
-                        if let thought {
-                            VStack(alignment: .leading, spacing: 8) {
-                                if model != nil {
-                                    Text("Reasoning").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
-                                }
-                                ReasoningLayout {
-                                    ForEach(thought.options) { level in
-                                        levelButton(level, option: thought)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.vertical, 2)
-                    .onGeometryChange(for: CGFloat.self) {
-                        $0.size.height
-                    } action: { contentHeight in
-                        panelHeight = ceil(contentHeight) + 108
-                    }
-                }
-                .scrollBounceBehavior(.basedOnSize)
-            }
+            modelList(model)
         }
         .buttonStyle(.plain)
         .padding(.horizontal, 20)
         .padding(.top, 24)
         .padding(.bottom, 16)
-        .frame(width: inPopover ? 400 : nil, height: inPopover ? min(height, 540) : nil)
+        .frame(width: inPopover ? 400 : nil, height: inPopover ? 432 : nil)
         .disabled(saving)
         .interactiveDismissDisabled(saving)
         .presentationCompactAdaptation(.sheet)
-        .presentationDetents([.height(height), .large])
+        .presentationDetents([.height(432), .large])
         .presentationDragIndicator(.visible)
         .alert(
             "Could not change settings",
@@ -1059,31 +1129,6 @@ private struct ModelPickerSheet: View {
                 .contentShape(Circle())
         }
         .accessibilityLabel(label)
-    }
-
-    private func levelButton(_ level: ConfigOptionChoice, option: ConfigOption) -> some View {
-        let selected = level.value == option.currentValue
-        let title = level.name.prefix(1).uppercased() + level.name.dropFirst()
-        return Button {
-            choose(level, in: option)
-        } label: {
-            HStack(spacing: 5) {
-                if selected { Image(systemName: "checkmark").font(.caption.bold()) }
-                Text(title)
-            }
-            .font(.callout.weight(selected ? .semibold : .medium))
-            .foregroundStyle(selected ? Color.black : Color.primary)
-            .padding(.horizontal, 16)
-            .frame(minHeight: 40)
-            .background(selected ? Color.orange : Color(uiColor: .tertiarySystemFill), in: Capsule())
-            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.75))
-            .relativityGlassCapsule(interactive: true)
-            .frame(minHeight: 44)
-            .contentShape(Capsule())
-        }
-        .accessibilityLabel(title)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .disabled(!online)
     }
 
     private func modelList(_ option: ConfigOption) -> some View {
@@ -1140,11 +1185,6 @@ private struct ModelPickerSheet: View {
         }
     }
 
-    private func showPanel() {
-        search = ""
-        browsing = false
-    }
-
     private func choose(_ choice: ConfigOptionChoice, in option: ConfigOption) {
         guard online, !saving else { return }
         saving = true
@@ -1152,47 +1192,13 @@ private struct ModelPickerSheet: View {
             defer { saving = false }
             do {
                 if choice.value != option.currentValue {
-                    try await apply(option.id, choice.value)
+                    try await apply(choice.value)
                 }
-                if browsing, thought != nil { showPanel() } else { dismiss() }
+                dismiss()
             } catch {
                 failure = error.localizedDescription
             }
         }
-    }
-}
-
-private struct ReasoningLayout: Layout {
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        arrange(subviews, width: proposal.width ?? .infinity).size
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let layout = arrange(subviews, width: bounds.width)
-        for (view, frame) in zip(subviews, layout.frames) {
-            let origin = CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY)
-            view.place(at: origin, proposal: ProposedViewSize(frame.size))
-        }
-    }
-
-    private func arrange(_ views: Subviews, width: CGFloat) -> (size: CGSize, frames: [CGRect]) {
-        var frames: [CGRect] = []
-        var size = CGSize.zero
-        var x: CGFloat = 0
-        var y: CGFloat = 0
-        for view in views {
-            let item = view.sizeThatFits(ProposedViewSize(width: width.isFinite ? width : nil, height: nil))
-            if x > 0, x + item.width > width {
-                x = 0
-                y = size.height + 4
-            }
-            let frame = CGRect(origin: CGPoint(x: x, y: y), size: item)
-            frames.append(frame)
-            size.width = max(size.width, frame.maxX)
-            size.height = max(size.height, frame.maxY)
-            x = frame.maxX + 8
-        }
-        return (size, frames)
     }
 }
 #endif
