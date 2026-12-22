@@ -67,30 +67,12 @@ impl Client {
         if slot.as_ref().is_none_or(|s| s.is_closed()) {
             let path =
                 socket_path(&spec.env).ok_or_else(|| invalid("Missing CODEX_HOME and HOME"))?;
-            let socket = timeout(Duration::from_secs(5), async {
-                let stream = UnixStream::connect(&path).await.map_err(|e| {
-                    Error::HarnessUnavailable(format!("Codex App Server {}: {e}", path.display()))
-                })?;
-                let (ws, _) = client_async("ws://localhost/", stream)
-                    .await
-                    .map_err(|e| Error::HarnessUnavailable(format!("Codex handshake: {e}")))?;
-                Ok::<_, Error>(ws)
-            })
-            .await
-            .map_err(|_| Error::TransportClosed)??;
+            let socket = open(&path).await?;
             let (tx, rx) = mpsc::channel(64);
-            let client = Connection {
-                desktop_state: codex_home(&spec.env)
-                    .ok_or_else(|| invalid("Missing Codex home"))?
-                    .join(".codex-global-state.json"),
-                socket,
-                events: events.clone(),
-                next: 0,
-                models: vec![],
-                threads: HashMap::new(),
-                approvals: HashMap::new(),
-            };
-            tokio::spawn(client.run(rx));
+            let desktop = codex_home(&spec.env)
+                .ok_or_else(|| invalid("Missing Codex home"))?
+                .join(".codex-global-state.json");
+            tokio::spawn(run(path, desktop, events.clone(), socket, rx));
             *slot = Some(tx);
         }
         let tx = slot.as_ref().ok_or(Error::TransportClosed)?.clone();
@@ -117,6 +99,7 @@ impl Client {
 #[derive(Default)]
 struct Thread {
     fresh: bool,
+    generation: u64,
     turn: Option<String>,
     model: String,
     effort: String,
@@ -131,128 +114,306 @@ impl Thread {
         }
     }
 }
+struct Outbound {
+    message: Value,
+    response: oneshot::Sender<Result<Value>>,
+}
+
+async fn pump(
+    mut socket: WebSocketStream<UnixStream>,
+    mut outbound: mpsc::Receiver<Outbound>,
+    incoming: mpsc::Sender<Value>,
+) -> Result<()> {
+    let mut next = 0u64;
+    let mut pending = HashMap::new();
+    loop {
+        tokio::select! {
+            packet = outbound.recv() => {
+                let Some(Outbound {mut message, response}) = packet else { return Ok(()) };
+                if response.is_closed() {continue;}
+                let request = message.get("method").is_some() && message.get("params").is_some();
+                if request {
+                    next += 1;
+                    message["id"] = json!(next);
+                }
+                timeout(Duration::from_secs(10), socket.send(Message::Text(message.to_string().into())))
+                    .await.map_err(|_|Error::TransportClosed)?.map_err(|_|Error::TransportClosed)?;
+                if request {
+                    pending.insert(next,response);
+                    pending.retain(|_, reply| !reply.is_closed());
+                } else if response.send(Ok(Value::Null)).is_err() {
+                    tracing::debug!("Codex writer dropped");
+                }
+            }
+            frame = socket.next() => match frame {
+                Some(Ok(Message::Text(text))) => {
+                    let mut msg:Value = serde_json::from_str(&text).map_err(|_|Error::TransportClosed)?;
+                    if msg.get("method").is_some() {
+                        incoming.try_send(msg).map_err(|_|Error::TransportClosed)?;
+                    } else if let Some(reply) = msg["id"].as_u64().and_then(|id|pending.remove(&id)) {
+                        let result = if let Some(err) = msg.get("error") {
+                            Err(Error::Rpc {
+                                code: err["code"].as_i64().unwrap_or(-32603),
+                                message: err["message"].as_str().unwrap_or("Codex request failed").into(),
+                                data: err.get("data").cloned(),
+                            })
+                        } else { Ok(msg["result"].take()) };
+                        if reply.send(result).is_err() {tracing::debug!("Late Codex response");}
+                    }
+                }
+                Some(Ok(Message::Ping(_))) => socket.flush().await.map_err(|_|Error::TransportClosed)?,
+                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return Err(Error::TransportClosed),
+                _ => {}
+            }
+        }
+    }
+}
+
 struct Connection {
     desktop_state: PathBuf,
-    socket: WebSocketStream<UnixStream>,
+    outbound: mpsc::Sender<Outbound>,
     events: mpsc::UnboundedSender<DownstreamEvent>,
-    next: u64,
+    identity: Value,
     models: Vec<Value>,
-    threads: HashMap<String, Thread>,
-    approvals: HashMap<String, (String, Value)>,
+    threads: Mutex<HashMap<String, Thread>>,
+    approvals: Mutex<HashMap<String, (String, Value)>>,
+    loading: Mutex<HashMap<String, Vec<Value>>>,
 }
+
 fn key() -> ProcessKey {
     ProcessKey {
         harness_id: "codex".into(),
         cwd: String::new(),
     }
 }
-impl Connection {
-    async fn run(mut self, mut rx: mpsc::Receiver<Call>) {
-        if let Err(e) = self.serve(&mut rx).await {
-            warn!(error=%e,"Codex App Server disconnected");
+
+async fn open(path: &std::path::Path) -> Result<WebSocketStream<UnixStream>> {
+    timeout(Duration::from_secs(5), async {
+        let stream = UnixStream::connect(path).await.map_err(|e| {
+            Error::HarnessUnavailable(format!("Codex App Server {}: {e}", path.display()))
+        })?;
+        client_async("ws://localhost/", stream)
+            .await
+            .map(|(socket, _)| socket)
+            .map_err(|e| Error::HarnessUnavailable(format!("Codex handshake: {e}")))
+    })
+    .await
+    .map_err(|_| Error::TransportClosed)?
+}
+
+async fn run(
+    path: PathBuf,
+    desktop_state: PathBuf,
+    events: mpsc::UnboundedSender<DownstreamEvent>,
+    mut socket: WebSocketStream<UnixStream>,
+    mut rx: mpsc::Receiver<Call>,
+) {
+    let mut restore = HashSet::new();
+    loop {
+        let (outbound, packets) = mpsc::channel(64);
+        let (incoming, notifications) = mpsc::channel(256);
+        let mut connection = Connection {
+            desktop_state: desktop_state.clone(),
+            outbound,
+            events: events.clone(),
+            identity: Value::Null,
+            models: vec![],
+            threads: Mutex::default(),
+            approvals: Mutex::default(),
+            loading: Mutex::default(),
+        };
+        let result = {
+            let serving = connection.serve(&mut rx, notifications, &restore);
+            tokio::pin!(serving);
+            tokio::select! {
+                // Drain replies already received before EOF. Never resend a mutation.
+                result=pump(socket,packets,incoming)=>serving.await.and(result),
+                result=&mut serving=>result,
+            }
+        };
+        if let Err(error) = result {
+            warn!(%error,"Codex App Server disconnected");
         }
-        rx.close();
-        if self
-            .events
-            .send(DownstreamEvent::ProcessExited { process_key: key() })
-            .is_err()
-        {
-            tracing::debug!("Hub dropped before Codex connection closed");
+        for (token, (id, _)) in connection.approvals.into_inner() {
+            if events
+                .send(DownstreamEvent::Notification {
+                    process_key: key(),
+                    method: "codex/resolved".into(),
+                    params: json!({"sessionId":id,"token":token,"disconnected":true}),
+                })
+                .is_err()
+            {
+                return;
+            }
+        }
+        if rx.is_closed() {
+            return;
+        }
+        if !connection.identity.is_null() {
+            restore = connection.threads.into_inner().into_keys().collect();
+        }
+        if restore.is_empty() {
+            return;
+        }
+        let mut delay = 1;
+        let retry = |seconds| {
+            let path = &path;
+            async move {
+                tokio::time::sleep(Duration::from_secs(seconds)).await;
+                open(path).await
+            }
+        };
+        let mut reconnect = Box::pin(retry(delay));
+        loop {
+            tokio::select! {
+                call=rx.recv()=> {
+                    let Some(call)=call else{return};
+                    if call.reply.send(Err(Error::TransportClosed)).is_err(){tracing::debug!("Codex caller disconnected");}
+                }
+                result=&mut reconnect=>match result {
+                    Ok(ws)=>{socket=ws;break;}
+                    Err(error)=>{warn!(%error,"Cannot reconnect to Codex");delay=(delay*2).min(30);reconnect.set(retry(delay));}
+                }
+            }
         }
     }
-    async fn serve(&mut self, rx: &mut mpsc::Receiver<Call>) -> Result<()> {
-        self.rpc(
-            "initialize",
-            json!({"capabilities":{"experimentalApi":true},"clientInfo":{"name":"relativityd","version":env!("CARGO_PKG_VERSION")}}),
-        )
-        .await?;
+}
+
+impl Connection {
+    async fn serve(
+        &mut self,
+        rx: &mut mpsc::Receiver<Call>,
+        mut notifications: mpsc::Receiver<Value>,
+        restore: &HashSet<String>,
+    ) -> Result<()> {
+        self.identity=self.rpc("initialize",json!({"capabilities":{"experimentalApi":true},"clientInfo":{"name":"relativityd","version":env!("CARGO_PKG_VERSION")}})).await?;
         self.send(json!({"method":"initialized"})).await?;
-        match self.rpc("model/list", json!({})).await {
-            Ok(models) => self.models = models["data"].as_array().cloned().unwrap_or_default(),
-            Err(Error::Rpc { message, .. }) => warn!(%message,"Codex model list unavailable"),
-            Err(e) => return Err(e),
+        let mut cursor = Value::Null;
+        let mut seen = HashSet::new();
+        loop {
+            let args = if cursor.is_null() {
+                json!({})
+            } else {
+                json!({"cursor":cursor})
+            };
+            match self.rpc("model/list", args).await {
+                Ok(mut page) => {
+                    if let Some(data) = page["data"].as_array_mut() {
+                        self.models.append(data);
+                    }
+                    let Some(next) = page["nextCursor"].as_str() else {
+                        break;
+                    };
+                    if !seen.insert(next.to_string()) {
+                        break;
+                    }
+                    cursor = json!(next);
+                }
+                Err(Error::Rpc { message, .. }) => {
+                    warn!(%message,"Codex model list unavailable");
+                    break;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        let mut calls = futures_util::stream::FuturesUnordered::new();
+        let mut gates = HashMap::new();
+        for id in restore {
+            let (reply, _) = oneshot::channel();
+            let gate = Arc::new(Mutex::new(()));
+            gates.insert(id.clone(), Arc::downgrade(&gate));
+            calls.push(self.dispatch(
+                Call {
+                    method: "session/resume".into(),
+                    params: json!({"sessionId":id}),
+                    reply,
+                },
+                Some(gate),
+            ));
         }
         loop {
             tokio::select! {
-                call = rx.recv() => {
-                    let Some(call) = call else { return Ok(()) };
-                    let result = self.handle(&call.method, call.params).await;
-                    let closed = matches!(result, Err(Error::TransportClosed));
-                    if call.reply.send(result).is_err() {
-                        tracing::debug!("Codex caller disconnected");
-                    }
-                    if closed { return Err(Error::TransportClosed); }
+                call=rx.recv(), if calls.len()<64=>{
+                    let Some(call)=call else{return Ok(())};
+                    gates.retain(|_,gate|gate.strong_count()>0);
+                    let key = match call.method.as_str() {
+                        "approval" => call.params["id"].as_str(),
+                        "session/older" | "session/cancel" => None,
+                        _ => call.params["sessionId"].as_str(),
+                    };
+                    let gate=key.map(|id|{
+                        let gate=gates.get(id).and_then(std::sync::Weak::upgrade).unwrap_or_default();
+                        gates.insert(id.to_owned(),Arc::downgrade(&gate));
+                        gate
+                    });
+                    calls.push(self.dispatch(call,gate));
                 }
-                msg = self.receive() => self.event(msg?).await?,
-            }
-        }
-    }
-    async fn send(&mut self, value: Value) -> Result<()> {
-        self.socket
-            .send(Message::Text(value.to_string().into()))
-            .await
-            .map_err(|_| Error::TransportClosed)
-    }
-    async fn receive(&mut self) -> Result<Value> {
-        loop {
-            let frame = self
-                .socket
-                .next()
-                .await
-                .ok_or(Error::TransportClosed)?
-                .map_err(|_| Error::TransportClosed)?;
-            match frame {
-                Message::Text(text) => {
-                    return serde_json::from_str(&text).map_err(|_| Error::TransportClosed)
-                }
-                Message::Close(_) => return Err(Error::TransportClosed),
-                Message::Ping(_) => self
-                    .socket
-                    .flush()
-                    .await
-                    .map_err(|_| Error::TransportClosed)?,
-                _ => continue,
-            }
-        }
-    }
-    // Only RPC acknowledgments serialize. Turns run asynchronously, including turns
-    // started in the CLI. Dispatch server notifications even while awaiting replies.
-    async fn rpc(&mut self, method: &str, params: Value) -> Result<Value> {
-        self.next += 1;
-        let id = self.next;
-        timeout(Duration::from_secs(30), async {
-            self.send(json!({"id":id,"method":method,"params":params}))
-                .await?;
-            loop {
-                let mut msg = self.receive().await?;
-                if msg.get("method").is_some() {
-                    // The creating RPC owns the workspace and scratch-session metadata.
-                    if msg["method"] == "thread/started"
-                        && matches!(method, "thread/start" | "thread/fork")
-                    {
+                Some(())=calls.next(),if !calls.is_empty()=>{}
+                msg=notifications.recv()=>{
+                    let Some(msg)=msg else {
+                        while calls.next().await.is_some() {}
+                        return Err(Error::TransportClosed);
+                    };
+                    let id=msg["params"]["threadId"].as_str().unwrap_or_default();
+                    if let Some(buffer)=self.loading.lock().await.get_mut(id) {
+                        buffer.push(msg);
                         continue;
                     }
                     self.event(msg).await?;
-                    continue;
                 }
-                if msg["id"] != id {
-                    continue;
-                }
-                if let Some(err) = msg.get("error") {
-                    return Err(Error::Rpc {
-                        code: err["code"].as_i64().unwrap_or(-32603),
-                        message: err["message"]
-                            .as_str()
-                            .unwrap_or("Codex request failed")
-                            .into(),
-                        data: err.get("data").cloned(),
-                    });
-                }
-                return Ok(msg["result"].take());
             }
-        })
+        }
+    }
+
+    async fn dispatch(&self, call: Call, gate: Option<Arc<Mutex<()>>>) {
+        let _guard = match gate {
+            Some(lock) => Some(lock.lock_owned().await),
+            None => None,
+        };
+        let id = call.params["sessionId"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let loading = matches!(
+            call.method.as_str(),
+            "session/resume" | "session/load" | "session/ensure"
+        );
+        if loading {
+            self.loading.lock().await.insert(id.clone(), vec![]);
+        }
+        let result = self.handle(&call.method, call.params).await;
+        if loading {
+            let buffered = self.loading.lock().await.remove(&id).unwrap_or_default();
+            for msg in buffered {
+                if let Err(error) = self.event(msg).await {
+                    warn!(%error,"Codex replay failed");
+                }
+            }
+        }
+        if let Err(Err(error)) = call.reply.send(result) {
+            warn!(%error,"Codex background call failed");
+        }
+    }
+
+    async fn send(&self, message: Value) -> Result<Value> {
+        let (response, reply) = oneshot::channel();
+        self.outbound
+            .send(Outbound { message, response })
+            .await
+            .map_err(|_| Error::TransportClosed)?;
+        reply.await.map_err(|_| Error::TransportClosed)?
+    }
+    async fn rpc(&self, method: &str, params: Value) -> Result<Value> {
+        timeout(
+            Duration::from_secs(30),
+            self.send(json!({"method":method,"params":params})),
+        )
         .await
-        .map_err(|_| Error::TransportClosed)?
+        .map_err(|_| Error::Rpc {
+            code: -32002,
+            message: format!("Codex {method} timed out"),
+            data: None,
+        })?
     }
     fn notify(&self, method: &str, params: Value) -> Result<()> {
         self.events
@@ -269,7 +430,7 @@ impl Connection {
     fn state(&self, id: &str, state: &str) -> Result<()> {
         self.notify("codex/state", json!({"sessionId":id,"state":state}))
     }
-    async fn resolve_projects(&mut self, sessions: &mut [Value]) -> Result<()> {
+    async fn resolve_projects(&self, sessions: &mut [Value]) -> Result<()> {
         let desktop = match tokio::fs::read(&self.desktop_state).await {
             Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|err| {
                 tracing::warn!(%err,"Cannot parse Codex project assignments");
@@ -310,7 +471,12 @@ impl Connection {
         assign_projects(sessions, &desktop, &Value::Array(projects));
         Ok(())
     }
-    async fn handle(&mut self, method: &str, p: Value) -> Result<Value> {
+    async fn handle(&self, method: &str, p: Value) -> Result<Value> {
+        if method == "codex/capabilities" {
+            return Ok(
+                json!({"userAgent":self.identity["userAgent"],"experimentalApi":true,"models":self.models}),
+            );
+        }
         if method == "session/list" {
             let mut args =
                 json!({"limit":100,"sourceKinds":["cli","vscode","appServer"],"modelProviders":[]});
@@ -328,32 +494,48 @@ impl Connection {
                 .collect();
             // A running thread can be visible to the CLI before it has a searchable rollout.
             if p["cursor"].is_null() {
-                let loaded = self.rpc("thread/loaded/list", json!({})).await?;
-                for id in loaded["data"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                {
-                    if sessions.iter().any(|s| s["sessionId"] == id) {
-                        continue;
-                    }
-                    let res = match self
-                        .rpc("thread/read", json!({"threadId":id,"includeTurns":false}))
-                        .await
+                let mut cursor = Value::Null;
+                let mut seen = HashSet::new();
+                loop {
+                    let query = if cursor.is_null() {
+                        json!({})
+                    } else {
+                        json!({"cursor":cursor})
+                    };
+                    let loaded = self.rpc("thread/loaded/list", query).await?;
+                    for id in loaded["data"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
                     {
-                        Ok(read) => read,
-                        Err(Error::Rpc { message, .. }) => {
-                            tracing::debug!(%message,"Thread unloaded during discovery");
+                        if sessions.iter().any(|s| s["sessionId"] == id) {
                             continue;
                         }
-                        Err(e) => return Err(e),
-                    };
-                    if let Some(s) = summary(&res["thread"]) {
-                        if p["cwd"].is_null() || s["cwd"] == p["cwd"] {
-                            sessions.push(s);
+                        let res = match self
+                            .rpc("thread/read", json!({"threadId":id,"includeTurns":false}))
+                            .await
+                        {
+                            Ok(read) => read,
+                            Err(Error::Rpc { message, .. }) => {
+                                tracing::debug!(%message,"Thread unloaded during discovery");
+                                continue;
+                            }
+                            Err(e) => return Err(e),
+                        };
+                        if let Some(s) = summary(&res["thread"]) {
+                            if p["cwd"].is_null() || s["cwd"] == p["cwd"] {
+                                sessions.push(s);
+                            }
                         }
                     }
+                    let Some(next) = loaded["nextCursor"].as_str() else {
+                        break;
+                    };
+                    if !seen.insert(next.to_owned()) {
+                        return Err(invalid("Repeated loaded thread cursor"));
+                    }
+                    cursor = json!(next);
                 }
             }
             self.resolve_projects(&mut sessions).await?;
@@ -363,15 +545,20 @@ impl Connection {
             let token = str_field(&p, "id")?;
             let (sid, id) = self
                 .approvals
-                .remove(token)
+                .lock()
+                .await
+                .get(token)
+                .cloned()
                 .ok_or_else(|| invalid("Codex approval expired"))?;
             let decision = match p["result"]["outcome"]["optionId"].as_str() {
                 Some("accept") => "accept",
                 Some("decline") => "decline",
-                _ => "cancel",
+                None => "cancel",
+                _ => return Err(invalid("Invalid Codex decision")),
             };
             self.send(json!({"id":id,"result":{"decision":decision}}))
                 .await?;
+            self.approvals.lock().await.remove(token);
             return Ok(json!({"sessionId":sid}));
         }
         if method == "session/new" {
@@ -386,7 +573,7 @@ impl Connection {
                 ..Thread::from_response(&response)
             };
             let config = options(&state, &self.models);
-            self.threads.insert(id.into(), state);
+            self.threads.lock().await.insert(id.into(), state);
             return Ok(json!({"sessionId":id,"configOptions":config}));
         }
         let id = str_field(&p, "sessionId")?;
@@ -395,13 +582,15 @@ impl Connection {
                 let (items, cursor) = self.older(id, &p["cursor"]).await?;
                 Ok(json!({"items":items,"cursor":cursor}))
             }
-            "session/ensure" if self.threads.contains_key(id) => Ok(Value::Null),
+            "session/ensure" if self.threads.lock().await.contains_key(id) => Ok(Value::Null),
             // Newly created threads have no rollout until the first turn.
-            "session/load" | "session/resume" if self.threads.get(id).is_some_and(|t| t.fresh) => {
-                let t = &self.threads[id];
+            "session/load" | "session/resume"
+                if self.threads.lock().await.get(id).is_some_and(|t| t.fresh) =>
+            {
+                let config = options(&self.threads.lock().await[id], &self.models);
                 self.snapshot(id, json!({"sessionUpdate":"history_replace","items":[]}))
                     .await?;
-                Ok(json!({"sessionId":id,"configOptions":options(t,&self.models)}))
+                Ok(json!({"sessionId":id,"configOptions":config}))
             }
             "session/load" | "session/resume" | "session/ensure" => {
                 let paged = method != "session/load" || p["paged"] == true;
@@ -439,16 +628,18 @@ impl Connection {
                     .await
             }
             "session/close" => {
-                if self.threads.contains_key(id) {
+                if self.threads.lock().await.contains_key(id) {
                     self.rpc("thread/unsubscribe", json!({"threadId":id}))
                         .await?;
-                    self.threads.remove(id);
+                    self.threads.lock().await.remove(id);
                 }
                 Ok(json!({}))
             }
             "session/cancel" => {
                 let turn = self
                     .threads
+                    .lock()
+                    .await
                     .get(id)
                     .and_then(|t| t.turn.clone())
                     .ok_or_else(|| invalid("No active Codex turn"))?;
@@ -457,12 +648,13 @@ impl Connection {
             }
             "session/prompt" => {
                 let input = inputs(&p["prompt"])?;
-                let t = self
-                    .threads
+                let threads = self.threads.lock().await;
+                let t = threads
                     .get(id)
                     .ok_or_else(|| invalid("Codex thread is not attached"))?;
                 if let Some(turn) = &t.turn {
                     let args = json!({"threadId":id,"expectedTurnId":turn,"input":input});
+                    drop(threads);
                     self.rpc("turn/steer", args).await?;
                 } else {
                     let mut args = json!({"threadId":id,"input":input});
@@ -472,19 +664,27 @@ impl Connection {
                     if !t.effort.is_empty() {
                         args["effort"] = json!(t.effort);
                     }
+                    let generation = t.generation;
+                    drop(threads);
                     let ack = self.rpc("turn/start", args).await?;
-                    if let Some(t) = self.threads.get_mut(id) {
+                    if let Some(t) = self
+                        .threads
+                        .lock()
+                        .await
+                        .get_mut(id)
+                        .filter(|t| t.generation == generation)
+                    {
                         t.turn = ack["turn"]["id"].as_str().map(String::from);
+                        self.state(id, "running")?;
                     }
-                    self.state(id, "running")?;
                 }
                 Ok(json!({"accepted":true}))
             }
             "session/set_config_option" => {
                 let field = str_field(&p, "configId")?;
                 let value = str_field(&p, "value")?;
-                let t = self
-                    .threads
+                let mut threads = self.threads.lock().await;
+                let t = threads
                     .get_mut(id)
                     .ok_or_else(|| invalid("Codex thread is not attached"))?;
                 let opts = options(t, &self.models);
@@ -513,7 +713,7 @@ impl Connection {
             _ => Err(invalid("Unsupported Codex operation")),
         }
     }
-    async fn older(&mut self, id: &str, cursor: &Value) -> Result<(Vec<Value>, Option<Value>)> {
+    async fn older(&self, id: &str, cursor: &Value) -> Result<(Vec<Value>, Option<Value>)> {
         let anchor = str_field(cursor, "anchor")?;
         let mut args = json!({"threadId":id,"cursor":anchor,"sortDirection":"desc","limit":30});
         let method = if cursor["items"] == true {
@@ -546,7 +746,7 @@ impl Connection {
             .map(|s| json!({"anchor":s,"items":cursor["items"]}));
         Ok((items, next))
     }
-    async fn legacy_history(&mut self, id: &str, mut cursor: Option<Value>) -> Result<Vec<Value>> {
+    async fn legacy_history(&self, id: &str, mut cursor: Option<Value>) -> Result<Vec<Value>> {
         let mut pages = vec![];
         while let Some(anchor) = cursor {
             let (items, next) = self.older(id, &anchor).await?;
@@ -574,7 +774,7 @@ impl Connection {
             })
     }
     async fn attach(
-        &mut self,
+        &self,
         res: Value,
         mut items: Vec<Value>,
         cursor: Option<Value>,
@@ -621,15 +821,15 @@ impl Connection {
                 "idle"
             },
         )?;
-        self.threads.insert(id.into(), state);
+        self.threads.lock().await.insert(id.into(), state);
         Ok(json!({"sessionId":id,"configOptions":config}))
     }
-    async fn event(&mut self, msg: Value) -> Result<()> {
+    async fn event(&self, msg: Value) -> Result<()> {
         let method = msg["method"].as_str().unwrap_or_default();
         let p = &msg["params"];
         let id = p["threadId"].as_str().unwrap_or_default();
         if let Some(request) = msg.get("id") {
-            if self.threads.contains_key(id)
+            if self.threads.lock().await.contains_key(id)
                 && matches!(
                     method,
                     "item/commandExecution/requestApproval" | "item/fileChange/requestApproval"
@@ -637,6 +837,8 @@ impl Connection {
             {
                 let token = uuid::Uuid::new_v4().to_string();
                 self.approvals
+                    .lock()
+                    .await
                     .insert(token.clone(), (id.into(), request.clone()));
                 let title = p["command"]
                     .as_str()
@@ -669,17 +871,25 @@ impl Connection {
             }
             return Ok(());
         }
-        let Some(t) = self.threads.get_mut(id) else {
+        let mut threads = self.threads.lock().await;
+        let Some(t) = threads.get_mut(id) else {
             return Ok(());
         };
         match method {
             "turn/started" => {
+                t.generation += 1;
                 t.fresh = false;
                 t.turn = p["turn"]["id"].as_str().map(str::to_owned);
                 t.streamed.clear();
                 self.state(id, "running")?;
             }
             "turn/completed" => {
+                if let (Some(current), Some(done)) = (t.turn.as_deref(), p["turn"]["id"].as_str()) {
+                    if current != done {
+                        return Ok(());
+                    }
+                }
+                t.generation += 1;
                 t.turn = None;
                 t.streamed.clear();
                 if let Some(message) = p["turn"]["error"]["message"].as_str() {
@@ -696,8 +906,8 @@ impl Connection {
                 if let Some(model) = s["model"].as_str() {
                     t.model = model.to_owned();
                 }
-                if let Some(e) = s["effort"].as_str() {
-                    t.effort = e.to_owned();
+                if let Some(e) = s.get("effort") {
+                    t.effort = e.as_str().unwrap_or_default().to_owned();
                 }
                 let config = options(t, &self.models);
                 self.notify("codex/config", json!({"sessionId":id,"options":config}))?;
@@ -755,13 +965,13 @@ impl Connection {
                 self.update(id, update)?;
             }
             "serverRequest/resolved" => {
-                let token = self
-                    .approvals
+                let mut approvals = self.approvals.lock().await;
+                let token = approvals
                     .iter()
                     .find(|(_, (sid, rid))| sid == id && rid == &p["requestId"])
                     .map(|(k, _)| k.clone());
                 if let Some(token) = token {
-                    self.approvals.remove(&token);
+                    approvals.remove(&token);
                     self.notify("codex/resolved", json!({"sessionId":id,"token":token}))?;
                 }
             }

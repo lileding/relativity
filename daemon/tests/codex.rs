@@ -128,6 +128,7 @@ async fn shared_thread_history_live_turn_approval_and_cancel() {
                     assert_eq!(p["effort"], "high");
                     send(&mut ws, json!({"id":id,"result":{"turn":{"id":"t"}}})).await;
                     send(&mut ws,json!({"method":"turn/started","params":{"threadId":"shared","turn":{"id":"t"}}})).await;
+                    send(&mut ws,json!({"method":"turn/completed","params":{"threadId":"shared","turn":{"id":"old"}}})).await;
                     send(&mut ws,json!({"method":"item/agentMessage/delta","params":{"threadId":"other","itemId":"a","delta":"foreign"}})).await;
                     send(&mut ws,json!({"method":"item/agentMessage/delta","params":{"threadId":"shared","itemId":"b","delta":"answer"}})).await;
                     send(&mut ws,json!({"method":"item/completed","params":{"threadId":"shared","item":{"type":"agentMessage","id":"b","text":"answer"}}})).await;
@@ -236,6 +237,16 @@ async fn shared_thread_history_live_turn_approval_and_cancel() {
         .find(|row| row["itemId"] == "call_q")
         .unwrap();
     assert_eq!(question["questions"][0]["options"], json!(["A", "B"]));
+    let rejected = h
+        .handle_client_request(
+            "apple",
+            RpcId::Int(9),
+            "x-relativity/permission.respond",
+            json!({"approvalId":approval["params"]["approvalId"],"optionId":"invented"}),
+        )
+        .await;
+    assert!(rejected.error.is_some());
+    assert_eq!(h.arbiter.list_pending(Some("shared")).unwrap().len(), 1);
     call(
         &h,
         "x-relativity/permission.respond",
@@ -1035,4 +1046,49 @@ async fn report_attachments_are_scoped_to_the_authorized_workspace() {
             }
         }
     }
+}
+
+#[tokio::test]
+async fn codex_independent_calls_and_connection_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let control = dir.path().join("app-server-control");
+    std::fs::create_dir(&control).unwrap();
+    let listener = UnixListener::bind(control.join("app-server-control.sock")).unwrap();
+    let h = hub(dir.path(), dir.path());
+    let server = async {
+        let mut ws = accept_async(listener.accept().await.unwrap().0)
+            .await
+            .unwrap();
+        let init = receive(&mut ws).await;
+        send(
+            &mut ws,
+            json!({"id":init["id"],"result":{"userAgent":"test/1"}}),
+        )
+        .await;
+        assert_eq!(receive(&mut ws).await["method"], "initialized");
+        let models = receive(&mut ws).await;
+        send(&mut ws, json!({"id":models["id"],"result":{"data":[]}})).await;
+        let a = receive(&mut ws).await;
+        let b = receive(&mut ws).await;
+        for request in [b, a] {
+            send(&mut ws,json!({"id":request["id"],"result":{"data":[],"nextCursor":request["params"]["cursor"]}})).await;
+        }
+        std::future::pending::<()>().await;
+    };
+    let client = async {
+        let list = |cursor| {
+            h.supervisor
+                .call_in_cwd("codex", "", "session/list", json!({"cursor":cursor}))
+        };
+        let (a, b) = tokio::join!(list("one"), list("two"));
+        assert_eq!(a.unwrap()["nextCursor"], "one");
+        assert_eq!(b.unwrap()["nextCursor"], "two");
+        let capabilities = call(&h, "x-relativity/codex.capabilities", json!({})).await;
+        assert_eq!(capabilities["userAgent"], "test/1");
+    };
+    timeout(Duration::from_secs(3), async {
+        tokio::select! {()=server=>panic!(),()=client=>{}}
+    })
+    .await
+    .unwrap();
 }

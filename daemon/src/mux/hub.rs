@@ -526,6 +526,10 @@ impl Hub {
     ) -> JsonRpcResponse {
         let res = match method {
             "x-relativity/host.info" => Ok(json!(self.snapshot().await)),
+            "x-relativity/codex.capabilities" => self.supervisor
+                .call_in_cwd("codex", "", "codex/capabilities", json!({}))
+                .await
+                .map_err(|error| error.to_rpc_error()),
             "x-relativity/workspaces.browse" => self.rpc_workspaces_browse(params),
             "x-relativity/workspaces.list" => self.rpc_workspaces_list(),
             "x-relativity/workspaces.upsert" => self.rpc_workspaces_upsert(params).await,
@@ -1002,36 +1006,39 @@ impl Hub {
             .and_then(|v| v.as_str())
             .unwrap_or(client_id);
 
+        // A failed socket write must not consume the approval in SQLite.
+        let pending = self.arbiter.list_pending(None)
+            .map_err(|error| RpcError::new(-32603, error))?
+            .into_iter().find(|entry| entry.approval_id == approval_id);
+        let Some(pending) = pending else {
+            return Ok(json!({"applied":false,"reason":"alreadyResolved"}));
+        };
+        let session = self.store.get_session(&pending.session_id)
+            .map_err(|error| RpcError::new(-32603, error.to_string()))?
+            .ok_or_else(|| RpcError::new(-32602, "Unknown approval session"))?;
+        let rpc_id: RpcId = serde_json::from_value(pending.upstream_rpc_id)
+            .map_err(|error| RpcError::new(-32603, error.to_string()))?;
+        if session.harness_id == "codex" {
+            self.supervisor.call_in_cwd("codex", &session.cwd, "approval", json!({
+                "id":rpc_id,"result":permission_selected_result(option_id),
+                "answers":params["answers"]
+            })).await.map_err(|error| error.to_rpc_error())?;
+        }
         match self
             .arbiter
             .respond(approval_id, option_id, resolved_by)
             .map_err(|e| RpcError::new(-32603, e))?
         {
             ApprovalResolutionOutcome::Resolved(rec) => {
-                let sess = self
-                    .store
-                    .get_session(&rec.session_id)
-                    .ok()
-                    .flatten();
-                let harness_id = sess
-                    .as_ref()
-                    .map(|s| s.harness_id.as_str())
-                    .unwrap_or("agy");
-                let fallback_cwd = sess.as_ref().map(|s| s.cwd.as_str()).unwrap_or("");
-                let rpc_id: RpcId = serde_json::from_value(rec.upstream_rpc_id.clone())
-                    .unwrap_or_else(|_| RpcId::Int(0));
-
-                self.supervisor
-                    .send_response_for_session(
-                        harness_id,
+                if session.harness_id != "codex" {
+                    self.supervisor.send_response_for_session(
+                        &session.harness_id,
                         &rec.session_id,
-                        fallback_cwd,
+                        &session.cwd,
                         rpc_id,
                         permission_selected_result(option_id),
-                    )
-                    .await
-                    .map_err(|e| e.to_rpc_error())?;
-
+                    ).await.map_err(|error| error.to_rpc_error())?;
+                }
                 let _ = self
                     .store
                     .update_session_run_state(&rec.session_id, "running");
