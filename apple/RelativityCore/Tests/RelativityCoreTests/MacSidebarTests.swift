@@ -115,6 +115,9 @@ final class MacSidebarTests: XCTestCase {
         XCTAssertNil(result.nextCursor)
         XCTAssertTrue(CodexActionPage.localMatches(" ", in: items).rows.isEmpty)
         XCTAssertEqual(CodexActionPage.editAction(section: "find", key: nil), "find")
+        for section in ["fileSearch", "pluginSearch"] {
+            XCTAssertEqual(CodexActionPage.editAction(section: section, key: nil), section)
+        }
     }
 
     func testCodexLocalActivityShowsRecentMessagesWithoutEmptyRows() {

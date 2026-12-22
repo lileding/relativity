@@ -442,7 +442,7 @@ public struct CodexActionPage: Decodable, Sendable {
         switch section {
         case "queue": return key == nil ? "enqueue" : "editQueued"
         case "goal": return "setGoal"
-        case "search", "find": return section
+        case "search", "find", "fileSearch", "pluginSearch": return section
         case "projects": return key == nil ? "createProject" : "renameProject"
         case "sections": return key == nil ? "createSection" : "renameSection"
         default: return nil

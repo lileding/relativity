@@ -1140,7 +1140,7 @@ private struct CodexTools: View {
     @State private var localResults = false
     @State private var query = ""
 
-    private var searching: Bool { section == "search" || section == "find" }
+    private var searching: Bool { ["search", "find", "fileSearch", "pluginSearch"].contains(section) }
 
     private let sections: [(String, [(String, String)])] = [
         (
@@ -1155,7 +1155,7 @@ private struct CodexTools: View {
             "Workspace",
             [
                 ("search", "Search conversations"), ("archived", "Archived"), ("projects", "Projects"),
-                ("files", "Project files"), ("sections", "Sections"),
+                ("files", "Project files"), ("fileSearch", "Find project files"), ("sections", "Sections"),
             ]
         ),
         (
@@ -1170,7 +1170,8 @@ private struct CodexTools: View {
         (
             "Extensions",
             [
-                ("skills", "Skills"), ("plugins", "Plugins"), ("catalog", "Plugin catalog"), ("hooks", "Hooks"),
+                ("skills", "Skills"), ("plugins", "Plugins"), ("catalog", "Plugin catalog"),
+                ("pluginSearch", "Search plugins"), ("hooks", "Hooks"),
                 ("apps", "Apps"), ("installedApps", "Installed apps"), ("mcp", "MCP servers"),
             ]
         ),
@@ -1193,6 +1194,8 @@ private struct CodexTools: View {
         switch section {
         case "search": return "Search"
         case "find": return "Find in conversation"
+        case "fileSearch": return "File name"
+        case "pluginSearch": return "Plugin name"
         case "projects": return editingKey == nil ? "Project name for current directory" : "Project name"
         case "sections": return "Section name"
         case "goal": return "Goal"

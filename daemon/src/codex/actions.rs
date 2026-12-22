@@ -93,12 +93,22 @@ pub(super) fn operation(
         "sections" => ("threadSection/list", host_page),
         "attachments" => ("thread/attachment/list", page),
         "memory" => ("thread/memory/read", thread),
-        "files" | "createProject" => {
+        "files" | "createProject" | "fileSearch" | "pluginSearch" => {
             let root = std::path::Path::new(cwd);
             if !root.is_absolute() || root.parent().is_none() {
                 return Err(invalid("Invalid project directory"));
             }
-            if action == "createProject" {
+            if action == "fileSearch" {
+                (
+                    "fuzzyFileSearch",
+                    json!({"roots":[cwd],"query":text()?,"cancellationToken":null}),
+                )
+            } else if action == "pluginSearch" {
+                (
+                    "plugin/search",
+                    json!({"cwds":[cwd],"searchTerm":text()?,"limit":30,"cursor":cursor}),
+                )
+            } else if action == "createProject" {
                 (
                     "project/create",
                     json!({"name":text()?,"roots":[{"path":cwd}],"idempotencyKey":uuid::Uuid::new_v4().to_string()}),
@@ -463,6 +473,33 @@ pub(super) fn display(action: &str, result: &Value) -> Value {
         "memory" => {
             if let Some(text) = result["summary"].as_str() {
                 add("Memory", text.to_owned(), &Value::Null);
+            }
+        }
+        "fileSearch" => {
+            for file in data("files") {
+                if let Some(path) = file["path"].as_str().filter(|path| {
+                    !path
+                        .split('/')
+                        .any(|part| part.is_empty() || part.starts_with('.'))
+                }) {
+                    add(path, fields(file, &["match_type"]), &Value::Null);
+                }
+            }
+        }
+        "pluginSearch" => {
+            for result in data("data") {
+                let plugin = &result["plugin"];
+                if let Some(name) = plugin["name"].as_str() {
+                    let detail = [
+                        result["marketplaceName"].as_str(),
+                        plugin["version"].as_str(),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                    add(name, detail, &Value::Null);
+                }
             }
         }
         "files" => {
@@ -899,4 +936,37 @@ fn voice_and_skill_actions_only_use_server_listed_choices() {
         json!({"voice":"two"})
     );
     assert!(operation("enableSkill", "shared", "/repo", &args).is_err());
+}
+
+#[test]
+fn searches_scope_to_current_directory_and_only_show_public_results() {
+    let params = json!({"text":"Preview","roots":["/"],"cwds":["/"],"cursor":"next"});
+    let (rpc, args) = operation("fileSearch", "s", "/repo", &params).unwrap();
+    assert_eq!(rpc, "fuzzyFileSearch");
+    assert_eq!(
+        args,
+        json!({"roots":["/repo"],"query":"Preview","cancellationToken":null})
+    );
+    assert!(operation("fileSearch", "s", "/", &params).is_err());
+    let files = display(
+        "fileSearch",
+        &json!({"files":[
+        {"path":"src/Preview.txt","file_name":"Preview.txt","root":"/repo"},
+        {"path":"src/.private/hidden.txt"},{"path":"../outside"},{"path":"/root/file"}]}),
+    );
+    assert_eq!(files["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(files["rows"][0]["title"], "src/Preview.txt");
+    let (rpc, args) = operation("pluginSearch", "s", "/repo", &params).unwrap();
+    assert_eq!(rpc, "plugin/search");
+    assert_eq!(args["cwds"], json!(["/repo"]));
+    assert_eq!(args["searchTerm"], "Preview");
+    assert_eq!(args["cursor"], "next");
+    let plugins = display(
+        "pluginSearch",
+        &json!({"data":[{"marketplaceName":"Store","marketplacePath":"PRIVATE","plugin":{"name":"Preview","version":"1.1","source":"PRIVATE"}}],"nextCursor":"more"}),
+    );
+    assert_eq!(plugins["rows"][0]["title"], "Preview");
+    assert_eq!(plugins["nextCursor"], "more");
+    assert!(plugins.to_string().contains("Store"));
+    assert!(!plugins.to_string().contains("PRIVATE"));
 }
