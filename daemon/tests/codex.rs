@@ -112,6 +112,18 @@ async fn shared_thread_history_live_turn_approval_and_cancel() {
                     assert_eq!(p["cursor"], "before");
                     json!({"data":[{"id":"earlier","items":[{"type":"agentMessage","text":"earlier"}]}]})
                 }
+                "thread/settings/update" => {
+                    assert_eq!(p, &json!({"threadId":"shared","effort":"high"}));
+                    json!({})
+                }
+                "turn/settings/update" => {
+                    assert_eq!(p, &json!({"threadId":"shared","turnId":"t","model":"test"}));
+                    json!({"status":"applied"})
+                }
+                "thread/section/move" => {
+                    assert_eq!(p, &json!({"threadId":"shared","sectionId":"reports"}));
+                    json!({})
+                }
                 "turn/steer" => {
                     assert_eq!(p["expectedTurnId"], "t");
                     assert_eq!(p["input"][0]["text"], REPLY);
@@ -149,6 +161,10 @@ async fn shared_thread_history_live_turn_approval_and_cancel() {
                             "questions":[{"title":"Which?","options":["A","B"]}]}}}),
                     )
                     .await;
+                    send(&mut ws,json!({"method":"item/started","params":{"threadId":"shared","turnId":"t","item":{"id":"tool","type":"commandExecution","status":"inProgress","command":"build"}}})).await;
+                    for delta in ["第一行", "\nsecond line"] {
+                        send(&mut ws,json!({"method":"item/commandExecution/outputDelta","params":{"threadId":"shared","turnId":"t","itemId":"tool","delta":delta}})).await;
+                    }
                     send(&mut ws,json!({"id":"approval","method":"item/commandExecution/requestApproval","params":{"threadId":"shared","turnId":"t","itemId":"c","command":"pwd"}})).await;
                     continue;
                 }
@@ -240,6 +256,28 @@ async fn shared_thread_history_live_turn_approval_and_cancel() {
         json!({"sessionId":"shared"}),
     )
     .await;
+    let tools: Vec<_> = page["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["itemId"] == "tool")
+        .collect();
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0]["toolCall"]["title"], "build");
+    assert_eq!(tools[0]["hasDetail"], true);
+    assert!(tools[0]["toolCall"].get("rawOutput").is_none());
+    let full = call(
+        &h,
+        "x-relativity/session.message",
+        json!({"sessionId":"shared","id":tools[0]["id"]}),
+    )
+    .await;
+    assert_eq!(full["toolCall"]["rawOutput"], "第一行\nsecond line");
+    for (action, key) in [("setTurnModel", "test"), ("moveToSection", "reports")] {
+        let params = json!({"sessionId":"shared","action":action,"key":key,"threadId":"foreign","turnId":"stale"});
+        let response = call(&h, "x-relativity/codex.action", params).await;
+        assert_eq!(response["rows"], json!([]));
+    }
     let question = page["messages"]
         .as_array()
         .unwrap()

@@ -411,6 +411,17 @@ public struct ToggleResult: Codable, Sendable, Equatable {
 }
 
 public struct CodexActionPage: Decodable, Sendable {
+    public static func editAction(section: String, key: String?) -> String? {
+        switch section {
+        case "queue": return key == nil ? "enqueue" : "editQueued"
+        case "goal": return "setGoal"
+        case "search": return "search"
+        case "projects": return key == nil ? "createProject" : "renameProject"
+        case "sections": return key == nil ? "createSection" : "renameSection"
+        default: return nil
+        }
+    }
+
     public struct Row: Decodable, Sendable {
         public let title: String
         public let detail: String

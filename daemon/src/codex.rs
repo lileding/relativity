@@ -109,8 +109,40 @@ struct Thread {
     model: String,
     effort: String,
     streamed: HashSet<String>,
+    live_output: HashMap<String, String>,
 }
 impl Thread {
+    fn tool_progress(&mut self, method: &str, p: &Value) -> Option<Value> {
+        let item = p["itemId"].as_str().filter(|s| !s.is_empty())?;
+        let turn = p["turnId"].as_str()?;
+        if self.turn.as_deref() != Some(turn) {
+            return None;
+        }
+        let mut update = json!({"sessionUpdate":"tool_call_update","itemId":item,"toolCallId":item,"turnId":turn});
+        match method {
+            "item/fileChange/patchUpdated" => {
+                update["content"] = diff_content(p["changes"].as_array()?)
+            }
+            "item/mcpToolCall/progress" => update["rawOutput"] = json!(p["message"].as_str()?),
+            "item/commandExecution/outputDelta" | "item/fileChange/outputDelta" => {
+                // Only retain a live tail. The completed item supplies the authoritative output.
+                let delta = p["delta"].as_str()?;
+                let output = self.live_output.entry(item.to_owned()).or_default();
+                output.push_str(delta);
+                if output.len() > 8192 {
+                    let mut cut = output.len() - 8192;
+                    while !output.is_char_boundary(cut) {
+                        cut += 1;
+                    }
+                    *output = output[cut..].to_owned();
+                }
+                update["rawOutput"] = json!(output);
+            }
+            _ => return None,
+        }
+        Some(update)
+    }
+
     fn from_response(res: &Value) -> Self {
         Self {
             model: res["model"].as_str().unwrap_or_default().into(),
@@ -476,6 +508,57 @@ impl Connection {
         assign_projects(sessions, &desktop, &Value::Array(projects));
         Ok(())
     }
+    async fn edit_queue_input(&self, id: &str, key: &str, text: &str) -> Result<Value> {
+        let mut cursor = Value::Null;
+        let mut seen = HashSet::new();
+        loop {
+            let mut page = self
+                .rpc(
+                    "thread/queue/list",
+                    json!({"threadId":id,"cursor":cursor,"limit":50}),
+                )
+                .await?;
+            for row in page["data"].as_array_mut().into_iter().flatten() {
+                if row["id"] != key {
+                    continue;
+                }
+                let mut input = row["input"].take();
+                let mut texts = input
+                    .as_array_mut()
+                    .into_iter()
+                    .flatten()
+                    .filter(|block| block["type"] == "text");
+                let first = texts.next();
+                if texts.next().is_some()
+                    || first.as_ref().is_some_and(|block| {
+                        block["text_elements"]
+                            .as_array()
+                            .is_some_and(|a| !a.is_empty())
+                    })
+                {
+                    return Err(invalid(
+                        "Editing structured text would change its formatting",
+                    ));
+                }
+                if let Some(block) = first {
+                    block["text"] = json!(text);
+                } else {
+                    input
+                        .as_array_mut()
+                        .ok_or_else(|| invalid("Missing queued input"))?
+                        .insert(0, json!({"type":"text","text":text,"text_elements":[]}));
+                }
+                return Ok(input);
+            }
+            let Some(next) = page["nextCursor"].as_str() else {
+                return Err(invalid("Queued message no longer exists"));
+            };
+            if !seen.insert(next.to_owned()) {
+                return Err(invalid("Repeated queue cursor"));
+            }
+            cursor = json!(next);
+        }
+    }
     async fn handle(&self, method: &str, p: Value) -> Result<Value> {
         if method == "codex/capabilities" {
             return Ok(
@@ -485,8 +568,17 @@ impl Connection {
         if method == "codex/action" {
             let id = str_field(&p, "sessionId")?;
             let action = str_field(&p, "action")?;
-            let (rpc, args) = actions::operation(action, id, str_field(&p, "cwd")?, &p)?;
-            if matches!(action, "archive" | "revert") {
+            let (rpc, mut args) = actions::operation(action, id, str_field(&p, "cwd")?, &p)?;
+            if action == "editQueued" {
+                args["input"] = self
+                    .edit_queue_input(
+                        id,
+                        str_field(&args, "queuedSubmissionId")?,
+                        str_field(&p, "text")?,
+                    )
+                    .await?;
+            }
+            if matches!(action, "archive" | "revert" | "review") {
                 let read = self
                     .rpc("thread/read", json!({"threadId":id,"includeTurns":false}))
                     .await?;
@@ -505,13 +597,23 @@ impl Connection {
                     }
                 }
             }
-            if action == "setModel"
+            if matches!(action, "setModel" | "setTurnModel")
                 && !self
                     .models
                     .iter()
                     .any(|m| m["id"] == args["model"] && m["hidden"] != true)
             {
                 return Err(invalid("Unknown Codex model"));
+            }
+            if action == "setTurnModel" {
+                let turn = self
+                    .threads
+                    .lock()
+                    .await
+                    .get(id)
+                    .and_then(|thread| thread.turn.clone())
+                    .ok_or_else(|| invalid("No active Codex turn"))?;
+                args["turnId"] = json!(turn);
             }
             let result = self.rpc(rpc, args).await.map_err(|error| match error {
                 Error::Rpc { code: -32601, .. } => Error::Rpc {
@@ -546,6 +648,9 @@ impl Connection {
                             json!({"sessionId":id,"options":options(t,&self.models)}),
                         )?;
                     }
+                }
+                "setTurnModel" if result["status"] != "applied" => {
+                    return Err(invalid("The active turn is no longer available"))
                 }
                 "stopTerminal" if result["terminated"] == false => {
                     return Err(invalid("Terminal was not stopped"))
@@ -774,6 +879,26 @@ impl Connection {
                 }) {
                     return Err(invalid("Invalid Codex model or effort"));
                 }
+                let setting = if field == "model" { "model" } else { "effort" };
+                drop(threads);
+                let result = self
+                    .rpc(
+                        "thread/settings/update",
+                        json!({"threadId":id,(setting):value}),
+                    )
+                    .await;
+                match result {
+                    Err(Error::Rpc { code: -32601, .. }) => {
+                        warn!("Host lacks persistent settings, applying to future turns locally")
+                    }
+                    other => {
+                        other?;
+                    }
+                }
+                let mut threads = self.threads.lock().await;
+                let t = threads
+                    .get_mut(id)
+                    .ok_or_else(|| invalid("Codex thread detached while saving settings"))?;
                 if field == "model" {
                     t.model = value.into();
                     t.effort = self
@@ -977,6 +1102,7 @@ impl Connection {
                 t.fresh = false;
                 t.turn = p["turn"]["id"].as_str().map(str::to_owned);
                 t.streamed.clear();
+                t.live_output.clear();
                 self.state(id, "running")?;
             }
             "turn/completed" => {
@@ -988,6 +1114,7 @@ impl Connection {
                 t.generation += 1;
                 t.turn = None;
                 t.streamed.clear();
+                t.live_output.clear();
                 if let Some(message) = p["turn"]["error"]["message"].as_str() {
                     self.update(id, chunk("agent_message_chunk", message))?;
                 }
@@ -1025,10 +1152,21 @@ impl Connection {
                     self.update(id, update)?;
                 }
             }
+            "item/fileChange/patchUpdated"
+            | "item/mcpToolCall/progress"
+            | "item/commandExecution/outputDelta"
+            | "item/fileChange/outputDelta" => {
+                if let Some(update) = t.tool_progress(method, p) {
+                    self.update(id, update)?;
+                }
+            }
             "item/started" | "item/completed" => {
                 let item = &p["item"];
                 let item_id = item["id"].as_str().unwrap_or_default();
                 let started = method == "item/started";
+                if !started {
+                    t.live_output.remove(item_id);
+                }
                 if started {
                     match item["type"].as_str() {
                         Some("userMessage") => {
@@ -1211,6 +1349,15 @@ fn history_cursor(res: &Value) -> Option<Value> {
         .map(|anchor| json!({"anchor":anchor,"items":res["itemsBackwardsCursor"].is_string()}))
 }
 
+fn diff_content(changes: &[Value]) -> Value {
+    let diff = changes
+        .iter()
+        .filter_map(|c| Some(format!("{}\n{}", c["path"].as_str()?, c["diff"].as_str()?)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    json!([{"type":"diff","newText":diff}])
+}
+
 fn item_update(item: &Value, turn: Option<&str>) -> Result<Option<Value>> {
     let kind = str_field(item, "type")?;
     let mut update = match kind {
@@ -1265,14 +1412,7 @@ fn item_update(item: &Value, turn: Option<&str>) -> Result<Option<Value>> {
                 "rawOutput":item.get("aggregatedOutput").or_else(||item.get("result"))
             });
             if let Some(changes) = item["changes"].as_array() {
-                let diff = changes
-                    .iter()
-                    .filter_map(|c| {
-                        Some(format!("{}\n{}", c["path"].as_str()?, c["diff"].as_str()?))
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                update["content"] = json!([{"type":"diff","newText":diff}]);
+                update["content"] = diff_content(changes);
             }
             update
         }
@@ -1502,5 +1642,136 @@ mod native_contract {
             assert_eq!(row["turnId"], "t");
             assert!(!row.to_string().contains("do-not-copy"));
         }
+    }
+}
+
+#[cfg(test)]
+mod live_progress {
+    use super::*;
+    #[test]
+    fn deltas_are_bounded_and_nested_tool_updates_are_independent() {
+        let mut thread = Thread {
+            turn: Some("t".into()),
+            ..Thread::default()
+        };
+        let progress =
+            |thread: &mut Thread, method: &str, p: Value| thread.tool_progress(method, &p).unwrap();
+        let command = "item/commandExecution/outputDelta";
+        let patch = "item/fileChange/patchUpdated";
+        let mcp = "item/mcpToolCall/progress";
+        let data = json!({"itemId":"a","turnId":"t","delta":"甲".repeat(6000)});
+        let update = progress(&mut thread, command, data);
+        let output = update["rawOutput"].as_str().unwrap();
+        assert!(output.len() <= 8192);
+        assert!(output.ends_with("甲甲"));
+        assert_eq!(update["turnId"], "t");
+        assert_eq!(update["toolCallId"], "a");
+        assert_eq!(
+            progress(
+                &mut thread,
+                mcp,
+                json!({"turnId":"t","itemId":"b","message":"running"})
+            )["rawOutput"],
+            "running"
+        );
+        let change = progress(
+            &mut thread,
+            patch,
+            json!({"turnId":"t","itemId":"c","changes":[{"path":"main.rs","diff":"@@ added"}]}),
+        );
+        assert_eq!(change["content"][0]["newText"], "main.rs\n@@ added");
+        assert!(thread
+            .tool_progress(
+                command,
+                &json!({"itemId":"a","turnId":"old","delta":"wrong"})
+            )
+            .is_none());
+        assert!(thread
+            .tool_progress(command, &json!({"turnId":"t","delta":"unknown"}))
+            .is_none());
+    }
+}
+
+#[cfg(test)]
+mod action_contract {
+    use super::*;
+
+    #[tokio::test]
+    async fn edits_keep_rich_inputs_and_settings_reach_the_active_server() {
+        let (outbound, mut messages) = mpsc::channel(4);
+        let (events, _incoming) = mpsc::unbounded_channel();
+        let connection = Connection {
+            desktop_state: PathBuf::new(),
+            outbound,
+            events,
+            identity: Value::Null,
+            models: vec![
+                json!({"id":"test","supportedReasoningEfforts":[{"reasoningEffort":"high"}]}),
+            ],
+            threads: Mutex::new(HashMap::from([(
+                "shared".into(),
+                Thread {
+                    turn: Some("t".into()),
+                    model: "test".into(),
+                    ..Thread::default()
+                },
+            )])),
+            approvals: Mutex::default(),
+            loading: Mutex::default(),
+        };
+        let server = async {
+            let rich = json!([{"type":"text","text":"old","text_elements":[]},{"type":"image","fileId":"image-id"}]);
+            let replies = [
+                ("thread/queue/list", json!({"nextCursor":"next","data":[]})),
+                (
+                    "thread/queue/list",
+                    json!({"data":[{"id":"q","input":rich}]}),
+                ),
+                ("thread/queue/update", json!({})),
+                ("thread/settings/update", json!({})),
+                (
+                    "turn/settings/update",
+                    json!({"status":"targetUnavailable"}),
+                ),
+                ("thread/section/move", json!({})),
+            ];
+            for (method, response) in replies {
+                let outbound = messages.recv().await.unwrap();
+                assert_eq!(outbound.message["method"], method);
+                let args = &outbound.message["params"];
+                assert_eq!(args["threadId"], "shared");
+                match method {
+                    "thread/queue/update" => {
+                        assert_eq!(args["input"][0]["text"], "new");
+                        assert_eq!(args["input"][1], rich[1]);
+                    }
+                    "thread/settings/update" => assert_eq!(args["effort"], "high"),
+                    "turn/settings/update" => assert_eq!(args["turnId"], "t"),
+                    "thread/section/move" => assert_eq!(args["sectionId"], "reports"),
+                    _ => {}
+                }
+                outbound.response.send(Ok(response)).unwrap();
+            }
+        };
+        let client = async {
+            let action = |name: &str, key: &str| {
+                connection.handle("codex/action",json!({"sessionId":"shared","cwd":"/repo","action":name,"key":key,"turnId":"foreign","text":"new"}))
+            };
+            action("editQueued", "q").await.unwrap();
+            connection
+                .handle(
+                    "session/set_config_option",
+                    json!({"sessionId":"shared","configId":"reasoning_effort","value":"high"}),
+                )
+                .await
+                .unwrap();
+            assert!(action("setTurnModel", "test").await.is_err());
+            action("moveToSection", "reports").await.unwrap();
+        };
+        timeout(Duration::from_secs(2), async {
+            tokio::join!(server, client)
+        })
+        .await
+        .unwrap();
     }
 }

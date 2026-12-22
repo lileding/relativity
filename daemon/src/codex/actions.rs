@@ -18,7 +18,15 @@ pub(super) fn operation(
             }
         })
     };
-    let key = || str_field(p, "key");
+    let key = || {
+        str_field(p, "key").and_then(|key| {
+            if key.trim().is_empty() || key.len() > 1024 {
+                Err(invalid("Invalid action target"))
+            } else {
+                Ok(key)
+            }
+        })
+    };
     let input = || text().map(|s| json!([{"type":"text","text":s,"text_elements":[]}]));
     let cursor = p["cursor"].as_str();
     let page = json!({"threadId":id,"cursor":cursor,"limit":50});
@@ -39,15 +47,38 @@ pub(super) fn operation(
             "thread/revert",
             json!({"threadId":id,"beforeTurnId":key()?}),
         ),
+        "createSection" => ("threadSection/create", json!({"name":text()?})),
+        "renameSection" => (
+            "threadSection/update",
+            json!({"sectionId":key()?,"name":text()?}),
+        ),
+        "deleteSection" => ("threadSection/delete", json!({"sectionId":key()?})),
+        "moveToSection" => (
+            "thread/section/move",
+            json!({"threadId":id,"sectionId":key()?}),
+        ),
+        "leaveSection" => (
+            "thread/section/move",
+            json!({"threadId":id,"sectionId":null}),
+        ),
+        "renameProject" => ("project/update", json!({"projectId":key()?,"name":text()?})),
+        "projectDetails" => ("project/read", json!({"projectId":key()?})),
         "sections" => ("threadSection/list", host_page),
         "attachments" => ("thread/attachment/list", page),
         "memory" => ("thread/memory/read", thread),
-        "files" => {
+        "files" | "createProject" => {
             let root = std::path::Path::new(cwd);
             if !root.is_absolute() || root.parent().is_none() {
                 return Err(invalid("Invalid project directory"));
             }
-            ("fs/readDirectory", json!({"path":cwd}))
+            if action == "createProject" {
+                (
+                    "project/create",
+                    json!({"name":text()?,"roots":[{"path":cwd}],"idempotencyKey":uuid::Uuid::new_v4().to_string()}),
+                )
+            } else {
+                ("fs/readDirectory", json!({"path":cwd}))
+            }
         }
         "reorder" => {
             let ids = p["ids"]
@@ -85,6 +116,30 @@ pub(super) fn operation(
         "removeQueued" => (
             "thread/queue/delete",
             json!({"threadId":id,"queuedSubmissionId":key()?}),
+        ),
+        "review" => (
+            "review/start",
+            json!({"threadId":id,"target":{"type":"uncommittedChanges"},"delivery":"inline"}),
+        ),
+        "pauseGoal" | "resumeGoal" => (
+            "thread/goal/set",
+            json!({"threadId":id,"status":if action=="pauseGoal" {"paused"} else {"active"},"origin":"user"}),
+        ),
+        "enableMemory" | "disableMemory" => (
+            "thread/memoryMode/set",
+            json!({"threadId":id,"mode":if action=="enableMemory" {"enabled"} else {"disabled"}}),
+        ),
+        "memoryStatus" => ("memory/status", json!({})),
+        "cleanTerminals" => ("thread/backgroundTerminals/clean", thread),
+        "providerCapabilities" => ("modelProvider/capabilities/read", json!({})),
+        "modes" => ("collaborationMode/list", json!({})),
+        "catalog" => ("plugin/list", json!({"cwds":[cwd]})),
+        "installedApps" => ("app/installed", thread),
+        "realtimeHistory" => ("thread/realtime/list", page),
+        "reloadMcp" => ("config/mcpServer/reload", Value::Null),
+        "setTurnModel" => (
+            "turn/settings/update",
+            json!({"threadId":id,"model":key()?}),
         ),
         "goal" => ("thread/goal/get", thread),
         "setGoal" => (
@@ -146,6 +201,65 @@ pub(super) fn display(action: &str, result: &Value) -> Value {
     };
     let data = |name: &str| result[name].as_array().into_iter().flatten();
     match action {
+        "projects" | "projectDetails" => {
+            for project in data("data").chain(result.get("project")) {
+                let paths = project["roots"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|r| r["path"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                add(
+                    project["name"].as_str().unwrap_or("Project"),
+                    paths,
+                    &project["id"],
+                );
+            }
+        }
+        "providerCapabilities" => {
+            for (field, title) in [
+                ("imageGeneration", "Image generation"),
+                ("webSearch", "Web search"),
+            ] {
+                if let Some(value) = result[field].as_bool() {
+                    add(
+                        title,
+                        if value { "Supported" } else { "Unavailable" }.into(),
+                        &Value::Null,
+                    );
+                }
+            }
+        }
+        "memoryStatus" => add(
+            "Memory",
+            fields(result, &["v2Ready", "v2ConsolidatedThreads"]),
+            &Value::Null,
+        ),
+        "installedApps" => {
+            for app in data("apps") {
+                add(
+                    app["runtimeName"]
+                        .as_str()
+                        .or_else(|| app["id"].as_str())
+                        .unwrap_or("App"),
+                    fields(app, &["enabled", "callable"]),
+                    &Value::Null,
+                );
+            }
+        }
+        "realtimeHistory" => {
+            for entry in data("data") {
+                let item = &entry["item"];
+                if let Some(kind) = item["type"].as_str().filter(|kind| *kind != "frame") {
+                    add(
+                        kind,
+                        fields(item, &["role", "text", "input", "outcome"]),
+                        &Value::Null,
+                    );
+                }
+            }
+        }
         "memory" => {
             if let Some(text) = result["summary"].as_str() {
                 add("Memory", text.to_owned(), &Value::Null);
@@ -203,7 +317,7 @@ pub(super) fn display(action: &str, result: &Value) -> Value {
                 add(
                     objective,
                     fields(&result["goal"], &["status", "tokensUsed", "tokenBudget"]),
-                    &Value::Null,
+                    &result["goal"]["status"],
                 );
             }
         }
@@ -231,7 +345,12 @@ pub(super) fn display(action: &str, result: &Value) -> Value {
                 }
             }
         }
-        "skills" | "plugins" | "hooks" => {
+        "skills" | "plugins" | "hooks" | "catalog" => {
+            let action = if action == "catalog" {
+                "plugins"
+            } else {
+                action
+            };
             let groups = if action == "plugins" {
                 "marketplaces"
             } else {
@@ -305,6 +424,9 @@ pub(super) fn display(action: &str, result: &Value) -> Value {
                                     "description",
                                     "enabled",
                                     "isEnabled",
+                                    "mode",
+                                    "model",
+                                    "reasoning_effort",
                                     "allowed",
                                     "authStatus",
                                     "stage",
@@ -393,4 +515,96 @@ fn settings_only_forward_the_model_selection() {
     let (method, args) = operation("setModel", "shared", "/project", &p).unwrap();
     assert_eq!(method, "thread/settings/update");
     assert_eq!(args, json!({"threadId":"shared","model":"example"}));
+}
+
+#[test]
+fn organization_uses_session_identity_and_only_the_host_workspace() {
+    let forged = json!({"key":"destination","threadId":"other","text":"Project","cwd":"/","roots":[{"path":"/"}],"metadata":{"x":1}});
+    let op = |action| operation(action, "shared", "/project", &forged).unwrap();
+    let (method, project) = op("createProject");
+    assert_eq!(method, "project/create");
+    assert_eq!(project["roots"], json!([{"path":"/project"}]));
+    assert!(project["idempotencyKey"].as_str().is_some());
+    assert!(project.get("metadata").is_none());
+    assert!(operation("createProject", "shared", "/", &forged).is_err());
+    assert_eq!(
+        op("renameProject").1,
+        json!({"projectId":"destination","name":"Project"})
+    );
+    assert_eq!(op("createSection").1, json!({"name":"Project"}));
+    assert_eq!(
+        op("renameSection").1,
+        json!({"sectionId":"destination","name":"Project"})
+    );
+    assert_eq!(
+        op("moveToSection").1,
+        json!({"threadId":"shared","sectionId":"destination"})
+    );
+    assert_eq!(
+        op("leaveSection").1,
+        json!({"threadId":"shared","sectionId":null})
+    );
+    assert!(operation(
+        "renameSection",
+        "shared",
+        "/project",
+        &json!({"key":"","text":"name"})
+    )
+    .is_err());
+}
+
+#[test]
+fn conversation_operations_limit_which_settings_can_change() {
+    let args = json!({"threadId":"outside","turnId":"other","mode":"unexpected","config":{},"key":"model"});
+    let op = |action| operation(action, "shared", "/project", &args).unwrap();
+    assert_eq!(
+        op("review").1,
+        json!({"threadId":"shared","target":{"type":"uncommittedChanges"},"delivery":"inline"})
+    );
+    assert_eq!(
+        op("pauseGoal").1,
+        json!({"threadId":"shared","status":"paused","origin":"user"})
+    );
+    assert_eq!(
+        op("resumeGoal").1,
+        json!({"threadId":"shared","status":"active","origin":"user"})
+    );
+    assert_eq!(
+        op("disableMemory").1,
+        json!({"threadId":"shared","mode":"disabled"})
+    );
+    assert_eq!(
+        op("enableMemory").1,
+        json!({"threadId":"shared","mode":"enabled"})
+    );
+    assert_eq!(
+        op("setTurnModel").1,
+        json!({"threadId":"shared","model":"model"})
+    );
+    assert_eq!(op("cleanTerminals").1, json!({"threadId":"shared"}));
+    assert_eq!(op("reloadMcp").1, Value::Null);
+}
+
+#[test]
+fn information_cards_show_supported_fields_only() {
+    let project = json!({"name":"Library","id":"abc","metadata":{"private":"secret"},"roots":[{"path":"/repo"}]});
+    let rows = display("projects", &json!({"data":[project]}));
+    assert_eq!(rows["rows"][0]["detail"], "/repo");
+    assert!(!rows.to_string().contains("secret"));
+    let apps = display(
+        "installedApps",
+        &json!({"apps":[{"id":"id","runtimeName":"Calendar","enabled":true,"callable":false}]}),
+    );
+    assert_eq!(apps["rows"][0]["title"], "Calendar");
+    let caps = display(
+        "providerCapabilities",
+        &json!({"imageGeneration":true,"webSearch":false,"key":"secret"}),
+    );
+    assert_eq!(caps["rows"].as_array().unwrap().len(), 2);
+    assert!(!caps.to_string().contains("secret"));
+    let row = display(
+        "goal",
+        &json!({"goal":{"objective":"Goal","status":"paused"}}),
+    );
+    assert_eq!(row["rows"][0]["key"], "paused");
 }

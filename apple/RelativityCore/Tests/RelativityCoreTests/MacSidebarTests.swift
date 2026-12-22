@@ -95,6 +95,15 @@ final class MacSidebarTests: XCTestCase {
         XCTAssertNil(page.rows.first?.key)
     }
 
+    func testCodexToolEditsKeepTheirOriginalTarget() {
+        XCTAssertEqual(CodexActionPage.editAction(section: "sections", key: nil), "createSection")
+        XCTAssertEqual(CodexActionPage.editAction(section: "sections", key: "s1"), "renameSection")
+        XCTAssertEqual(CodexActionPage.editAction(section: "projects", key: "p1"), "renameProject")
+        XCTAssertEqual(CodexActionPage.editAction(section: "projects", key: nil), "createProject")
+        XCTAssertEqual(CodexActionPage.editAction(section: "queue", key: "q1"), "editQueued")
+        XCTAssertNil(CodexActionPage.editAction(section: "models", key: "m1"))
+    }
+
     func testCodexDocumentUploadPreservesOriginalBytes() {
         let file = PromptAttachment(filename: "报告.md", mimeType: "text/markdown", data: Data("内容".utf8), isImage: false)
         let blocks = HostConnection.promptBlocks(text: "", attachments: [file], harnessId: "codex")

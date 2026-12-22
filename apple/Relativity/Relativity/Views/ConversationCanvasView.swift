@@ -272,7 +272,7 @@ struct ConversationCanvasView: View {
         }
         .sheet(isPresented: $showingCodexTools) {
             CodexTools(
-                manager: manager, session: scopedId,
+                manager: manager, session: scopedId, state: summary?.runState ?? .idle,
                 lastTurn: items.last(where: { $0.turnId?.isEmpty == false })?.turnId,
                 select: onSelectSession
             )
@@ -1122,6 +1122,7 @@ private struct CodexTools: View {
     @Environment(\.dismiss) private var dismiss
     let manager: MultiHostManager
     let session: ScopedSessionID
+    let state: SessionRunState
     let lastTurn: String?
     let select: (ScopedSessionID) -> Void
     @State private var section = "queue"
@@ -1138,6 +1139,9 @@ private struct CodexTools: View {
         ("queue", "Queue"), ("goal", "Goal"), ("search", "Search conversations"),
         ("archived", "Archived"), ("projects", "Projects"), ("terminals", "Background terminals"),
         ("files", "Project files"), ("sections", "Sections"), ("memory", "Memory"),
+        ("memoryStatus", "Memory status"), ("modes", "Collaboration modes"),
+        ("installedApps", "Installed apps"), ("catalog", "Plugin catalog"),
+        ("providerCapabilities", "Provider capabilities"), ("realtimeHistory", "Voice history"),
         ("attachments", "Thread references"), ("models", "Models"), ("providers", "Providers"),
         ("permissions", "Permission profiles"),
         ("skills", "Skills"), ("plugins", "Plugins"), ("hooks", "Hooks"), ("apps", "Apps"),
@@ -1146,9 +1150,27 @@ private struct CodexTools: View {
         ("remote", "Remote control"),
     ]
 
-    private var mutation: String {
-        if section == "queue" { return editingKey == nil ? "enqueue" : "editQueued" }
-        return section == "goal" ? "setGoal" : "search"
+    private var placeholder: String {
+        switch section {
+        case "search": return "Search"
+        case "projects": return editingKey == nil ? "Project name for current directory" : "Project name"
+        case "sections": return "Section name"
+        case "goal": return "Goal"
+        default: return "Message"
+        }
+    }
+
+    private var confirmationTitle: String {
+        switch confirmation {
+        case "revert": return "Remove the last turn on the host? Files will stay unchanged."
+        case "review": return "Start a Codex review of uncommitted changes in this conversation?"
+        case "cleanTerminals": return "Stop all background terminals in this conversation?"
+        case "deleteSection": return "Delete this section on the host?"
+        case "reloadMcp": return "Reload MCP servers on this host?"
+        case "createProject": return "Create a project using the current conversation’s directory?"
+        case "setTurnModel": return "Change the model for the active turn?"
+        default: return "Apply this change on the host?"
+        }
     }
 
     var body: some View {
@@ -1160,12 +1182,17 @@ private struct CodexTools: View {
                     }
                     .pickerStyle(.menu)
                     .disabled(busy)
-                    if ["queue", "goal", "search"].contains(section) {
+                    if let mutation = CodexActionPage.editAction(section: section, key: editingKey) {
                         HStack {
-                            TextField(section == "search" ? "Search" : "Enter text", text: $input, axis: .vertical)
+                            TextField(placeholder, text: $input, axis: .vertical)
                                 .lineLimit(1...6)
-                            Button(section == "search" ? "Search" : mutation == "enqueue" ? "Add" : "Save") {
-                                run(mutation, key: editingKey)
+                            let adding = editingKey == nil && section != "goal"
+                            Button(section == "search" ? "Search" : adding ? "Add" : "Save") {
+                                if section == "sections" || section == "projects" {
+                                    confirm(mutation, editingKey)
+                                } else {
+                                    run(mutation, key: editingKey)
+                                }
                             }
                             .disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || busy)
                         }
@@ -1177,6 +1204,20 @@ private struct CodexTools: View {
                         }
                     }
                 }
+                Group {
+                    switch section {
+                    case "sections":
+                        Button("Remove conversation from section") { confirm("leaveSection") }
+                    case "memory":
+                        Button("Enable memory") { confirm("enableMemory") }
+                        Button("Disable memory") { confirm("disableMemory") }
+                    case "mcp":
+                        Button("Reload MCP servers") { confirm("reloadMcp") }
+                    case "terminals" where !rows.isEmpty:
+                        Button("Stop all terminals", role: .destructive) { confirm("cleanTerminals") }
+                    default: EmptyView()
+                    }
+                }.disabled(busy)
                 if let problem { Text(problem).foregroundStyle(.red).textSelection(.enabled) }
                 if busy { ProgressView() }
                 if rows.isEmpty && !busy && problem == nil && section != "search" {
@@ -1190,7 +1231,14 @@ private struct CodexTools: View {
                             Text(row.detail).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
                         }
                         if section == "goal" {
-                            Button("Clear goal") { confirm("clearGoal") }.disabled(busy)
+                            HStack(spacing: 18) {
+                                if row.key == "paused" {
+                                    Button("Resume") { confirm("resumeGoal") }
+                                } else if row.key == "active" {
+                                    Button("Pause") { confirm("pauseGoal") }
+                                }
+                                Button("Clear goal") { confirm("clearGoal") }
+                            }.buttonStyle(.borderless).disabled(busy)
                         } else if let key = row.key {
                             controls(key, row.title).buttonStyle(.borderless).disabled(busy)
                         }
@@ -1201,6 +1249,7 @@ private struct CodexTools: View {
                 }
                 Section("Conversation") {
                     Button("Fork conversation") { run("fork") }
+                    Button("Review uncommitted changes") { confirm("review") }.disabled(state != .idle)
                     Button("Compact context") { confirm("compact") }
                     Button("Archive on host") { confirm("archive") }
                     if let lastTurn {
@@ -1226,8 +1275,7 @@ private struct CodexTools: View {
                 if section != "search" { run(section) }
             }
             .confirmationDialog(
-                confirmation == "revert"
-                    ? "Remove the last turn on the host? Files will stay unchanged." : "Apply this change on the host?",
+                confirmationTitle,
                 isPresented: Binding(get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }),
                 titleVisibility: .visible
             ) {
@@ -1256,8 +1304,24 @@ private struct CodexTools: View {
                 }
                 Button("Remove", role: .destructive) { confirm("removeQueued", key) }
             }
+        case "projects", "sections":
+            HStack(spacing: 18) {
+                if section == "sections" {
+                    Button("Move here") { confirm("moveToSection", key) }
+                    Button("Delete", role: .destructive) { confirm("deleteSection", key) }
+                } else {
+                    Button("Details") { run("projectDetails", key: key) }
+                }
+                Button("Rename") {
+                    editingKey = key
+                    input = text
+                }
+            }
         case "models":
-            Button("Set for future turns") { confirm("setModel", key) }
+            HStack(spacing: 18) {
+                Button("Set for future turns") { confirm("setModel", key) }
+                if state == .running { Button("Set for this turn") { confirm("setTurnModel", key) } }
+            }
         case "terminals":
             Button("Terminate", role: .destructive) { confirm("stopTerminal", key) }
         case "search":
@@ -1299,6 +1363,12 @@ private struct CodexTools: View {
                     open(id)
                     return
                 }
+                if action == "projectDetails" {
+                    let page = try await host.codexAction(action, session: session.sessionId, key: key)
+                    rows = page.rows
+                    self.cursor = nil
+                    return
+                }
                 if action != section {
                     var order: [String] = []
                     if action == "reorder", let key {
@@ -1316,12 +1386,14 @@ private struct CodexTools: View {
                         dismiss()
                         return
                     }
-                    if action == "compact" {
+                    if ["compact", "review", "setTurnModel"].contains(action) {
                         dismiss()
                         return
                     }
-                    editingKey = nil
-                    if input == text && ["enqueue", "editQueued", "setGoal"].contains(action) { input = "" }
+                    if input == text && action == CodexActionPage.editAction(section: section, key: editingKey) {
+                        editingKey = nil
+                        input = ""
+                    }
                 }
                 let page = try await host.codexAction(section, session: session.sessionId, text: text, cursor: cursor)
                 if cursor == nil { rows = [] }
