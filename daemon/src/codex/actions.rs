@@ -32,6 +32,33 @@ pub(super) fn operation(
     let page = json!({"threadId":id,"cursor":cursor,"limit":50});
     let host_page = json!({"cursor":cursor,"limit":50});
     Ok(match action {
+        "find" => (
+            "thread/searchOccurrences",
+            json!({"threadId":id,"searchTerm":text()?,"limit":50,"cursor":cursor}),
+        ),
+        "timeline" => ("thread/timeline/list", page),
+        "configuration" => ("config/read", json!({"cwd":cwd,"includeLayers":false})),
+        "requirements" => ("configRequirements/read", Value::Null),
+        "gateway" => ("account/gatewayOAuth/read", json!({})),
+        "voiceSettings" => ("account/voiceSettings/read", json!({})),
+        "selectVoice" => ("account/voiceSettings/write", json!({"voice":key()?})),
+        "appDetails" => (
+            "app/read",
+            json!({"threadId":id,"appIds":[key()?],"includeTools":true}),
+        ),
+        "enableSkill" | "disableSkill" => {
+            let path = key()?;
+            if !std::path::Path::new(path).is_absolute() {
+                return Err(invalid("Expected an installed skill path"));
+            }
+            (
+                "skills/config/write",
+                json!({"path":path,"enabled":action=="enableSkill"}),
+            )
+        }
+        "defaultProvider" => ("modelProvider/default/set", json!({"providerId":key()?})),
+        "remoteClients" => ("remoteControl/client/list", host_page),
+        "pluginDetails" | "installedPluginDetails" => ("plugin/read", json!({})),
         "search" => (
             "thread/search",
             json!({"searchTerm":text()?,"limit":30,"cursor":cursor}),
@@ -201,6 +228,179 @@ pub(super) fn display(action: &str, result: &Value) -> Value {
     };
     let data = |name: &str| result[name].as_array().into_iter().flatten();
     match action {
+        "configuration" | "requirements" => {
+            let (source, keys): (&Value, &[&str]) = if action == "configuration" {
+                (
+                    &result["config"],
+                    &[
+                        "model",
+                        "model_provider",
+                        "review_model",
+                        "model_context_window",
+                        "model_reasoning_effort",
+                        "approval_policy",
+                        "sandbox_mode",
+                        "web_search",
+                        "service_tier",
+                    ],
+                )
+            } else {
+                (
+                    &result["requirements"],
+                    &[
+                        "modelProvider",
+                        "allowedModelProviders",
+                        "allowedApprovalPolicies",
+                        "allowedSandboxModes",
+                        "defaultPermissions",
+                        "allowedWebSearchModes",
+                        "allowRemoteControl",
+                        "allowManagedHooksOnly",
+                    ],
+                )
+            };
+            for key in keys {
+                let detail = match &source[*key] {
+                    Value::String(s) => s.clone(),
+                    value @ (Value::Bool(_) | Value::Number(_)) => value.to_string(),
+                    Value::Array(values) => values
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    _ => continue,
+                };
+                add(key, detail, &Value::Null);
+            }
+        }
+        "gateway" => add(
+            result["providerName"].as_str().unwrap_or("Gateway"),
+            fields(result, &["status", "required", "supportsDeviceAuth"]),
+            &Value::Null,
+        ),
+        "voiceSettings" => {
+            for option in data("voices") {
+                let current = option["voice"] == result["selected"];
+                let description = fields(option, &["description", "accent"]);
+                add(
+                    option["name"].as_str().unwrap_or("Voice"),
+                    if current {
+                        format!("Selected · {description}")
+                    } else {
+                        description
+                    },
+                    if current {
+                        &Value::Null
+                    } else {
+                        &option["voice"]
+                    },
+                );
+            }
+        }
+        "remoteClients" => {
+            for device in data("data") {
+                add(
+                    device["displayName"].as_str().unwrap_or("Client"),
+                    fields(
+                        device,
+                        &["deviceType", "platform", "osVersion", "appVersion"],
+                    ),
+                    &Value::Null,
+                );
+            }
+        }
+        "providers" => {
+            for provider in data("data") {
+                let current = provider["id"] == result["defaultProviderId"];
+                let can_select = !current && result["canChangeDefault"] == true;
+                add(
+                    provider["name"].as_str().unwrap_or("Provider"),
+                    if current {
+                        "Default".into()
+                    } else {
+                        String::new()
+                    },
+                    if can_select {
+                        &provider["id"]
+                    } else {
+                        &Value::Null
+                    },
+                );
+            }
+        }
+        "appDetails" => {
+            for app in data("apps") {
+                add(
+                    app["name"].as_str().unwrap_or("App"),
+                    fields(app, &["description"]),
+                    &Value::Null,
+                );
+                for tool in app["toolSummaries"].as_array().into_iter().flatten() {
+                    add(
+                        tool["title"]
+                            .as_str()
+                            .or_else(|| tool["name"].as_str())
+                            .unwrap_or("Tool"),
+                        fields(
+                            tool,
+                            &["description", "isEnabled", "isReadOnly", "disabledReason"],
+                        ),
+                        &Value::Null,
+                    );
+                }
+            }
+            for id in data("missingAppIds").filter_map(Value::as_str) {
+                add(id, "App unavailable".into(), &Value::Null);
+            }
+        }
+        "pluginDetails" | "installedPluginDetails" => {
+            let plugin = &result["plugin"];
+            add(
+                plugin["summary"]["name"].as_str().unwrap_or("Plugin"),
+                fields(plugin, &["marketplaceName", "description"]),
+                &Value::Null,
+            );
+            for group in ["skills", "hooks", "apps", "mcpServers"] {
+                for entry in plugin[group].as_array().into_iter().flatten() {
+                    let name = entry
+                        .as_str()
+                        .or_else(|| entry["name"].as_str())
+                        .or_else(|| entry["eventName"].as_str())
+                        .unwrap_or(group);
+                    add(name, group.into(), &Value::Null);
+                }
+            }
+        }
+        "find" => {
+            for hit in data("data") {
+                if let Some(snippet) = hit["snippet"].as_str() {
+                    add("Match", snippet.to_owned(), &Value::Null);
+                }
+            }
+        }
+        "timeline" => {
+            for entry in data("data") {
+                let item = &entry["item"];
+                let kind = item["type"]
+                    .as_str()
+                    .or_else(|| entry["type"].as_str())
+                    .unwrap_or("Event");
+                let detail = if item.is_null() {
+                    fields(entry, &["status", "durationMs"])
+                } else if kind == "userMessage" {
+                    item["content"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|c| c["text"].as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                } else {
+                    fields(item, &["text", "status", "tool", "command", "role"])
+                };
+                add(kind, detail.chars().take(2048).collect(), &Value::Null);
+            }
+        }
         "projects" | "projectDetails" => {
             for project in data("data").chain(result.get("project")) {
                 let paths = project["roots"]
@@ -244,7 +444,7 @@ pub(super) fn display(action: &str, result: &Value) -> Value {
                         .or_else(|| app["id"].as_str())
                         .unwrap_or("App"),
                     fields(app, &["enabled", "callable"]),
-                    &Value::Null,
+                    &app["id"],
                 );
             }
         }
@@ -368,7 +568,11 @@ pub(super) fn display(action: &str, result: &Value) -> Value {
                             item,
                             &["shortDescription", "version", "enabled", "trustStatus"],
                         ),
-                        &item["id"],
+                        if action == "skills" {
+                            &item["path"]
+                        } else {
+                            &item["id"]
+                        },
                     );
                 }
             }
@@ -607,4 +811,92 @@ fn information_cards_show_supported_fields_only() {
         &json!({"goal":{"objective":"Goal","status":"paused"}}),
     );
     assert_eq!(row["rows"][0]["key"], "paused");
+}
+
+#[test]
+fn inspect_settings_without_forwarding_extra_configuration_or_account_secrets() {
+    let input =
+        json!({"cwd":"/","threadId":"foreign","includeLayers":true,"text":"hook","key":"calendar"});
+    let op = |action| operation(action, "shared", "/project", &input).unwrap();
+    assert_eq!(
+        op("configuration"),
+        (
+            "config/read",
+            json!({"cwd":"/project","includeLayers":false})
+        )
+    );
+    assert_eq!(op("requirements"), ("configRequirements/read", Value::Null));
+    assert_eq!(
+        op("appDetails").1,
+        json!({"threadId":"shared","appIds":["calendar"],"includeTools":true})
+    );
+    let settings = display(
+        "configuration",
+        &json!({"config":{"model":"current","approval_policy":"on-request","developer_instructions":"SECRET","other":"SECRET"},"layers":["SECRET"]}),
+    );
+    assert!(settings.to_string().contains("current"));
+    assert!(!settings.to_string().contains("SECRET"));
+    let requirements = display(
+        "requirements",
+        &json!({"requirements":{"allowedSandboxModes":["read-only"],"additionalDeveloperInstructions":"SECRET"}}),
+    );
+    assert!(requirements.to_string().contains("read-only"));
+    assert!(!requirements.to_string().contains("SECRET"));
+    let gateway = display(
+        "gateway",
+        &json!({"providerName":"Local","status":"notReady","error":"SECRET"}),
+    );
+    assert!(gateway.to_string().contains("notReady"));
+    assert!(!gateway.to_string().contains("SECRET"));
+    let apps = display(
+        "appDetails",
+        &json!({"apps":[{"name":"Calendar","toolSummaries":[{"name":"find","isReadOnly":true,"isEnabled":true}],"installUrl":"SECRET"}]}),
+    );
+    assert!(apps.to_string().contains("find"));
+    assert!(!apps.to_string().contains("SECRET"));
+}
+
+#[test]
+fn search_and_activity_are_scoped_to_one_thread() {
+    let input = json!({"threadId":"other","text":"中文","cursor":"next"});
+    let (method, args) = operation("find", "shared", "/project", &input).unwrap();
+    assert_eq!(method, "thread/searchOccurrences");
+    assert_eq!(
+        args,
+        json!({"threadId":"shared","searchTerm":"中文","cursor":"next","limit":50})
+    );
+    let hits = display(
+        "find",
+        &json!({"data":[{"turnId":"turn","itemId":"item","snippet":"中文测试"}],"nextCursor":"two"}),
+    );
+    assert_eq!(hits["rows"][0]["detail"], "中文测试");
+    assert_eq!(hits["nextCursor"], "two");
+    let timeline = display(
+        "timeline",
+        &json!({"data":[{"type":"item","item":{"type":"agentMessage","text":"done","rawInput":"SECRET"}},{"type":"turnCompleted","status":"completed","durationMs":124}]}),
+    );
+    assert_eq!(timeline["rows"].as_array().unwrap().len(), 2);
+    assert!(timeline.to_string().contains("done"));
+    assert!(!timeline.to_string().contains("SECRET"));
+}
+
+#[test]
+fn voice_and_skill_actions_only_use_server_listed_choices() {
+    let voice = json!({"selected":"one","voices":[{"name":"First","voice":"one"},{"name":"Second","voice":"two","previewUrl":"SECRET"}]});
+    let page = display("voiceSettings", &voice);
+    assert_eq!(page["rows"][1]["key"], "two");
+    assert!(!page.to_string().contains("SECRET"));
+    let skills = display(
+        "skills",
+        &json!({"data":[{"skills":[{"name":"test","path":"/repo/SKILL.md","enabled":false}]}]}),
+    );
+    assert_eq!(skills["rows"][0]["key"], "/repo/SKILL.md");
+    let args = json!({"key":"two","path":"/untrusted","name":"other","enabled":false});
+    assert_eq!(
+        operation("selectVoice", "shared", "/repo", &args)
+            .unwrap()
+            .1,
+        json!({"voice":"two"})
+    );
+    assert!(operation("enableSkill", "shared", "/repo", &args).is_err());
 }

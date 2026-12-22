@@ -1135,24 +1135,64 @@ private struct CodexTools: View {
     @State private var confirmation: String?
     @State private var target: String?
 
-    private let sections = [
-        ("queue", "Queue"), ("goal", "Goal"), ("search", "Search conversations"),
-        ("archived", "Archived"), ("projects", "Projects"), ("terminals", "Background terminals"),
-        ("files", "Project files"), ("sections", "Sections"), ("memory", "Memory"),
-        ("memoryStatus", "Memory status"), ("modes", "Collaboration modes"),
-        ("installedApps", "Installed apps"), ("catalog", "Plugin catalog"),
-        ("providerCapabilities", "Provider capabilities"), ("realtimeHistory", "Voice history"),
-        ("attachments", "Thread references"), ("models", "Models"), ("providers", "Providers"),
-        ("permissions", "Permission profiles"),
-        ("skills", "Skills"), ("plugins", "Plugins"), ("hooks", "Hooks"), ("apps", "Apps"),
-        ("mcp", "MCP servers"), ("features", "Experimental features"), ("voices", "Voices"),
-        ("account", "Account"), ("limits", "Rate limits"), ("usage", "Token usage"),
-        ("remote", "Remote control"),
+    @State private var details: [CodexActionPage.Row] = []
+    @State private var showingDetails = false
+    @State private var localResults = false
+    @State private var query = ""
+
+    private var searching: Bool { section == "search" || section == "find" }
+
+    private let sections: [(String, [(String, String)])] = [
+        (
+            "Conversation",
+            [
+                ("queue", "Queue"), ("goal", "Goal"), ("find", "Find in conversation"),
+                ("timeline", "Activity"), ("attachments", "Thread references"),
+                ("memory", "Memory"), ("memoryStatus", "Memory status"), ("terminals", "Background terminals"),
+            ]
+        ),
+        (
+            "Workspace",
+            [
+                ("search", "Search conversations"), ("archived", "Archived"), ("projects", "Projects"),
+                ("files", "Project files"), ("sections", "Sections"),
+            ]
+        ),
+        (
+            "Models & settings",
+            [
+                ("models", "Models"), ("providers", "Providers"), ("providerCapabilities", "Provider capabilities"),
+                ("modes", "Collaboration modes"), ("permissions", "Permission profiles"),
+                ("configuration", "Configuration"), ("requirements", "Host policy"),
+                ("features", "Experimental features"),
+            ]
+        ),
+        (
+            "Extensions",
+            [
+                ("skills", "Skills"), ("plugins", "Plugins"), ("catalog", "Plugin catalog"), ("hooks", "Hooks"),
+                ("apps", "Apps"), ("installedApps", "Installed apps"), ("mcp", "MCP servers"),
+            ]
+        ),
+        (
+            "Voice",
+            [
+                ("voiceSettings", "Account voice"), ("voices", "Voices"), ("realtimeHistory", "Voice history"),
+            ]
+        ),
+        (
+            "Host & account",
+            [
+                ("account", "Account"), ("gateway", "Gateway status"), ("limits", "Rate limits"),
+                ("usage", "Token usage"), ("remote", "Remote control"), ("remoteClients", "Connected clients"),
+            ]
+        ),
     ]
 
     private var placeholder: String {
         switch section {
         case "search": return "Search"
+        case "find": return "Find in conversation"
         case "projects": return editingKey == nil ? "Project name for current directory" : "Project name"
         case "sections": return "Section name"
         case "goal": return "Goal"
@@ -1168,6 +1208,10 @@ private struct CodexTools: View {
         case "deleteSection": return "Delete this section on the host?"
         case "reloadMcp": return "Reload MCP servers on this host?"
         case "createProject": return "Create a project using the current conversation’s directory?"
+        case "defaultProvider": return "Change the default model provider on this host?"
+        case "enableSkill": return "Enable this skill on the host?"
+        case "disableSkill": return "Disable this skill on the host?"
+        case "selectVoice": return "Use this voice for the account?"
         case "setTurnModel": return "Change the model for the active turn?"
         default: return "Apply this change on the host?"
         }
@@ -1178,7 +1222,11 @@ private struct CodexTools: View {
             List {
                 Section {
                     Picker("Codex", selection: $section) {
-                        ForEach(sections, id: \.0) { pair in Text(pair.1).tag(pair.0) }
+                        ForEach(sections, id: \.0) { group in
+                            Section(group.0) {
+                                ForEach(group.1, id: \.0) { pair in Text(pair.1).tag(pair.0) }
+                            }
+                        }
                     }
                     .pickerStyle(.menu)
                     .disabled(busy)
@@ -1187,7 +1235,7 @@ private struct CodexTools: View {
                             TextField(placeholder, text: $input, axis: .vertical)
                                 .lineLimit(1...6)
                             let adding = editingKey == nil && section != "goal"
-                            Button(section == "search" ? "Search" : adding ? "Add" : "Save") {
+                            Button(searching ? "Search" : adding ? "Add" : "Save") {
                                 if section == "sections" || section == "projects" {
                                     confirm(mutation, editingKey)
                                 } else {
@@ -1218,9 +1266,13 @@ private struct CodexTools: View {
                     default: EmptyView()
                     }
                 }.disabled(busy)
+                if localResults {
+                    Text("This host does not support this query. Only loaded messages are included.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
                 if let problem { Text(problem).foregroundStyle(.red).textSelection(.enabled) }
                 if busy { ProgressView() }
-                if rows.isEmpty && !busy && problem == nil && section != "search" {
+                if rows.isEmpty && !busy && problem == nil && (!searching || !query.isEmpty) {
                     Text("No entries").foregroundStyle(.secondary)
                 }
                 ForEach(rows.indices, id: \.self) { index in
@@ -1244,7 +1296,7 @@ private struct CodexTools: View {
                         }
                     }.padding(.vertical, 4)
                 }
-                if let cursor {
+                if let cursor, !searching || query == input {
                     Button("Load more") { run(section, cursor: cursor) }.disabled(busy)
                 }
                 Section("Conversation") {
@@ -1257,12 +1309,25 @@ private struct CodexTools: View {
                     }
                 }.disabled(busy)
             }
+            .navigationDestination(isPresented: $showingDetails) {
+                List {
+                    if details.isEmpty { Text("No details available") }
+                    ForEach(details.indices, id: \.self) { index in
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(details[index].title).font(.headline)
+                            if !details[index].detail.isEmpty {
+                                Text(details[index].detail).foregroundStyle(.secondary)
+                            }
+                        }.textSelection(.enabled)
+                    }
+                }.navigationTitle("Details")
+            }
             .navigationTitle("Codex")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
                 ToolbarItem(placement: .primaryAction) {
                     Button("Refresh", systemImage: "arrow.clockwise") { run(section) }
-                        .disabled(busy || (section == "search" && input.isEmpty))
+                        .disabled(busy || (searching && input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
                 }
             }
             .onAppear { run(section) }
@@ -1272,7 +1337,9 @@ private struct CodexTools: View {
                 problem = nil
                 rows = []
                 cursor = nil
-                if section != "search" { run(section) }
+                localResults = false
+                query = ""
+                if !searching { run(section) }
             }
             .confirmationDialog(
                 confirmationTitle,
@@ -1317,6 +1384,19 @@ private struct CodexTools: View {
                     input = text
                 }
             }
+        case "apps", "installedApps":
+            Button("Tools and details") { run("appDetails", key: key) }
+        case "plugins", "catalog":
+            Button("Details") { run(section == "plugins" ? "installedPluginDetails" : "pluginDetails", key: key) }
+        case "skills":
+            HStack(spacing: 18) {
+                Button("Enable") { confirm("enableSkill", key) }
+                Button("Disable") { confirm("disableSkill", key) }
+            }
+        case "voiceSettings":
+            Button("Use voice") { confirm("selectVoice", key) }
+        case "providers":
+            Button("Set as default") { confirm("defaultProvider", key) }
         case "models":
             HStack(spacing: 18) {
                 Button("Set for future turns") { confirm("setModel", key) }
@@ -1350,6 +1430,12 @@ private struct CodexTools: View {
         busy = true
         problem = nil
         let text = input
+        if searching && cursor == nil {
+            localResults = false
+            query = text
+            rows = []
+            self.cursor = nil
+        }
         Task {
             defer { busy = false }
             do {
@@ -1363,10 +1449,10 @@ private struct CodexTools: View {
                     open(id)
                     return
                 }
-                if action == "projectDetails" {
+                if ["projectDetails", "appDetails", "pluginDetails", "installedPluginDetails"].contains(action) {
                     let page = try await host.codexAction(action, session: session.sessionId, key: key)
-                    rows = page.rows
-                    self.cursor = nil
+                    details = page.rows
+                    showingDetails = true
                     return
                 }
                 if action != section {
@@ -1399,6 +1485,16 @@ private struct CodexTools: View {
                 if cursor == nil { rows = [] }
                 rows.append(contentsOf: page.rows)
                 self.cursor = page.nextCursor
+            } catch HostConnectionError.rpc(let error)
+                where error.code == -32601 && ["find", "timeline"].contains(action) && cursor == nil
+            {
+                let items = manager.timelines[session] ?? []
+                rows =
+                    action == "find"
+                    ? CodexActionPage.localMatches(text, in: items).rows
+                    : CodexActionPage.localActivity(in: items).rows
+                self.cursor = nil
+                localResults = true
             } catch {
                 problem = error.localizedDescription
             }

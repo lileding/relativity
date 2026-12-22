@@ -411,11 +411,38 @@ public struct ToggleResult: Codable, Sendable, Equatable {
 }
 
 public struct CodexActionPage: Decodable, Sendable {
+    public static func localActivity(in items: [TimelineItem]) -> Self {
+        let rows = items.reversed().compactMap { item -> Row? in
+            if let tool = item.toolCall {
+                return Row(title: tool.title ?? tool.name, detail: tool.status, key: nil)
+            }
+            guard !item.text.isEmpty else { return nil }
+            let prefix = item.text.prefix(200)
+            let snippet = String(prefix) + (prefix.endIndex == item.text.endIndex ? "" : "…")
+            return Row(title: item.role.rawValue.capitalized, detail: snippet, key: nil)
+        }
+        return Self(rows: rows, nextCursor: nil)
+    }
+
+    public static func localMatches(_ query: String, in items: [TimelineItem]) -> Self {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !term.isEmpty else { return Self(rows: [], nextCursor: nil) }
+        let matches = items.reversed().compactMap { item -> Row? in
+            guard let range = item.text.range(of: term, options: .caseInsensitive) else { return nil }
+            let before = item.text[..<range.lowerBound]
+            let after = item.text[range.upperBound...]
+            let snippet = (before.count > 80 ? "…" : "") + String(before.suffix(80))
+                + String(item.text[range]) + String(after.prefix(120)) + (after.count > 120 ? "…" : "")
+            return Row(title: item.role.rawValue.capitalized, detail: snippet, key: nil)
+        }
+        return Self(rows: matches, nextCursor: nil)
+    }
+
     public static func editAction(section: String, key: String?) -> String? {
         switch section {
         case "queue": return key == nil ? "enqueue" : "editQueued"
         case "goal": return "setGoal"
-        case "search": return "search"
+        case "search", "find": return section
         case "projects": return key == nil ? "createProject" : "renameProject"
         case "sections": return key == nil ? "createSection" : "renameSection"
         default: return nil

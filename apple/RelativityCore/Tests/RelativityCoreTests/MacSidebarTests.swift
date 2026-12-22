@@ -104,6 +104,32 @@ final class MacSidebarTests: XCTestCase {
         XCTAssertNil(CodexActionPage.editAction(section: "models", key: "m1"))
     }
 
+    func testCodexLocalFindReturnsMatchingMessagesWithoutInventingAPage() {
+        let items = [
+            TimelineItem(role: .user, text: "文件 Report.pdf"),
+            TimelineItem(role: .assistant, text: "unrelated"),
+            TimelineItem(role: .assistant, text: "中文 report 结果"),
+        ]
+        let result = CodexActionPage.localMatches(" REPORT ", in: items)
+        XCTAssertEqual(result.rows.map(\.detail), ["中文 report 结果", "文件 Report.pdf"])
+        XCTAssertNil(result.nextCursor)
+        XCTAssertTrue(CodexActionPage.localMatches(" ", in: items).rows.isEmpty)
+        XCTAssertEqual(CodexActionPage.editAction(section: "find", key: nil), "find")
+    }
+
+    func testCodexLocalActivityShowsRecentMessagesWithoutEmptyRows() {
+        let items = [
+            TimelineItem(role: .user, text: "初始问题"),
+            TimelineItem(role: .assistant, text: ""),
+            TimelineItem(role: .assistant, text: String(repeating: "好", count: 300)),
+        ]
+        let result = CodexActionPage.localActivity(in: items)
+        XCTAssertEqual(result.rows.map(\.title), ["Assistant", "User"])
+        XCTAssertEqual(result.rows.first?.detail, String(repeating: "好", count: 200) + "…")
+        XCTAssertEqual(result.rows.last?.detail, "初始问题")
+        XCTAssertNil(result.nextCursor)
+    }
+
     func testCodexDocumentUploadPreservesOriginalBytes() {
         let file = PromptAttachment(filename: "报告.md", mimeType: "text/markdown", data: Data("内容".utf8), isImage: false)
         let blocks = HostConnection.promptBlocks(text: "", attachments: [file], harnessId: "codex")

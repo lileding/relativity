@@ -559,6 +559,84 @@ impl Connection {
             cursor = json!(next);
         }
     }
+    // Resolve host-controlled selectors against current inventory before any mutation.
+    async fn resolve_action(&self, action: &str, p: &Value, args: &mut Value) -> Result<()> {
+        let cwd = &p["cwd"];
+        match action {
+            "remoteClients" => {
+                let status = self.rpc("remoteControl/status/read", Value::Null).await?;
+                args["environmentId"] = json!(status["environmentId"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .ok_or_else(|| invalid("Remote control has no active environment"))?);
+            }
+            "enableSkill" | "disableSkill" => {
+                let list = self.rpc("skills/list", json!({"cwds":[cwd]})).await?;
+                if !list["data"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .flat_map(|group| group["skills"].as_array().into_iter().flatten())
+                    .any(|skill| skill["path"] == args["path"])
+                {
+                    return Err(invalid("Skill unavailable in this workspace"));
+                }
+            }
+            "selectVoice" => {
+                let list = self.rpc("account/voiceSettings/read", json!({})).await?;
+                if !list["voices"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|option| option["voice"] == args["voice"])
+                {
+                    return Err(invalid("Voice unavailable for this account"));
+                }
+            }
+            "defaultProvider" => {
+                let list = self.rpc("modelProvider/list", json!({})).await?;
+                if list["canChangeDefault"] != true
+                    || !list["data"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|provider| provider["id"] == args["providerId"])
+                {
+                    return Err(invalid(
+                        "Default provider cannot be changed to this selection",
+                    ));
+                }
+            }
+            "pluginDetails" | "installedPluginDetails" => {
+                let id = str_field(p, "key")?;
+                let rpc = if action == "pluginDetails" {
+                    "plugin/list"
+                } else {
+                    "plugin/installed"
+                };
+                let catalog = self.rpc(rpc, json!({"cwds":[cwd]})).await?;
+                for group in catalog["marketplaces"].as_array().into_iter().flatten() {
+                    if let Some(plugin) = group["plugins"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .find(|item| item["id"] == id)
+                    {
+                        args["pluginName"] = json!(str_field(plugin, "name")?);
+                        if let Some(path) = group["path"].as_str() {
+                            args["marketplacePath"] = json!(path);
+                        } else {
+                            args["remoteMarketplaceName"] = json!(str_field(group, "name")?);
+                        }
+                        return Ok(());
+                    }
+                }
+                return Err(invalid("Plugin unavailable in this workspace"));
+            }
+            _ => {}
+        }
+        Ok(())
+    }
     async fn handle(&self, method: &str, p: Value) -> Result<Value> {
         if method == "codex/capabilities" {
             return Ok(
@@ -569,6 +647,7 @@ impl Connection {
             let id = str_field(&p, "sessionId")?;
             let action = str_field(&p, "action")?;
             let (rpc, mut args) = actions::operation(action, id, str_field(&p, "cwd")?, &p)?;
+            self.resolve_action(action, &p, &mut args).await?;
             if action == "editQueued" {
                 args["input"] = self
                     .edit_queue_input(
@@ -651,6 +730,11 @@ impl Connection {
                 }
                 "setTurnModel" if result["status"] != "applied" => {
                     return Err(invalid("The active turn is no longer available"))
+                }
+                "enableSkill" | "disableSkill"
+                    if result["effectiveEnabled"] != (action == "enableSkill") =>
+                {
+                    return Err(invalid("Host policy prevented the requested skill change"))
                 }
                 "stopTerminal" if result["terminated"] == false => {
                     return Err(invalid("Terminal was not stopped"))
@@ -1695,6 +1779,86 @@ mod live_progress {
 #[cfg(test)]
 mod action_contract {
     use super::*;
+
+    #[tokio::test]
+    async fn remote_controls_and_writes_require_current_host_inventory() {
+        let (outbound, mut messages) = mpsc::channel(4);
+        let (events, _incoming) = mpsc::unbounded_channel();
+        let connection = Connection {
+            desktop_state: PathBuf::new(),
+            outbound,
+            events,
+            identity: Value::Null,
+            models: vec![],
+            threads: Mutex::default(),
+            approvals: Mutex::default(),
+            loading: Mutex::default(),
+        };
+        let server = async {
+            let replies = [
+                ("skills/list", json!({"data":[]})),
+                (
+                    "skills/list",
+                    json!({"data":[{"skills":[{"path":"/repo/SKILL.md","name":"listed"}]}]}),
+                ),
+                ("skills/config/write", json!({"effectiveEnabled":true})),
+                ("account/voiceSettings/read", json!({"voices":[]})),
+                ("remoteControl/status/read", json!({"environmentId":"host"})),
+                (
+                    "remoteControl/client/list",
+                    json!({"data":[{"clientId":"secret","displayName":"Test phone","platform":"iOS"}]}),
+                ),
+                (
+                    "modelProvider/list",
+                    json!({"canChangeDefault":false,"data":[{"id":"cloud"}]}),
+                ),
+                (
+                    "plugin/list",
+                    json!({"marketplaces":[{"path":"/repo/market.json","plugins":[{"name":"Kit","id":"kit@local"}]}]}),
+                ),
+                (
+                    "plugin/read",
+                    json!({"plugin":{"summary":{"name":"Kit"},"mcpServers":["Test"]}}),
+                ),
+            ];
+            for (method, response) in replies {
+                let packet = messages.recv().await.unwrap();
+                assert_eq!(packet.message["method"], method);
+                let args = &packet.message["params"];
+                match method {
+                    "skills/config/write" => {
+                        assert_eq!(args, &json!({"path":"/repo/SKILL.md","enabled":true}))
+                    }
+                    "remoteControl/client/list" => assert_eq!(args["environmentId"], "host"),
+                    "plugin/read" => assert_eq!(
+                        args,
+                        &json!({"marketplacePath":"/repo/market.json","pluginName":"Kit"})
+                    ),
+                    _ => {}
+                }
+                packet.response.send(Ok(response)).unwrap();
+            }
+        };
+        let client = async {
+            let action = |name: &str, key: &str| {
+                connection.handle("codex/action",json!({"sessionId":"shared","cwd":"/repo","action":name,"key":key,"environmentId":"other","marketplacePath":"/other"}))
+            };
+            assert!(action("enableSkill", "/other/SKILL.md").await.is_err());
+            action("enableSkill", "/repo/SKILL.md").await.unwrap();
+            assert!(action("selectVoice", "unknown").await.is_err());
+            let page = action("remoteClients", "").await.unwrap();
+            assert_eq!(page["rows"][0]["title"], "Test phone");
+            assert!(!page.to_string().contains("secret"));
+            assert!(action("defaultProvider", "cloud").await.is_err());
+            let plugin = action("pluginDetails", "kit@local").await.unwrap();
+            assert!(plugin.to_string().contains("Test"));
+        };
+        timeout(Duration::from_secs(2), async {
+            tokio::join!(server, client)
+        })
+        .await
+        .unwrap();
+    }
 
     #[tokio::test]
     async fn edits_keep_rich_inputs_and_settings_reach_the_active_server() {
