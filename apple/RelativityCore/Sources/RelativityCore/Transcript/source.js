@@ -36,6 +36,7 @@ function showSource(text, extension, line, size = 16) {
 function showMarkdown(text, size = 16) {
     applyAppearance(size)
     const markdown = window.markdownit({html:false, linkify:true})
+    const typeset = markdownMath(markdown)
     markdown.linkify.set({fuzzyLink:false, fuzzyEmail:false})
     // A report cannot grant access to new files or load external images.
     markdown.renderer.rules.image = (tokens, i) => markdown.utils.escapeHtml(tokens[i].content)
@@ -80,4 +81,5 @@ function showMarkdown(text, size = 16) {
     }
     document.body.className = 'report'
     document.body.replaceChildren(article)
+    typeset(article)
 }

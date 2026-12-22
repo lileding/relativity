@@ -5,6 +5,10 @@ const statusLine = element('footer')
 statusLine.setAttribute('role','status')
 document.body.append(statusLine)
 const markdown = window.markdownit({ html: false, linkify: true })
+const typeset = markdownMath(markdown, () => {
+    const position = anchor()
+    return () => restore(position)
+})
 markdown.linkify.set({fuzzyLink:false, fuzzyEmail:false})
 const imagePath = /\.(png|jpe?g|gif|webp)$/i
 const htmlPath = /\.html?$/i
@@ -129,6 +133,7 @@ function observeImage(control, id, path) {
 }
 
 function renderUser(row, entry) {
+    const previous = row.querySelectorAll('.math')
     row.replaceChildren()
     if (entry.images?.length) {
         const images = element('div')
@@ -143,19 +148,21 @@ function renderUser(row, entry) {
     }
     if (entry.text) {
         const body = element('div', entry.text)
-        if (/\[.*?\]|https?:\/\//i.test(entry.text)) {
+        if (/\[.*?\]|https?:\/\/|\$|\\[\[(]/i.test(entry.text)) {
             const inline = markdown.renderInline(entry.text)
-            if (inline.includes('<a ')) {
+            if (inline.includes('<a ') || inline.includes('<span class="math')) {
                 body.innerHTML = inline
                 for (const image of body.querySelectorAll('.thumbnail')) image.replaceWith(image.textContent)
                 bindLinks(body, entry.messageID)
             }
         }
         row.append(body)
+        typeset(body, previous)
     }
 }
 
 function renderMarkdown(row, text, id) {
+    const previous = row.querySelectorAll('.math')
     row.innerHTML = markdown.render(text)
     for (const code of row.querySelectorAll('pre > code')) {
         const source = code.textContent
@@ -185,6 +192,7 @@ function renderMarkdown(row, text, id) {
         observeImage(control, id, control.dataset.path)
     }
     bindLinks(row, id)
+    typeset(row, previous)
     row.append(copyButton('Copy', text))
 }
 

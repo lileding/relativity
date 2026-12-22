@@ -52,6 +52,29 @@ npm install --ignore-scripts markdown-it@14.1.1 highlight.js@11.11.1 esbuild@0.2
 } | node_modules/.bin/esbuild --bundle --minify --outfile=highlight.min.js
 ```
 
+### 离线数学公式
+
+两种 Markdown 页面共用 math.js。首次遇到闭合公式时才加载 MathJax 4.1.3 和
+New Computer Modern 的 SVG 字形。仅打包 base、ams、boldsymbol 和 physics，
+不启用动态扩展、HTML 或网络加载。无法排版时保留 TeX 原文。
+
+在仓库根目录执行以下命令可以重建本地资源。入口文件与 node_modules 必须在同一目录，
+便于 esbuild 收集可选字形。
+
+~~~sh
+scratch=$(mktemp -d)
+resources="$PWD/apple/RelativityCore/Sources/RelativityCore/Transcript"
+cp apple/Tools/mathjax.mjs "$scratch/"
+(
+    set -e
+    cd "$scratch"
+    npm install --prefix . --ignore-scripts @mathjax/src@4.1.3 @mathjax/mathjax-newcm-font@4.1.3 esbuild@0.25.12
+    node_modules/.bin/esbuild mathjax.mjs --bundle --minify --target=safari17 \
+        --global-name=RelativityMath --outfile="$resources/mathjax.min.js"
+    cp node_modules/@mathjax/src/LICENSE "$resources/mathjax.LICENSE"
+)
+~~~
+
 ## iPhone 和 iPad 对话回归检查
 
 在 Debug 模拟器中给 Relativity 添加启动参数 `-relativity-preview`，直接进入隔离的

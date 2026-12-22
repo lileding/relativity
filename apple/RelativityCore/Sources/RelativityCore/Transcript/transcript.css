@@ -73,12 +73,26 @@ pre code { padding: 0; background: none; }
 .hljs-addition { background: #209e4925; }
 .hljs-deletion { background: #db393924; }
 .table { overflow-x: auto; }
+.math { white-space: normal; }
+.math mjx-container {
+    display: inline-block; position: relative; max-width: 100%; overflow-x: auto;
+}
+.math svg { display: block; -webkit-user-select: none; user-select: none; }
+.math-source {
+    position: absolute; inset: 0; overflow: hidden; color: transparent;
+    white-space: pre; -webkit-user-select: all; user-select: all;
+}
+.math.display {
+    display: block; text-align: center; overflow-x: auto;
+    padding: .4em 0; margin: .35em 0; max-width: 100%;
+}
+.math.display mjx-container { display: block; width: max-content; max-width: none; margin: auto; }
 table { border-collapse: collapse; width: 100%; }
 td, th { padding: 6px 12px; border: 1px solid var(--line); min-width: 4em; }
 button, summary, figcaption, .system, .activity { color: var(--muted); font-size: var(--detail-size); }
 button, summary { cursor: pointer; }
 button { font-family: inherit; border: 0; background: transparent; padding: 3px 6px; border-radius: 6px; }
-button svg {
+button > svg {
     display: block; width: 16px; height: 16px; margin: auto; fill: none;
     stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round;
 }

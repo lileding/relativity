@@ -131,6 +131,44 @@ final class TranscriptTests: XCTestCase {
       }
     }
 
+    @MainActor
+    func testMarkdownMathUsesBundledSVG() async throws {
+      #if os(macOS)
+        guard ProcessInfo.processInfo.environment["RELATIVITY_WEBKIT_TEST"] == "1" else {
+          throw XCTSkip("Run with RELATIVITY_WEBKIT_TEST=1 in a graphical login.")
+        }
+      #endif
+      let text = #"""
+        能量 \(E=mc^2\) 和 $\pdv{\psi}{t}$
+
+        \[\forall n\in\mathbb N,\quad Q(F^n(x))=Q(F^n(y))\]
+
+        $$\begin{pmatrix}1&2\\3&4\end{pmatrix}$$
+        """#
+      let file = try await TranscriptFile(path: "physics.md", data: Data(text.utf8))
+      let preview = TextAttachmentPreview(
+        content: file.content, file: file, size: 16, failed: .constant(false))
+      let coordinator = preview.makeCoordinator()
+      let web = preview.makeWebView(coordinator)
+      web.frame = CGRect(x: 0, y: 0, width: 375, height: 680)
+      defer { withExtendedLifetime(coordinator) { web.stopLoading() } }
+      for _ in 0..<100 {
+        try await Task.sleep(for: .milliseconds(50))
+        if web.isLoading { continue }
+        let result = try await web.evaluateJavaScript(
+          """
+          (() => {
+            const formulas = [...document.querySelectorAll('.report .math svg')]
+            if (formulas.length !== 4) return false
+            return formulas.every(svg => svg.querySelector('path') && svg.getBoundingClientRect().width > 0)
+              && !document.querySelector('[data-mml-node="merror"]')
+          })()
+          """)
+        if result as? Bool == true { return }
+      }
+      XCTFail("The bundled Markdown equations did not render.")
+    }
+
     #if os(macOS)
       @MainActor
       func testMacAttachmentScrollbars() async throws {

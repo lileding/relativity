@@ -398,3 +398,109 @@ test('Markdown attachment renders a report without file or network access', asyn
   assert.equal(await page.locator('table').count(), 0)
   assert.equal(await page.locator('code').textContent(), text)
 })
+
+test('offline TeX in streaming messages and Markdown reports', async t => {
+  const browser = await chromium.launch({
+    executablePath: process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    chromiumSandbox: true
+  })
+  t.after(() => browser.close())
+  const page = await browser.newPage({viewport:{width:375,height:680}})
+  page.setDefaultTimeout(4500)
+  const errors = []
+  page.on('pageerror', error => errors.push(error.message))
+  page.on('request', request => { if (!request.url().startsWith('file:')) errors.push(request.url()) })
+  await page.addInitScript(() => {
+    window.events = []
+    window.webkit = {messageHandlers:{transcript:{postMessage:packet=>events.push(packet)}}}
+    window.addEventListener('securitypolicyviolation', event => events.push({violation:event.violatedDirective}))
+  })
+  const open = name => page.goto(pathToFileURL(path.join(__dirname,
+    '../RelativityCore/Sources/RelativityCore/Transcript',name+'.html')).href)
+  await open('index')
+  const send = text => page.evaluate(text => transcript.apply({entries:[{id:'a',role:'assistant',text}]}), text)
+  const literal = 'Price $5 to $10 and \\$3. $HOME\n\n`$code$`\n\n```tex\n\\[x\\]\n```\n\n'
+  const sample = String.raw`\[
+\forall n\in\mathbb N,\quad Q(F^n(x))=Q(F^n(y))
+\]`
+  const svg = page.locator('.math svg')
+  await send(literal + sample.slice(0,-2))
+  assert.equal(await svg.count(),0)
+  assert.equal(await page.locator('script[src*="mathjax"]').count(),0)
+  await send(literal + sample)
+  await svg.first().waitFor()
+  assert.equal(await svg.count(),1)
+  assert.equal(await page.locator('pre code').textContent(),'\\[x\\]\n')
+  assert.ok(await svg.locator('path').count())
+  await page.evaluate(()=>window.firstFormula=document.querySelector('.math svg'))
+  const metrics = () => page.evaluate(()=>[firstFormula.getBoundingClientRect().width,
+    getComputedStyle(firstFormula.querySelector('g')).fill])
+  const [width, ink] = await metrics()
+  const message = literal + sample + '\n\n能量 $E=mc^2$ 与 \\(\\dv[2]{x}{t}\\)\n\n' +
+    '| 物理 | 数学 |\n|---|---|\n| $\\comm{A}{B}$ | $\\expval{H}$ |\n\n' +
+    '$$' + 'x+'.repeat(60) + 'y$$'
+  await send(message)
+  await svg.nth(5).waitFor()
+  await page.evaluate(()=>transcript.apply({dark:true,scale:1.5}))
+  assert.equal(await page.evaluate(()=>firstFormula === document.querySelector('.math svg')),true)
+  const [larger, darkInk] = await metrics()
+  assert.ok(Math.abs(larger/width-1.5)<0.02)
+  assert.notEqual(ink,darkInk)
+  assert.equal(await svg.count(),6)
+  assert.equal(await page.locator('td .math svg').count(),2)
+  assert.ok(await page.locator('.math.display').last().evaluate(el=>el.scrollWidth>el.clientWidth))
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+  await page.getByRole('button',{name:'Copy',exact:true}).click()
+  assert.ok(await page.evaluate(text=>events.some(e=>e.action==='copyCode' && e.text===text),message))
+  await send(String.raw`$\href{https://example.org}{x}$ $\require{html}$ $\unknown$ <img> $x$`)
+  await svg.first().waitFor()
+  assert.equal(await svg.count(),1)
+  assert.equal(await page.locator('article a,img,iframe,foreignObject').count(),0)
+  assert.ok((await page.locator('article').innerText()).includes('\\unknown'))
+  await page.evaluate(()=>transcript.apply({reset:true,entries:[
+    {id:'user',role:'user',text:'解释 \\(x^2\\) 和 $y$'},
+    {id:'a',role:'assistant',text:'long $x+'+'y+'.repeat(80)+'z$'}
+  ]}))
+  await page.locator('.user .math svg').nth(1).waitFor()
+  await page.locator('.assistant .math svg').waitFor()
+  assert.equal(await svg.count(),3)
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+  await send('Previous\n\\[\nx\n- y\n= 0\n\\]\nNext')
+  await page.locator('.assistant .math.display svg').waitFor()
+  assert.equal(await page.locator('.assistant li').count(),0)
+  await send('$\\xmatrix{x}{100}{1}$ and $x$')
+  await page.locator('.assistant .math').last().locator('svg').waitFor()
+  assert.equal(await page.locator('.assistant .math svg').count(),1)
+  assert.equal(await page.locator('.assistant .math').first().textContent(),'$\\xmatrix{x}{100}{1}$')
+  await send('$$\\frac{1}{1+x^2}$$\n\n'.repeat(30))
+  await page.locator('.assistant .math svg').nth(29).waitFor()
+  assert.ok(await page.evaluate(()=>innerHeight + scrollY >= document.body.scrollHeight - 2))
+  assert.deepEqual(await page.evaluate(()=>events.filter(e=>e.violation)),[])
+  await open('source')
+  const report = String.raw`# 物理
+
+\(\vb{E}=-\grad V\) 与 $\bra{\phi}H\ket{\psi}$
+
+$$
+\begin{aligned}
+\nabla\cdot\mathbf E &= \frac{\rho}{\epsilon_0}\\
+\nabla\cdot\mathbf B &= 0
+\end{aligned}
+$$
+
+\[\begin{pmatrix}1&2\\3&4\end{pmatrix}\]
+
+$\pdv{\psi}{t}$ 与 $\text{能量}\quad E=mc^2$`
+  await page.evaluate(text=>showMarkdown(text,17),report)
+  await svg.nth(5).waitFor()
+  assert.equal(await page.locator('.math.display svg').count(),2)
+  const selected = await page.locator('.math').first().evaluate(node=>{
+    const selection = window.getSelection()
+    selection.selectAllChildren(node)
+    return selection.toString()
+  })
+  assert.equal(selected,'\\(\\vb{E}=-\\grad V\\)')
+  assert.equal(await page.locator('[data-mml-node="merror"]').count(),0)
+  assert.deepEqual(await page.evaluate(()=>events.filter(e=>e.violation)),[])
+  assert.deepEqual(errors,[])
+})
