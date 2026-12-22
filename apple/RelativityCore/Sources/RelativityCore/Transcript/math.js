@@ -1,5 +1,24 @@
 'use strict'
 
+// Native copy reads the original TeX. Highlight the visible formula as a unit,
+// independently of how the source text wraps inside its selection layer.
+document.addEventListener('selectionchange', () => {
+    const selection = document.getSelection()
+    for (const node of document.querySelectorAll('.math.selected')) node.classList.remove('selected')
+    if (!selection || selection.isCollapsed) return
+    const range = selection.getRangeAt(0)
+    const root = range.commonAncestorContainer
+    const formula = root.parentElement?.closest('.math')
+    if (formula) {
+        formula.classList.add('selected')
+        return
+    }
+    if (root.nodeType === Node.TEXT_NODE) return
+    for (const source of root.querySelectorAll('.math-source')) {
+        if (range.intersectsNode(source)) source.closest('.math').classList.add('selected')
+    }
+})
+
 // Consume TeX before Markdown can unescape its delimiters or format subscripts.
 function markdownMath(markdown, beforeLayout) {
     // Protect standalone environments from list markers and paragraph breaks.
@@ -78,7 +97,6 @@ function markdownMath(markdown, beforeLayout) {
                 source.className = 'math-source'
                 source.textContent = raw
                 result.append(source)
-                node.title = raw
                 node.replaceChildren(result)
             } catch (error) {
                 // Keep the original TeX visible on unsupported or malformed input.
@@ -94,7 +112,7 @@ function markdownMath(markdown, beforeLayout) {
         const idle = !pending.size
         container.querySelectorAll('.math').forEach((node, index) => {
             const old = previous[index]
-            if (old?.firstElementChild && old.title === node.textContent) node.replaceWith(old)
+            if (old?.querySelector('.math-source')?.textContent === node.textContent) node.replaceWith(old)
             else pending.add(node)
         })
         if (!idle || !pending.size) return

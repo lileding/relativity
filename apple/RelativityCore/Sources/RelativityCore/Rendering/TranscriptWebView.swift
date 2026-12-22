@@ -266,6 +266,7 @@
             var packet: [String: Any] = [:]
             #if os(iOS)
               packet["mobile"] = true
+              packet["phone"] = web.traitCollection.userInterfaceIdiom == .phone
             #endif
             packet["hasOlder"] = !partial && snapshot.hasOlder
             packet["hasNewer"] = snapshot.hasNewer

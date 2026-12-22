@@ -161,7 +161,7 @@
             let text: String
             switch preview.content {
             case .markdown(let body):
-              script = "showMarkdown(text, size)"
+              script = "showMarkdown(text, size, phone)"
               text = body
             case .source(let source):
               script = "showSource(text, ext, line, size)"
@@ -170,12 +170,15 @@
               preview.failed = true
               return
             }
+            var arguments: [String: Any] = [
+              "text": text, "ext": preview.fileExtension, "line": preview.line,
+              "size": Double(preview.size), "phone": false,
+            ]
+            #if os(iOS)
+              arguments["phone"] = webView.traitCollection.userInterfaceIdiom == .phone
+            #endif
             let _: Any? = try await webView.callAsyncJavaScript(
-              script,
-              arguments: [
-                "text": text, "ext": preview.fileExtension, "line": preview.line,
-                "size": Double(preview.size),
-              ], in: nil, contentWorld: .page)
+              script, arguments: arguments, in: nil, contentWorld: .page)
             #if os(macOS)
               if let window = webView.window, window.firstResponder === window {
                 window.makeFirstResponder(webView)

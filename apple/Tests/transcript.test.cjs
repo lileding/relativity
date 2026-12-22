@@ -180,6 +180,27 @@ test('touch transcript keeps controls tappable and isolates wide content', async
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
     assert.ok(await page.locator('summary,button').evaluateAll(nodes => nodes.every(n => n.offsetHeight >= 44 && n.offsetWidth >= 44)), 'touch targets must be at least 44pt')
   }
+  await apply({reset:true,scale:17/15,entries:[
+    {id:'a',role:'assistant',text:'First\n\nSecond\n\n$$x$$'},
+    {id:'steps',role:'activity',steps:[{id:'s',title:'Read',status:'completed'}]},
+    {id:'user',role:'user',text:'Continue'}
+  ]})
+  await page.locator('.math svg').waitFor()
+  const spacing = () => page.evaluate(()=>{
+    const style = selector => getComputedStyle(document.querySelector(selector))
+    const formula = style('.math.display')
+    return [style('p').marginBottom,style('.activity').marginTop,style('.user').marginTop,
+      +((parseFloat(formula.marginTop)+parseFloat(formula.paddingTop))/parseFloat(formula.fontSize)).toFixed(2),
+      style('p').fontSize,style('p').lineHeight]
+  })
+  const tablet = ['12px','12px','24px',0.75,'17px','28.05px']
+  assert.deepEqual(await spacing(),tablet)
+  await apply({phone:true})
+  assert.deepEqual(await spacing(),['6px','6px','12px',0.35,'17px','28.05px'])
+  assert.ok(await page.locator('summary,button').evaluateAll(nodes=>nodes.every(n=>n.offsetHeight>=44 && n.offsetWidth>=44)))
+  await page.setViewportSize({width:375,height:680})
+  await apply({phone:false})
+  assert.deepEqual(await spacing(),tablet)
 })
 
 test('session images, file previews and scroll bridge traffic', async t => {
@@ -441,6 +462,15 @@ test('offline TeX in streaming messages and Markdown reports', async t => {
     '$$' + 'x+'.repeat(60) + 'y$$'
   await send(message)
   await svg.nth(5).waitFor()
+  const mixed = await page.locator('.assistant p').filter({hasText:'能量'}).evaluate(node=>{
+    const selection = getSelection()
+    selection.selectAllChildren(node)
+    return selection.toString()
+  })
+  assert.equal(mixed,'能量 $E=mc^2$ 与 \\(\\dv[2]{x}{t}\\)')
+  await page.waitForFunction(()=>document.querySelectorAll('.math.selected').length===2)
+  await page.evaluate(()=>getSelection().removeAllRanges())
+  await page.waitForFunction(()=>!document.querySelector('.math.selected'))
   await page.evaluate(()=>transcript.apply({dark:true,scale:1.5}))
   assert.equal(await page.evaluate(()=>firstFormula === document.querySelector('.math svg')),true)
   const [larger, darkInk] = await metrics()
@@ -500,6 +530,10 @@ $\pdv{\psi}{t}$ 与 $\text{能量}\quad E=mc^2$`
     return selection.toString()
   })
   assert.equal(selected,'\\(\\vb{E}=-\\grad V\\)')
+  await page.locator('.math.selected').waitFor()
+  assert.equal(await page.locator('.math.selected .math-source').evaluate(n=>getComputedStyle(n).opacity),'0')
+  await page.evaluate(()=>showMarkdown('A\n\nB',17,true))
+  assert.equal(await page.locator('p').first().evaluate(n=>getComputedStyle(n).marginBottom),'6px')
   assert.equal(await page.locator('[data-mml-node="merror"]').count(),0)
   assert.deepEqual(await page.evaluate(()=>events.filter(e=>e.violation)),[])
   assert.deepEqual(errors,[])

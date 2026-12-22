@@ -18,7 +18,9 @@
     font-kerning: none;
     --code-size: .875rem;
     --detail-size: .88rem;
+    --block-gap: 12px;
 }
+:root.phone { --block-gap: 6px; }
 :root.mobile {
     line-height: 1.65;
     --code-size: calc(16rem / 17);
@@ -36,7 +38,7 @@
 }
 body { margin: 0; color: var(--ink); overflow-wrap: anywhere; }
 main { margin: auto; max-width: 800px; padding: 20px 24px; }
-article + article { margin-top: 12px; }
+article + article { margin-top: var(--block-gap); }
 article.user {
     margin-left: auto; width: fit-content; max-width: 80%;
 }
@@ -48,8 +50,8 @@ article.user {
 .input-images { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
 .input-images:not(:last-child) { margin-bottom: 8px; }
 .input-images button.thumbnail { width: min(144px, 100%); aspect-ratio: 1; margin: 0; }
-article + .user { margin-top: 24px; }
-p, ol, ul, h1, h2, h3, h4, blockquote, figure, .table { margin: 12px 0; }
+article + .user { margin-top: calc(2 * var(--block-gap)); }
+p, ol, ul, h1, h2, h3, h4, blockquote, figure, .table { margin: var(--block-gap) 0; }
 article > :first-child { margin-top: 0; }
 article > :last-child { margin-bottom: 0; }
 ol, ul { padding-left: 1.6em; }
@@ -79,14 +81,22 @@ pre code { padding: 0; background: none; }
 }
 .math svg { display: block; -webkit-user-select: none; user-select: none; }
 .math-source {
-    position: absolute; inset: 0; overflow: hidden; color: transparent;
+    position: absolute; inset: 0; overflow: hidden; opacity: 0;
     white-space: pre; -webkit-user-select: all; user-select: all;
+}
+.math.selected mjx-container {
+    --selection: color-mix(in srgb, Highlight 40%, transparent);
+    background: var(--selection); box-shadow: 0 0 0 2px var(--selection);
+    border-radius: 2px;
 }
 .math.display {
     display: block; text-align: center; overflow-x: auto;
     padding: .4em 0; margin: .35em 0; max-width: 100%;
 }
 .math.display mjx-container { display: block; width: max-content; max-width: none; margin: auto; }
+.phone .math.display { padding-block: .2em; margin-block: .15em; }
+.phone .assistant > button[aria-label="Copy"] { display: block; }
+.phone .assistant > :has(+ button[aria-label="Copy"]) { margin-bottom: 0; }
 table { border-collapse: collapse; width: 100%; }
 td, th { padding: 6px 12px; border: 1px solid var(--line); min-width: 4em; }
 button, summary, figcaption, .system, .activity { color: var(--muted); font-size: var(--detail-size); }

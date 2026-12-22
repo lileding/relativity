@@ -33,8 +33,9 @@ function showSource(text, extension, line, size = 16) {
     }
 }
 
-function showMarkdown(text, size = 16) {
+function showMarkdown(text, size = 16, phone = false) {
     applyAppearance(size)
+    document.documentElement.classList.toggle('phone', phone)
     const markdown = window.markdownit({html:false, linkify:true})
     const typeset = markdownMath(markdown)
     markdown.linkify.set({fuzzyLink:false, fuzzyEmail:false})

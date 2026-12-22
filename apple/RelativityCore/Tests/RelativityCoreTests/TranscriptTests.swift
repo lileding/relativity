@@ -164,7 +164,19 @@ final class TranscriptTests: XCTestCase {
               && !document.querySelector('[data-mml-node="merror"]')
           })()
           """)
-        if result as? Bool == true { return }
+        if result as? Bool == true {
+          let copied = try await web.callAsyncJavaScript(
+            """
+            const selection = getSelection()
+            selection.selectAllChildren(document.querySelector('.report p'))
+            await new Promise(resolve => setTimeout(resolve, 50))
+            const sources = [...document.querySelectorAll('.math.selected .math-source')]
+            if (sources.length !== 2 || sources.some(n => getComputedStyle(n).opacity !== '0')) return ''
+            return selection.toString()
+            """, arguments: [:], in: nil, contentWorld: .page)
+          XCTAssertEqual(copied as? String, text.components(separatedBy: "\n")[0])
+          return
+        }
       }
       XCTFail("The bundled Markdown equations did not render.")
     }

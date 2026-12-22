@@ -389,6 +389,7 @@ window.transcript = {
         if (packet.bottomInset !== undefined) document.body.style.paddingBottom = packet.bottomInset + 'px'
         if (packet.dark !== undefined) document.documentElement.classList.toggle('dark', packet.dark)
         if (packet.mobile !== undefined) document.documentElement.classList.toggle('mobile', packet.mobile)
+        if (packet.phone !== undefined) document.documentElement.classList.toggle('phone', packet.phone)
         if (packet.scale) document.documentElement.style.fontSize = 15*packet.scale+'px'
         const onlineChanged = packet.online !== undefined && online !== packet.online
         if (onlineChanged) {
