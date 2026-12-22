@@ -1273,6 +1273,26 @@ impl Connection {
                     self.update(id, update)?;
                 }
             }
+            "hook/started"
+            | "hook/completed"
+            | "item/autoApprovalReview/started"
+            | "item/autoApprovalReview/completed"
+            | "autoApprovalReview/strictReviewRequired"
+            | "warning"
+            | "guardianWarning"
+            | "error"
+            | "model/rerouted"
+            | "thread/goal/updated"
+            | "thread/goal/cleared" => {
+                if let (Some(turn), Some(current)) = (p["turnId"].as_str(), t.turn.as_deref()) {
+                    if turn != current {
+                        return Ok(());
+                    }
+                }
+                if let Some(update) = activity(method, p) {
+                    self.update(id, update)?;
+                }
+            }
             "turn/plan/updated" | "turn/diff/updated" => {
                 let diff = method == "turn/diff/updated";
                 let key = format!("relativity:{method}");
@@ -1440,6 +1460,73 @@ fn diff_content(changes: &[Value]) -> Value {
         .collect::<Vec<_>>()
         .join("\n");
     json!([{"type":"diff","newText":diff}])
+}
+
+// Project only display fields. Hook entries and approval actions can contain private input.
+fn activity(method: &str, p: &Value) -> Option<Value> {
+    let mut status = "completed";
+    let mut key = format!("relativity:{method}");
+    let (title, detail) = match method {
+        "hook/started" | "hook/completed" => {
+            let run = &p["run"];
+            key = format!("relativity:hook:{}", run["id"].as_str()?);
+            let state = run["status"].as_str()?;
+            status = match state {
+                "running" => "in_progress",
+                "completed" => "completed",
+                "blocked" | "failed" | "stopped" => "failed",
+                _ => return None,
+            };
+            ("Hook", format!("{} · {state}", run["eventName"].as_str()?))
+        }
+        "item/autoApprovalReview/started" | "item/autoApprovalReview/completed" => {
+            key = format!("relativity:review:{}", p["reviewId"].as_str()?);
+            let state = p["review"]["status"].as_str()?;
+            status = match state {
+                "inProgress" => "in_progress",
+                "approved" => "completed",
+                "denied" | "timedOut" | "aborted" => "failed",
+                _ => return None,
+            };
+            ("Approval review", state.to_owned())
+        }
+        "autoApprovalReview/strictReviewRequired" => {
+            ("Approval review", "Strict review required".into())
+        }
+        "model/rerouted" => (
+            "Model rerouted",
+            format!("{} → {}", p["fromModel"].as_str()?, p["toModel"].as_str()?),
+        ),
+        "warning" | "guardianWarning" => {
+            key.push_str(&uuid::Uuid::new_v4().to_string());
+            (
+                if method == "warning" {
+                    "Warning"
+                } else {
+                    "Guardian warning"
+                },
+                p["message"].as_str()?.to_owned(),
+            )
+        }
+        // Non-retryable errors are carried by turn/completed.
+        "error" if p["willRetry"] == true => {
+            ("Retrying", p["error"]["message"].as_str()?.to_owned())
+        }
+        "thread/goal/updated" => (
+            "Goal",
+            format!(
+                "{} · {}",
+                p["goal"]["status"].as_str()?,
+                p["goal"]["objective"].as_str()?
+            ),
+        ),
+        "thread/goal/cleared" => ("Goal", "Goal cleared".into()),
+        _ => return None,
+    };
+    Some(
+        json!({"sessionUpdate":"tool_call","toolCallId":key,"itemId":key,"turnId":p["turnId"],
+        "name":method,"kind":"other","status":status,"title":title,"rawOutput":detail}),
+    )
 }
 
 fn item_update(item: &Value, turn: Option<&str>) -> Result<Option<Value>> {
@@ -1732,6 +1819,105 @@ mod native_contract {
 #[cfg(test)]
 mod live_progress {
     use super::*;
+    #[tokio::test]
+    async fn notices_stay_in_their_thread_and_never_change_the_selected_model() {
+        let (outbound, _messages) = mpsc::channel(1);
+        let (events, mut incoming) = mpsc::unbounded_channel();
+        let thread = Thread {
+            turn: Some("current".into()),
+            model: "chosen".into(),
+            ..Thread::default()
+        };
+        let connection = Connection {
+            desktop_state: PathBuf::new(),
+            outbound,
+            events,
+            identity: Value::Null,
+            models: vec![],
+            threads: Mutex::new(HashMap::from([("shared".into(), thread)])),
+            approvals: Mutex::default(),
+            loading: Mutex::default(),
+        };
+        for packet in [
+            json!({"method":"warning","params":{"threadId":null,"message":"other"}}),
+            json!({"method":"guardianWarning","params":{"threadId":"other","message":"other"}}),
+            json!({"method":"model/rerouted","params":{"threadId":"shared","turnId":"old","fromModel":"a","toModel":"b"}}),
+            json!({"method":"error","params":{"threadId":"shared","turnId":"current","willRetry":false,"error":{"message":"already on completion"}}}),
+        ] {
+            connection.event(packet).await.unwrap();
+        }
+        assert!(incoming.try_recv().is_err());
+        for (method, mut params, expected) in [
+            (
+                "model/rerouted",
+                json!({"fromModel":"a","toModel":"b"}),
+                "a → b",
+            ),
+            ("warning", json!({"message":"read only"}), "read only"),
+            (
+                "guardianWarning",
+                json!({"message":"check first"}),
+                "check first",
+            ),
+            (
+                "error",
+                json!({"willRetry":true,"error":{"message":"retry pending","additionalDetails":"PRIVATE"}}),
+                "retry pending",
+            ),
+            (
+                "thread/goal/updated",
+                json!({"goal":{"status":"active","objective":"fix it"}}),
+                "fix it",
+            ),
+            ("thread/goal/cleared", json!({}), "cleared"),
+            (
+                "autoApprovalReview/strictReviewRequired",
+                json!({}),
+                "Strict review",
+            ),
+        ] {
+            params["threadId"] = json!("shared");
+            params["turnId"] = json!("current");
+            connection
+                .event(json!({"method":method,"params":params}))
+                .await
+                .unwrap();
+            let DownstreamEvent::Notification { params, .. } = incoming.try_recv().unwrap() else {
+                panic!("Missing timeline event")
+            };
+            assert_eq!(params["sessionId"], "shared");
+            assert_eq!(params["update"]["sessionUpdate"], "tool_call");
+            assert!(params.to_string().contains(expected));
+            assert!(!params.to_string().contains("PRIVATE"));
+        }
+        assert_eq!(connection.threads.lock().await["shared"].model, "chosen");
+    }
+
+    #[test]
+    fn hook_and_review_updates_share_identity_and_exclude_private_payloads() {
+        for (prefix, started, done) in [
+            (
+                "hook",
+                json!({"run":{"id":"h","eventName":"Stop","status":"running","sourcePath":"PRIVATE"}}),
+                json!({"run":{"id":"h","eventName":"Stop","status":"blocked","entries":["PRIVATE"]}}),
+            ),
+            (
+                "item/autoApprovalReview",
+                json!({"reviewId":"r","review":{"status":"inProgress"},"action":"PRIVATE"}),
+                json!({"reviewId":"r","review":{"status":"denied"},"action":"PRIVATE"}),
+            ),
+        ] {
+            let first = activity(&format!("{prefix}/started"), &started).unwrap();
+            let last = activity(&format!("{prefix}/completed"), &done).unwrap();
+            assert_eq!(first["itemId"], last["itemId"]);
+            assert_eq!(first["status"], "in_progress");
+            assert_eq!(last["status"], "failed");
+            assert!(!first.to_string().contains("PRIVATE"));
+            assert!(!last.to_string().contains("PRIVATE"));
+        }
+        assert!(activity("hook/started", &json!({})).is_none());
+    }
+
     #[test]
     fn deltas_are_bounded_and_nested_tool_updates_are_independent() {
         let mut thread = Thread {
