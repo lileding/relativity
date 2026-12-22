@@ -1,6 +1,12 @@
 import RelativityCore
 import SwiftUI
 
+private extension ScopedApproval {
+    var needsForm: Bool {
+        toolName == "item/tool/requestUserInput" || toolName == "mcpServer/elicitation/request"
+    }
+}
+
 struct GlobalApprovalBanner: View {
     let manager: MultiHostManager
     let approval: ScopedApproval
@@ -168,8 +174,12 @@ struct GlobalApprovalBanner: View {
                 }
 
                 if let allowOnceOption {
-                    Button(allowOnceOption.name) {
-                        submit(optionId: allowOnceOption.optionId)
+                    Button(approval.needsForm ? "Answer…" : allowOnceOption.name) {
+                        if approval.needsForm || approval.toolName == "item/permissions/requestApproval" {
+                            onInspect()
+                        } else {
+                            submit(optionId: allowOnceOption.optionId)
+                        }
                     }
                     .relativityGlassButton(prominent: true)
                     .disabled(isSubmitting)
@@ -217,6 +227,66 @@ struct ApprovalDetailSheet: View {
     @State private var isSubmitting = false
     @State private var statusMessage: String?
     @State private var didCopyPayload = false
+    @State private var responses: [String: String] = [:]
+
+    private var raw: JSONValue { approval.toolCall["rawInput"] ?? .null }
+
+    @ViewBuilder
+    private var form: some View {
+        if approval.toolName == "item/tool/requestUserInput" {
+            ForEach(raw["questions"]?.arrayValue ?? [], id: \.self) { question in
+                if let key = question["id"]?.stringValue {
+                    Text(question["question"]?.stringValue ?? key).font(.headline)
+                    ForEach(question["options"]?.arrayValue ?? [], id: \.self) { option in
+                        if let label = option["label"]?.stringValue {
+                            Button {
+                                responses[key] = label
+                            } label: {
+                                HStack(alignment: .top) {
+                                    Image(systemName: responses[key] == label ? "checkmark.circle.fill" : "circle")
+                                        .foregroundStyle(Color.accentColor)
+                                    VStack(alignment: .leading) {
+                                        Text(label)
+                                        if let detail = option["description"]?.stringValue {
+                                            Text(detail).font(.caption).foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    Spacer()
+                                }
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    if question["isSecret"]?.boolValue == true {
+                        SecureField("Answer", text: $responses[key, default: ""])
+                    } else if question["isOther"]?.boolValue == true || question["options"]?.arrayValue?.isEmpty != false {
+                        TextField("Answer", text: $responses[key, default: ""], axis: .vertical)
+                            .textFieldStyle(.roundedBorder)
+                    }
+                }
+            }
+        } else if let properties = raw["requestedSchema"]?["properties"]?.objectValue {
+            Text(raw["serverName"]?.stringValue ?? "MCP").font(.headline)
+            ForEach(properties.keys.sorted(), id: \.self) { key in
+                let field = properties[key]
+                let title = field?["title"]?.stringValue ?? key
+                Text(title).font(.headline)
+                if let detail = field?["description"]?.stringValue { Text(detail).font(.caption) }
+                let options = field?["type"]?.stringValue == "boolean"
+                    ? ["true", "false"] : field?["enum"]?.arrayValue?.compactMap(\.stringValue) ?? []
+                if options.isEmpty {
+                    TextField(title, text: $responses[key, default: ""]).textFieldStyle(.roundedBorder)
+                } else {
+                    Picker(title, selection: $responses[key, default: ""]) {
+                        Text("Choose…").tag("")
+                        ForEach(options, id: \.self) { Text($0).tag($0) }
+                    }
+                }
+            }
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -251,38 +321,42 @@ struct ApprovalDetailSheet: View {
                         }
                     }
 
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text("Tool Payload")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Button {
-                                PlatformClipboard.copy(approval.toolCall.prettyPrinted)
-                                didCopyPayload = true
-                                Task {
-                                    try? await Task.sleep(for: .seconds(1.5))
-                                    didCopyPayload = false
+                    if approval.needsForm {
+                        form
+                    } else {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text("Tool Payload")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Button {
+                                    PlatformClipboard.copy(approval.toolCall.prettyPrinted)
+                                    didCopyPayload = true
+                                    Task {
+                                        try? await Task.sleep(for: .seconds(1.5))
+                                        didCopyPayload = false
+                                    }
+                                } label: {
+                                    Label(didCopyPayload ? "Copied" : "Copy", systemImage: didCopyPayload ? "checkmark" : "doc.on.doc")
+                                        .font(.caption2)
                                 }
-                            } label: {
-                                Label(didCopyPayload ? "Copied" : "Copy", systemImage: didCopyPayload ? "checkmark" : "doc.on.doc")
-                                    .font(.caption2)
+                                .relativityGlassButton(prominent: false)
+                                .controlSize(.mini)
                             }
-                            .relativityGlassButton(prominent: false)
-                            .controlSize(.mini)
+                            Text(approval.toolCall.prettyPrinted)
+                                .font(.system(.caption, design: .monospaced))
+                                .textSelection(.enabled)
+                                .padding(12)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+                                )
                         }
-                        Text(approval.toolCall.prettyPrinted)
-                            .font(.system(.caption, design: .monospaced))
-                            .textSelection(.enabled)
-                            .padding(12)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
-                            )
-                    }
 
+                    }
                     if let statusMessage {
                         Text(statusMessage)
                             .font(.caption)
@@ -330,7 +404,12 @@ struct ApprovalDetailSheet: View {
         isSubmitting = true
         Task {
             do {
-                let res = try await manager.respondToApproval(approval, optionId: optionId)
+                let answers = responses.mapValues { text -> JSONValue in
+                    approval.toolName == "item/tool/requestUserInput" ? .array([.string(text)]) : .string(text)
+                }
+                let res = try await manager.respondToApproval(
+                    approval, optionId: optionId, answers: optionId == "accept" ? answers : [:]
+                )
                 if !res.applied {
                     statusMessage = "Already resolved (\(res.reason ?? "done"))."
                 }

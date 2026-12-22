@@ -1,7 +1,11 @@
+mod inputs;
+mod requests;
 use crate::acp::codec::RpcId;
 use crate::acp::supervisor::{DownstreamEvent, ProcessKey, SupervisorError as Error};
 use crate::harness::HarnessRegistry;
 use futures_util::{SinkExt, StreamExt};
+pub(crate) use inputs::{prepare_inputs, upload_root};
+use requests::{request_result, Request};
 use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet},
@@ -176,7 +180,7 @@ struct Connection {
     identity: Value,
     models: Vec<Value>,
     threads: Mutex<HashMap<String, Thread>>,
-    approvals: Mutex<HashMap<String, (String, Value)>>,
+    approvals: Mutex<HashMap<String, Request>>,
     loading: Mutex<HashMap<String, Vec<Value>>>,
 }
 
@@ -234,7 +238,7 @@ async fn run(
         if let Err(error) = result {
             warn!(%error,"Codex App Server disconnected");
         }
-        for (token, (id, _)) in connection.approvals.into_inner() {
+        for (token, Request { thread: id, .. }) in connection.approvals.into_inner() {
             if events
                 .send(DownstreamEvent::Notification {
                     process_key: key(),
@@ -543,21 +547,19 @@ impl Connection {
         }
         if method == "approval" {
             let token = str_field(&p, "id")?;
-            let (sid, id) = self
+            let request = self
                 .approvals
                 .lock()
                 .await
                 .get(token)
                 .cloned()
                 .ok_or_else(|| invalid("Codex approval expired"))?;
-            let decision = match p["result"]["outcome"]["optionId"].as_str() {
-                Some("accept") => "accept",
-                Some("decline") => "decline",
-                None => "cancel",
-                _ => return Err(invalid("Invalid Codex decision")),
-            };
-            self.send(json!({"id":id,"result":{"decision":decision}}))
-                .await?;
+            let sid = request.thread;
+            let choice = p["result"]["outcome"]["optionId"]
+                .as_str()
+                .unwrap_or("cancel");
+            let result = request_result(&request.method, &request.params, choice, &p["answers"])?;
+            self.send(json!({"id":request.id,"result":result})).await?;
             self.approvals.lock().await.remove(token);
             return Ok(json!({"sessionId":sid}));
         }
@@ -647,7 +649,10 @@ impl Connection {
                     .await
             }
             "session/prompt" => {
-                let input = inputs(&p["prompt"])?;
+                let input = p["input"]
+                    .as_array()
+                    .filter(|v| !v.is_empty())
+                    .ok_or_else(|| invalid("Missing prepared Codex input"))?;
                 let threads = self.threads.lock().await;
                 let t = threads
                     .get(id)
@@ -827,28 +832,50 @@ impl Connection {
     async fn event(&self, msg: Value) -> Result<()> {
         let method = msg["method"].as_str().unwrap_or_default();
         let p = &msg["params"];
-        let id = p["threadId"].as_str().unwrap_or_default();
+        let id = p["threadId"]
+            .as_str()
+            .or_else(|| p["conversationId"].as_str())
+            .unwrap_or_default();
         if let Some(request) = msg.get("id") {
             if self.threads.lock().await.contains_key(id)
+                && (method != "mcpServer/elicitation/request" || p["mode"] == "form")
                 && matches!(
                     method,
-                    "item/commandExecution/requestApproval" | "item/fileChange/requestApproval"
+                    "item/commandExecution/requestApproval"
+                        | "item/fileChange/requestApproval"
+                        | "item/tool/requestUserInput"
+                        | "item/permissions/requestApproval"
+                        | "execCommandApproval"
+                        | "applyPatchApproval"
+                        | "mcpServer/elicitation/request"
                 )
             {
                 let token = uuid::Uuid::new_v4().to_string();
-                self.approvals
-                    .lock()
-                    .await
-                    .insert(token.clone(), (id.into(), request.clone()));
+                self.approvals.lock().await.insert(
+                    token.clone(),
+                    Request {
+                        thread: id.into(),
+                        id: request.clone(),
+                        method: method.into(),
+                        params: p.clone(),
+                    },
+                );
                 let title = p["command"]
                     .as_str()
                     .or_else(|| p["reason"].as_str())
+                    .or_else(|| p["questions"][0]["question"].as_str())
+                    .or_else(|| p["message"].as_str())
                     .unwrap_or(method);
+                let label = match method {
+                    "item/tool/requestUserInput" | "mcpServer/elicitation/request" => "Submit",
+                    "item/permissions/requestApproval" => "Allow for turn",
+                    _ => "Allow once",
+                };
                 let params = json!({
                     "sessionId":id,
                     "toolCall":{"name":method,"title":title,"rawInput":p},
                     "options":[
-                        {"optionId":"accept","name":"Allow once","kind":"allow_once"},
+                        {"optionId":"accept","name":label,"kind":"allow_once"},
                         {"optionId":"decline","name":"Decline","kind":"reject_once"}
                     ]
                 });
@@ -968,7 +995,7 @@ impl Connection {
                 let mut approvals = self.approvals.lock().await;
                 let token = approvals
                     .iter()
-                    .find(|(_, (sid, rid))| sid == id && rid == &p["requestId"])
+                    .find(|(_, request)| request.thread == id && request.id == p["requestId"])
                     .map(|(k, _)| k.clone());
                 if let Some(token) = token {
                     approvals.remove(&token);
@@ -1073,27 +1100,6 @@ fn options(t: &Thread, models: &[Value]) -> Vec<Value> {
         }
     }
     result
-}
-fn inputs(blocks: &Value) -> Result<Vec<Value>> {
-    let blocks = blocks
-        .as_array()
-        .filter(|a| !a.is_empty())
-        .ok_or_else(|| invalid("Empty prompt"))?;
-    blocks
-        .iter()
-        .map(|block| match block["type"].as_str() {
-            Some("text") => {
-                let text = str_field(block, "text")?;
-                Ok(json!({"type":"text","text":text,"text_elements":[]}))
-            }
-            Some("image") => {
-                let mime = str_field(block, "mimeType")?;
-                let data = str_field(block, "data")?;
-                Ok(json!({"type":"image","url":format!("data:{mime};base64,{data}")}))
-            }
-            _ => Err(invalid("Codex supports text and image inputs only")),
-        })
-        .collect()
 }
 fn chunk(kind: &str, text: &str) -> Value {
     json!({"sessionUpdate":kind,"content":{"type":"text","text":text}})
@@ -1271,5 +1277,88 @@ mod tests {
             &json!([{"id":"z","name":"IO"}]),
         );
         assert_eq!(canonical["projectName"], "IO");
+    }
+}
+#[cfg(test)]
+mod native_contract {
+    use super::*;
+
+    #[test]
+    fn document_input_preserves_bytes_and_rejects_untrusted_paths() {
+        let root = tempfile::tempdir().unwrap();
+        let scoped = upload_root(root.path(), "session").unwrap();
+        assert!(upload_root(root.path(), "../other").is_err());
+        let blocks = json!([{"type":"resource","resource":{"uri":"file:///研究 记录.pdf","mimeType":"application/pdf","blob":"AAH/"}}]);
+        let prepared = prepare_inputs(&blocks, &scoped).unwrap();
+        let text = prepared.input[0]["text"].as_str().unwrap();
+        let path = text
+            .split("](<")
+            .nth(1)
+            .unwrap()
+            .split(">)")
+            .next()
+            .unwrap();
+        assert!(std::path::Path::new(path).starts_with(&scoped));
+        assert_eq!(std::fs::read(path).unwrap(), [0, 1, 255]);
+        assert!(!text.contains("AAH/"));
+        let read = crate::workspace::attachment::chunk(
+            root.path(),
+            std::iter::once(scoped.as_path()),
+            text,
+            path,
+            0,
+        )
+        .unwrap();
+        assert_eq!(read["data"], "AAH/");
+        let other = upload_root(root.path(), "other").unwrap();
+        assert!(crate::workspace::attachment::chunk(
+            PathBuf::from("/tmp").as_path(),
+            std::iter::once(other.as_path()),
+            text,
+            path,
+            0
+        )
+        .is_err());
+        drop(prepared);
+        assert_eq!(std::fs::read_dir(&scoped).unwrap().count(), 0);
+        for uri in [
+            "file:///../x",
+            "file:///abc/def",
+            "file:///.hidden",
+            "file:///x\ny",
+            "file:///",
+        ] {
+            let invalid = json!([{"type":"resource","resource":{"uri":uri,"blob":"YQ=="}}]);
+            assert!(prepare_inputs(&invalid, &scoped).is_err());
+        }
+        assert!(prepare_inputs(
+            &json!([{"type":"localImage","path":"/etc/passwd"}]),
+            &scoped
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn native_question_ids_survive_reordered_answers() {
+        let params =
+            json!({"questions":[{"id":"beta","question":"B?"},{"id":"alpha","question":"A?"}]});
+        assert!(request_result(
+            "item/tool/requestUserInput",
+            &params,
+            "accept",
+            &json!({"beta":["B"]})
+        )
+        .is_err());
+        let reply = request_result(
+            "item/tool/requestUserInput",
+            &params,
+            "accept",
+            &json!({"alpha":["A"],"beta":["B"]}),
+        )
+        .unwrap();
+        assert_eq!(
+            reply,
+            json!({"answers":{"beta":{"answers":["B"]},"alpha":{"answers":["A"]}}})
+        );
     }
 }

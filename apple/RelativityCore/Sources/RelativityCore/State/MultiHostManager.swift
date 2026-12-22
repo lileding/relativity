@@ -382,7 +382,8 @@ public final class MultiHostManager {
         _ = try await conn.sendPrompt(
             sessionId: scopedId.sessionId,
             text: text,
-            attachments: attachments
+            attachments: attachments,
+            harnessId: sessionSummary(for: scopedId)?.harnessId
         )
     }
 
@@ -480,7 +481,8 @@ public final class MultiHostManager {
     @discardableResult
     public func respondToApproval(
         _ approval: ScopedApproval,
-        optionId: String
+        optionId: String,
+        answers: [String: JSONValue] = [:]
     ) async throws -> PermissionRespondResult {
         guard let conn = connections[approval.hostId] else {
             throw HostConnectionError.notConnected
@@ -489,7 +491,8 @@ public final class MultiHostManager {
             approvalId: approval.approvalId,
             sessionId: approval.sessionId,
             optionId: optionId,
-            resolvedBy: clientLabel
+            resolvedBy: clientLabel,
+            answers: answers
         )
         pendingApprovals.removeAll(where: { $0.id == approval.id })
         return result

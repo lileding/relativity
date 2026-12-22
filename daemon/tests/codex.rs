@@ -124,6 +124,16 @@ async fn shared_thread_history_live_turn_approval_and_cancel() {
                         p["input"][1],
                         json!({"type":"image","url":"data:image/png;base64,YWJj"})
                     );
+                    let link = p["input"][2]["text"].as_str().unwrap();
+                    let file = link
+                        .split("](<")
+                        .nth(1)
+                        .unwrap()
+                        .split(">)")
+                        .next()
+                        .unwrap();
+                    assert_eq!(std::fs::read(file).unwrap(), [0, 1, 255]);
+                    assert!(file.ends_with("报告.pdf"));
                     assert_eq!(p["model"], "test");
                     assert_eq!(p["effort"], "high");
                     send(&mut ws, json!({"id":id,"result":{"turn":{"id":"t"}}})).await;
@@ -205,7 +215,7 @@ async fn shared_thread_history_live_turn_approval_and_cancel() {
         call(
             &h2,
             "session/prompt",
-            json!({"sessionId":"shared","prompt":[{"type":"text","text":"continue"},{"type":"image","mimeType":"image/png","data":"YWJj"}]}),
+            json!({"sessionId":"shared","prompt":[{"type":"text","text":"continue"},{"type":"image","mimeType":"image/png","data":"YWJj"},{"type":"resource","resource":{"uri":"file:///报告.pdf","mimeType":"application/pdf","blob":"AAH/"}}]}),
         )
         .await
     });

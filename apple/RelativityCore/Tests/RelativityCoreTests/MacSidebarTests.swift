@@ -87,6 +87,14 @@ final class MacSidebarTests: XCTestCase {
         XCTAssertEqual(MacSidebarSections(sessions: rows, pinnedIDs: [], query: "kernel").recent, [first])
     }
 
+    func testCodexDocumentUploadPreservesOriginalBytes() {
+        let file = PromptAttachment(filename: "报告.md", mimeType: "text/markdown", data: Data("内容".utf8), isImage: false)
+        let blocks = HostConnection.promptBlocks(text: "", attachments: [file], harnessId: "codex")
+        XCTAssertEqual(blocks[0]["resource"]?["uri"]?.stringValue, "file:///报告.md")
+        XCTAssertEqual(blocks[0]["resource"]?["blob"]?.stringValue, file.data.base64EncodedString())
+        XCTAssertEqual(HostConnection.promptBlocks(text: "", attachments: [file])[0]["type"]?.stringValue, "text")
+    }
+
     func testStructuredPromptAndTranscript() throws {
         let image = PromptAttachment(filename: "paste.png", mimeType: "image/png", data: Data([1]), isImage: true)
         let blocks = HostConnection.promptBlocks(text: "看图", attachments: [image])

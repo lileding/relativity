@@ -764,6 +764,7 @@ impl Hub {
     }
 
     async fn rpc_attachment(&self, params: Value) -> Result<Value, RpcError> {
+        let data = self.config.data_dir.clone();
         let attachment_roots = self.config.attachment_roots.clone();
         let store = self.store.clone();
         tokio::task::spawn_blocking(move || {
@@ -795,11 +796,17 @@ impl Hub {
             }
             let cwd = Path::new(&record.cwd);
             let configured = attachment_roots.get(cwd).into_iter().flatten();
+            let uploads = if record.harness_id == "codex" && message["role"] == "user" {
+                crate::codex::upload_root(&data, session).ok()
+            } else {
+                None
+            };
             let extra_roots = record
                 .additional_directories
                 .iter()
                 .map(Path::new)
-                .chain(configured.map(PathBuf::as_path));
+                .chain(configured.map(PathBuf::as_path))
+                .chain(uploads.as_deref());
             crate::workspace::attachment::chunk(
                 cwd,
                 extra_roots,
@@ -1815,12 +1822,25 @@ impl Hub {
         }
 
         if summary.harness_id == "codex" {
-            // Shared threads echo user items from every client. Persist only that echo.
-            return self
-                .supervisor
-                .call_in_cwd("codex", &summary.cwd, "session/prompt", params)
+            let root = crate::codex::upload_root(&self.config.data_dir, &session_id)
+                .map_err(|error| error.to_rpc_error())?;
+            let mut prepared = tokio::task::spawn_blocking(move || {
+                crate::codex::prepare_inputs(&params["prompt"], &root)
+            })
+            .await
+            .map_err(|error| RpcError::new(-32603, error.to_string()))?
+            .map_err(|error| error.to_rpc_error())?;
+            let mut request = json!({"sessionId":session_id});
+            request["input"] = Value::Array(std::mem::take(&mut prepared.input));
+            let result = self.supervisor
+                .call_in_cwd("codex", &summary.cwd, "session/prompt", request)
                 .await
-                .map_err(|e| e.to_rpc_error());
+                .map_err(|error| error.to_rpc_error());
+            // A lost acknowledgement does not prove the host rejected the turn.
+            if result.is_ok() || matches!(&result, Err(error) if error.code == -32002) {
+                prepared.commit();
+            }
+            return result;
         }
 
         // Persist user prompt event so reconnects see the prompt in sequence

@@ -313,9 +313,10 @@ public actor HostConnection {
     public func sendPrompt(
         sessionId: String,
         text: String,
-        attachments: [PromptAttachment] = []
+        attachments: [PromptAttachment] = [],
+        harnessId: String? = nil
     ) async throws -> JSONValue {
-        let promptBlocks = Self.promptBlocks(text: text, attachments: attachments)
+        let promptBlocks = Self.promptBlocks(text: text, attachments: attachments, harnessId: harnessId)
         return try await call(
             method: "session/prompt",
             params: .object([
@@ -326,7 +327,7 @@ public actor HostConnection {
         )
     }
 
-    static func promptBlocks(text: String, attachments: [PromptAttachment]) -> [JSONValue] {
+    static func promptBlocks(text: String, attachments: [PromptAttachment], harnessId: String? = nil) -> [JSONValue] {
         var promptBlocks: [JSONValue] = []
         if !text.isEmpty {
             promptBlocks.append(.object(["type": .string("text"), "text": .string(text)]))
@@ -338,7 +339,7 @@ public actor HostConnection {
                     "data": .string(attachment.data.base64EncodedString()),
                     "mimeType": .string(attachment.mimeType)
                 ]))
-            } else if attachment.data.count <= 256 * 1024,
+            } else if harnessId != "codex", attachment.data.count <= 256 * 1024,
                       let utf8Text = String(data: attachment.data, encoding: .utf8) {
                 promptBlocks.append(.object([
                     "type": .string("text"),
@@ -472,7 +473,8 @@ public actor HostConnection {
         approvalId: String,
         sessionId: String,
         optionId: String,
-        resolvedBy: String
+        resolvedBy: String,
+        answers: [String: JSONValue] = [:]
     ) async throws -> PermissionRespondResult {
         let val = try await call(
             method: "x-relativity/permission.respond",
@@ -480,7 +482,8 @@ public actor HostConnection {
                 "approvalId": .string(approvalId),
                 "sessionId": .string(sessionId),
                 "optionId": .string(optionId),
-                "resolvedBy": .string(resolvedBy)
+                "resolvedBy": .string(resolvedBy),
+                "answers": .object(answers),
             ])
         )
         return try ACPCodec.decodeValue(PermissionRespondResult.self, from: val)
