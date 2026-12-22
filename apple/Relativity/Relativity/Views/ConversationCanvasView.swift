@@ -1185,6 +1185,8 @@ private struct CodexTools: View {
             "Host & account",
             [
                 ("account", "Account"), ("gateway", "Gateway status"), ("limits", "Rate limits"),
+                ("diagnostics", "Server diagnostics"), ("workspaceMessages", "Workspace messages"),
+                ("securityNotice", "Security setup"), ("verificationStatus", "User verification"),
                 ("usage", "Token usage"), ("remote", "Remote control"), ("remoteClients", "Connected clients"),
             ]
         ),

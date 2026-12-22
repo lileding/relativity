@@ -206,6 +206,10 @@ pub(super) fn operation(
             json!({"threadId":id,"processId":key()?}),
         ),
         "voices" => ("thread/realtime/listVoices", json!({})),
+        "diagnostics" => ("server/diagnostics", json!({})),
+        "securityNotice" => ("account/securitySetup/read", Value::Null),
+        "verificationStatus" => ("userVerification/status", json!({})),
+        "workspaceMessages" => ("account/workspaceMessages/read", Value::Null),
         "account" => ("account/read", json!({"refreshToken":false})),
         "usage" => ("account/usage/read", thread),
         "limits" => ("account/rateLimits/read", Value::Null),
@@ -520,6 +524,67 @@ pub(super) fn display(action: &str, result: &Value) -> Value {
             for item in data("data") {
                 if let Some(kind) = item["attachmentType"].as_str() {
                     add(kind, fields(item, &["createdAt"]), &item["id"]);
+                }
+            }
+        }
+        "diagnostics" => {
+            for (field, label) in [
+                ("residentMemoryBytes", "Resident memory"),
+                ("physicalFootprintBytes", "Physical footprint"),
+            ] {
+                if let Some(bytes) = result["process"][field].as_u64() {
+                    add(
+                        label,
+                        format!("{:.1} MiB", bytes as f64 / 1_048_576.0),
+                        &Value::Null,
+                    );
+                }
+            }
+            for gauge in data("gauges") {
+                if gauge["name"] == "app.requests.in_flight" && gauge["value"].is_number() {
+                    add(
+                        "In-flight requests",
+                        gauge["value"].to_string(),
+                        &Value::Null,
+                    );
+                }
+            }
+        }
+        "securityNotice" => {
+            let notice = &result["notice"];
+            if let Some(title) = notice["title"].as_str() {
+                add(title, fields(notice, &["description"]), &Value::Null);
+            } else if notice.is_null() {
+                add("Security setup", "No current notice".into(), &Value::Null);
+            }
+        }
+        "verificationStatus" => {
+            let state = match result["unavailableReason"].as_str() {
+                Some("credentialMissing") => "Not enrolled",
+                Some("biometricsUnavailable") => "Biometrics unavailable",
+                Some("providerUnavailable") => "Provider unavailable",
+                None if result["credentialId"]
+                    .as_str()
+                    .is_some_and(|id| !id.is_empty()) =>
+                {
+                    "Enrolled"
+                }
+                _ => "Unavailable",
+            };
+            add("User verification", state.into(), &Value::Null);
+        }
+        "workspaceMessages" if result["featureEnabled"] != true => {
+            add("Workspace messages", "Unavailable".into(), &Value::Null);
+        }
+        "workspaceMessages" => {
+            for message in data("messages").filter(|m| m["archivedAt"].is_null()) {
+                if let Some(body) = message["messageBody"].as_str() {
+                    let title = match message["messageType"].as_str() {
+                        Some("headline") => "Headline",
+                        Some("announcement") => "Announcement",
+                        _ => "Message",
+                    };
+                    add(title, body.to_owned(), &Value::Null);
                 }
             }
         }
@@ -969,4 +1034,63 @@ fn searches_scope_to_current_directory_and_only_show_public_results() {
     assert_eq!(plugins["nextCursor"], "more");
     assert!(plugins.to_string().contains("Store"));
     assert!(!plugins.to_string().contains("PRIVATE"));
+}
+
+#[test]
+fn host_status_queries_are_read_only_and_do_not_accept_client_parameters() {
+    let supplied =
+        json!({"credentialId":"PRIVATE","root":"/","threadId":"another","action":"delete"});
+    for (action, method, params) in [
+        ("diagnostics", "server/diagnostics", json!({})),
+        ("securityNotice", "account/securitySetup/read", Value::Null),
+        ("verificationStatus", "userVerification/status", json!({})),
+        (
+            "workspaceMessages",
+            "account/workspaceMessages/read",
+            Value::Null,
+        ),
+    ] {
+        assert_eq!(
+            operation(action, "s", "/repo", &supplied).unwrap(),
+            (method, params)
+        );
+    }
+}
+
+#[test]
+fn host_status_shows_only_display_fields_and_active_messages() {
+    let verification = display(
+        "verificationStatus",
+        &json!({"credentialId":"PRIVATE","unavailableReason":null}),
+    );
+    assert!(verification.to_string().contains("Enrolled"));
+    assert!(!verification.to_string().contains("PRIVATE"));
+    let missing = display(
+        "verificationStatus",
+        &json!({"unavailableReason":"credentialMissing","unavailableMessage":"PRIVATE"}),
+    );
+    assert!(missing.to_string().contains("Not enrolled"));
+    assert!(!missing.to_string().contains("PRIVATE"));
+    let notice = display(
+        "securityNotice",
+        &json!({"notice":{"title":"Action","description":"Review setup","accountId":"PRIVATE","action":{"url":"PRIVATE"}}}),
+    );
+    assert!(notice.to_string().contains("Review setup"));
+    assert!(!notice.to_string().contains("PRIVATE"));
+    let messages = display(
+        "workspaceMessages",
+        &json!({"featureEnabled":true,"messages":[
+        {"messageType":"headline","messageBody":"Read me","messageId":"PRIVATE","archivedAt":null},
+        {"messageType":"announcement","messageBody":"PRIVATE","archivedAt":23}]}),
+    );
+    assert_eq!(messages["rows"].as_array().unwrap().len(), 1);
+    assert!(messages.to_string().contains("Read me"));
+    assert!(!messages.to_string().contains("PRIVATE"));
+    let stats = display(
+        "diagnostics",
+        &json!({"process":{"id":432,"residentMemoryBytes":1048576},"gauges":[{"name":"app.requests.in_flight","value":2},{"name":"PRIVATE","value":92}]}),
+    );
+    assert!(stats.to_string().contains("1.0 MiB"));
+    assert!(stats.to_string().contains("In-flight requests"));
+    assert!(!stats.to_string().contains("PRIVATE"));
 }
