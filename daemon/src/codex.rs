@@ -19,7 +19,11 @@ use tokio::{
     sync::{mpsc, oneshot, Mutex},
     time::timeout,
 };
-use tokio_tungstenite::{client_async, tungstenite::Message, WebSocketStream};
+use tokio_tungstenite::{
+    client_async_with_config,
+    tungstenite::{protocol::WebSocketConfig, Message},
+    WebSocketStream,
+};
 use tracing::warn;
 
 pub(crate) fn socket_path(env: &HashMap<String, String>) -> Option<PathBuf> {
@@ -229,7 +233,10 @@ async fn open(path: &std::path::Path) -> Result<WebSocketStream<UnixStream>> {
         let stream = UnixStream::connect(path).await.map_err(|e| {
             Error::HarnessUnavailable(format!("Codex App Server {}: {e}", path.display()))
         })?;
-        client_async("ws://localhost/", stream)
+        // Codex sends a whole history page, including inline images, in one frame.
+        let mut config = WebSocketConfig::default();
+        config.max_frame_size = config.max_message_size;
+        client_async_with_config("ws://localhost/", stream, Some(config))
             .await
             .map(|(socket, _)| socket)
             .map_err(|e| Error::HarnessUnavailable(format!("Codex handshake: {e}")))
@@ -1002,7 +1009,7 @@ impl Connection {
     }
     async fn older(&self, id: &str, cursor: &Value) -> Result<(Vec<Value>, Option<Value>)> {
         let anchor = str_field(cursor, "anchor")?;
-        let mut args = json!({"threadId":id,"cursor":anchor,"sortDirection":"desc","limit":30});
+        let mut args = json!({"threadId":id,"cursor":anchor,"sortDirection":"desc","limit":6});
         let method = if cursor["items"] == true {
             "thread/items/list"
         } else {

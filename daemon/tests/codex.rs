@@ -951,14 +951,20 @@ async fn paged_resume_reads_the_head_before_replacing_history() {
                 }
                 "thread/items/list" => {
                     assert_eq!(p["sortDirection"], "desc");
-                    assert_eq!(p["limit"], 30);
+                    assert_eq!(p["limit"], 6);
                     match p["cursor"].as_str().unwrap() {
                         "head" if loads == 2 => {
                             send(&mut ws,json!({"id":q["id"],"error":{"code":-32000,"message":"Failed to read"}})).await;
                             break;
                         }
                         "head" => {
-                            json!({"data":[{"turnId":"live","item":{"type":"agentMessage","id":"two","text":"latest"}}],"nextCursor":"before"})
+                            // A single history frame can contain several pasted screenshots.
+                            let image = format!("data:image/png;base64,{}", "A".repeat(5 << 20));
+                            let mut content = vec![json!({"type":"text","text":"latest"})];
+                            for _ in 0..5 {
+                                content.push(json!({"type":"image","url":image}));
+                            }
+                            json!({"data":[{"turnId":"live","item":{"type":"userMessage","id":"two","content":content}}],"nextCursor":"before"})
                         }
                         "before" => {
                             json!({"data":[{"turnId":"old","item":{"type":"agentMessage","id":"one","text":"earlier"}}]})
@@ -979,6 +985,7 @@ async fn paged_resume_reads_the_head_before_replacing_history() {
     let sub = call(&h, "x-relativity/session.subscribe", params.clone()).await;
     let page = &sub["history"];
     assert_eq!(page["messages"][0]["text"], "latest");
+    assert_eq!(page["messages"][0]["images"].as_array().unwrap().len(), 5);
     assert_eq!(page["olderCursor"], 0);
     let older = call(
         &h,
