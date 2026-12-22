@@ -44,7 +44,6 @@ struct ComposerBarView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @ScaledMetric(relativeTo: .body) private var editorSize: CGFloat = 17
     @State private var showModels = false
-    @FocusState private var editorFocused: Bool
     #endif
     let manager: MultiHostManager
     let scopedId: ScopedSessionID
@@ -309,23 +308,22 @@ struct ComposerBarView: View {
         )
         .frame(height: max(38, macEditorHeight), alignment: .top)
         #else
-        TextField(
-            "",
-            text: $draft.text,
-            prompt: Text(placeholderText),
-            axis: .vertical
+        let font = ConversationFont.composer(size: editorSize) as UIFont
+        MobileComposerEditor(
+            draft: draft, text: draft.text, placeholder: placeholderText, font: font, online: isHostOnline
         )
-        .font(Font(ConversationFont.composer(size: editorSize)))
-        .textFieldStyle(.plain)
-        .focused($editorFocused)
-        .padding(.horizontal, 6)
-        .lineLimit(1...7)
-        .scrollIndicators(.automatic)
-        .frame(maxWidth: .infinity, minHeight: 44)
-        .background {
-            Color.clear.contentShape(Rectangle()).onTapGesture { editorFocused = true }
+        .id(scopedId)
+        .overlay(alignment: .leading) {
+            if draft.text.isEmpty {
+                Text(placeholderText)
+                    .font(Font(font))
+                    .foregroundStyle(Color(uiColor: .placeholderText))
+                    .lineLimit(1)
+                    .padding(.horizontal, 6)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
         }
-        .disabled(!isHostOnline)
         #endif
     }
 
@@ -418,11 +416,13 @@ struct ComposerBarView: View {
             }
             .buttonStyle(.plain)
             .disabled(!isHostOnline || applyingModel)
-            .sheet(isPresented: $showModels) {
-                ModelPickerSheet(model: modelOpt, thought: thoughtOpt, online: isHostOnline) { model, thought in
-                    selectModelAndThinking(
-                        modelOpt: modelOpt, modelValue: model, thoughtOpt: thoughtOpt, thoughtValue: thought
-                    )
+            .accessibilityLabel("Model and reasoning")
+            .accessibilityValue([activeModelLabel, activeThoughtLabel].compactMap { $0 }.joined(separator: ", "))
+            .popover(isPresented: $showModels, arrowEdge: .bottom) {
+                ModelPickerSheet(
+                    model: modelOpt, thought: thoughtOpt, online: isHostOnline, inPopover: sizeClass == .regular
+                ) { id, value in
+                    try await manager.setConfigOption(on: scopedId, configId: id, value: value)
                 }
             }
             #endif
@@ -461,8 +461,6 @@ struct ComposerBarView: View {
         #if os(iOS)
         .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44, alignment: .leading)
         .contentShape(Rectangle())
-        .accessibilityLabel("Model and reasoning")
-        .accessibilityValue([activeModelLabel, activeThoughtLabel].compactMap { $0 }.joined(separator: ", "))
         #else
         .frame(minHeight: 28)
         .contentShape(Capsule())
@@ -862,98 +860,339 @@ struct ComposerBarView: View {
 }
 
 #if os(iOS)
+private final class ComposerTextView: UITextView {
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(paste(_:)), isEditable, markedTextRange == nil,
+            let types = pasteConfiguration?.acceptableTypeIdentifiers,
+            UIPasteboard.general.contains(pasteboardTypes: types)
+        {
+            return true
+        }
+        return super.canPerformAction(action, withSender: sender)
+    }
+}
+
+private struct MobileComposerEditor: UIViewRepresentable {
+    let draft: ComposerDraft
+    let text: String
+    let placeholder: String
+    let font: UIFont
+    let online: Bool
+
+    func makeCoordinator() -> Coordinator { Coordinator(draft: draft) }
+
+    func makeUIView(context: Context) -> UITextView {
+        let view = ComposerTextView()
+        view.backgroundColor = .clear
+        view.textColor = .label
+        view.textContainer.lineFragmentPadding = 0
+        view.smartDashesType = .no
+        view.smartQuotesType = .no
+        view.delegate = context.coordinator
+        view.pasteDelegate = context.coordinator
+        view.pasteConfiguration = UIPasteConfiguration(acceptableTypeIdentifiers: [
+            UTType.text.identifier, UTType.url.identifier, UTType.image.identifier,
+            UTType.fileURL.identifier, UTType.data.identifier,
+        ])
+        return view
+    }
+
+    func updateUIView(_ view: UITextView, context: Context) {
+        context.coordinator.draft = draft
+        view.accessibilityLabel = placeholder
+        if view.font != font {
+            view.font = font
+            let inset = max(4, (44 - font.lineHeight) / 2)
+            view.textContainerInset = UIEdgeInsets(top: inset, left: 6, bottom: inset, right: 6)
+        }
+        if view.isEditable != online { view.isEditable = online }
+        if view.markedTextRange == nil, view.text != text { view.text = text }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
+        guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
+        let height = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
+        let cap = ceil(font.lineHeight * 7 + uiView.textContainerInset.top * 2)
+        return CGSize(width: width, height: min(cap, max(44, height)))
+    }
+
+    final class Coordinator: NSObject, UITextViewDelegate, UITextPasteDelegate {
+        var draft: ComposerDraft
+
+        init(draft: ComposerDraft) { self.draft = draft }
+
+        func textViewDidChange(_ textView: UITextView) {
+            draft.text = textView.text
+        }
+
+        func textPasteConfigurationSupporting(
+            _ control: UITextPasteConfigurationSupporting, transform item: UITextPasteItem
+        ) {
+            // Keep async attachments bound to the session where the paste started.
+            Task { @MainActor [draft] in
+                do {
+                    guard let attachment = try await PromptAttachment.pastedAttachment(from: item.itemProvider) else {
+                        item.setDefaultResult()
+                        return
+                    }
+                    draft.attachments.append(attachment)
+                } catch {
+                    draft.errorText = error.localizedDescription
+                }
+                item.setNoResult()
+            }
+        }
+    }
+}
+
 private struct ModelPickerSheet: View {
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let model: ConfigOption?
     let thought: ConfigOption?
     let online: Bool
-    let apply: (String?, String?) -> Void
+    let inPopover: Bool
+    let apply: (String, String) async throws -> Void
 
-    @State private var selectedModel: String?
-    @State private var selectedThought: String?
+    @State private var browsing = false
+    @State private var search = ""
+    @State private var panelHeight: CGFloat = 292
+    @State private var saving = false
+    @State private var failure: String?
 
     var body: some View {
-        NavigationStack {
-            List {
-                if let thought {
-                    if !dynamicTypeSize.isAccessibilitySize, thought.options.count <= 4,
-                        thought.options.allSatisfy({ $0.name.count <= 8 })
-                    {
-                        Section("Reasoning") {
-                            Picker(
-                                "Reasoning",
-                                selection: Binding(
-                                    get: { selectedThought ?? thought.currentValue },
-                                    set: { selectedThought = $0 }
-                                )
-                            ) {
-                                ForEach(thought.options) { choice in
-                                    Text(choice.name).tag(choice.value)
+        let height = browsing ? 432 : panelHeight
+        VStack(spacing: 16) {
+            HStack(spacing: 14) {
+                if browsing {
+                    roundButton("chevron.left", label: "Back") { showPanel() }
+                }
+                Text(browsing ? "Models" : model == nil ? "Reasoning" : "Model")
+                    .font(.title2.bold())
+                Spacer()
+                if saving { ProgressView() }
+                if !browsing {
+                    roundButton("xmark", label: "Close") { dismiss() }
+                }
+            }
+            if browsing, let model {
+                modelList(model)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 20) {
+                        if let model {
+                            let modelName =
+                                model.options.first { $0.value == model.currentValue }?.name ?? model.currentValue
+                            Button {
+                                browsing = true
+                            } label: {
+                                HStack {
+                                    Text(modelName)
+                                        .font(.body.weight(.semibold))
+                                    Spacer()
+                                    Image(systemName: "chevron.up.chevron.down")
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundStyle(.secondary)
+                                }
+                                .padding(.horizontal, 16)
+                                .frame(minHeight: 52)
+                                .background(.quaternary, in: RoundedRectangle(cornerRadius: 17))
+                                .relativityGlassCard(cornerRadius: 17, interactive: true)
+                                .contentShape(Rectangle())
+                            }
+                            .accessibilityLabel("Choose model")
+                            .accessibilityValue(modelName)
+                        }
+                        if let thought {
+                            VStack(alignment: .leading, spacing: 8) {
+                                if model != nil {
+                                    Text("Reasoning").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                                }
+                                ReasoningLayout {
+                                    ForEach(thought.options) { level in
+                                        levelButton(level, option: thought)
+                                    }
                                 }
                             }
-                            .pickerStyle(.segmented)
-                            .listRowInsets(EdgeInsets())
-                            .listRowBackground(Color.clear)
                         }
-                    } else {
-                        choices("Reasoning", option: thought, selection: $selectedThought)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 2)
+                    .onGeometryChange(for: CGFloat.self) {
+                        $0.size.height
+                    } action: { contentHeight in
+                        panelHeight = ceil(contentHeight) + 108
                     }
                 }
-                if let model {
-                    choices("Model", option: model, selection: $selectedModel)
-                }
-            }
-            .navigationTitle("Model and reasoning")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Apply") {
-                        apply(selectedModel, selectedThought ?? thought?.currentValue)
-                        dismiss()
-                    }
-                    .disabled(!online || !hasChanges)
-                }
+                .scrollBounceBehavior(.basedOnSize)
             }
         }
-        .presentationDetents([.medium, .large])
+        .buttonStyle(.plain)
+        .padding(.horizontal, 20)
+        .padding(.top, 24)
+        .padding(.bottom, 16)
+        .frame(width: inPopover ? 400 : nil, height: inPopover ? min(height, 540) : nil)
+        .disabled(saving)
+        .interactiveDismissDisabled(saving)
+        .presentationCompactAdaptation(.sheet)
+        .presentationDetents([.height(height), .large])
         .presentationDragIndicator(.visible)
-    }
-
-    private var hasChanges: Bool {
-        if let selectedModel, model?.options.contains(where: { $0.value == selectedModel }) != true { return false }
-        if let selectedThought, thought?.options.contains(where: { $0.value == selectedThought }) != true {
-            return false
+        .alert(
+            "Could not change settings",
+            isPresented: Binding(
+                get: { failure != nil }, set: { if !$0 { failure = nil } }
+            )
+        ) {
+            Button("OK") { failure = nil }
+        } message: {
+            Text(failure ?? "")
         }
-        return (selectedModel ?? model?.currentValue) != model?.currentValue
-            || (selectedThought ?? thought?.currentValue) != thought?.currentValue
     }
 
-    private func choices(_ title: LocalizedStringKey, option: ConfigOption, selection: Binding<String?>) -> some View {
-        Section(title) {
-            ForEach(option.options) { choice in
-                let checked = choice.value == (selection.wrappedValue ?? option.currentValue)
-                Button {
-                    selection.wrappedValue = choice.value
-                } label: {
-                    HStack {
-                        Text(choice.name).foregroundStyle(.primary)
-                        Spacer()
-                        if checked {
-                            Image(systemName: "checkmark").foregroundStyle(.tint)
-                        }
+    private func roundButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.body.weight(.medium))
+                .frame(width: 36, height: 36)
+                .background(.quaternary, in: Circle())
+                .relativityGlassCapsule(interactive: true)
+                .frame(width: 44, height: 44)
+                .contentShape(Circle())
+        }
+        .accessibilityLabel(label)
+    }
+
+    private func levelButton(_ level: ConfigOptionChoice, option: ConfigOption) -> some View {
+        let selected = level.value == option.currentValue
+        let title = level.name.prefix(1).uppercased() + level.name.dropFirst()
+        return Button {
+            choose(level, in: option)
+        } label: {
+            HStack(spacing: 5) {
+                if selected { Image(systemName: "checkmark").font(.caption.bold()) }
+                Text(title)
+            }
+            .font(.callout.weight(selected ? .semibold : .medium))
+            .foregroundStyle(selected ? Color.black : Color.primary)
+            .padding(.horizontal, 16)
+            .frame(minHeight: 40)
+            .background(selected ? Color.orange : Color(uiColor: .tertiarySystemFill), in: Capsule())
+            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.75))
+            .relativityGlassCapsule(interactive: true)
+            .frame(minHeight: 44)
+            .contentShape(Capsule())
+        }
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .disabled(!online)
+    }
+
+    private func modelList(_ option: ConfigOption) -> some View {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let choices = option.options.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }
+        return VStack(spacing: 12) {
+            HStack {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("Search models", text: $search)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                if !search.isEmpty {
+                    Button {
+                        search = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
                     }
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
+                    .accessibilityLabel("Clear search")
                 }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(checked ? .isSelected : [])
-                .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+            }
+            .padding(.horizontal, 14)
+            .frame(minHeight: 44)
+            .background(.quaternary, in: Capsule())
+            .relativityGlassCapsule()
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(choices) { choice in
+                        let selected = choice.value == option.currentValue
+                        if choice.id != choices.first?.id { Divider() }
+                        Button {
+                            choose(choice, in: option)
+                        } label: {
+                            HStack {
+                                Text(choice.name).multilineTextAlignment(.leading)
+                                Spacer()
+                                if selected {
+                                    Image(systemName: "checkmark").foregroundStyle(.orange).accessibilityHidden(true)
+                                }
+                            }
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                        }
+                        .disabled(!online)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                    }
+                }
+                .padding(.horizontal, 16)
+                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 18))
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .overlay {
+                if choices.isEmpty { Text("No matching models").foregroundStyle(.secondary) }
             }
         }
+    }
+
+    private func showPanel() {
+        search = ""
+        browsing = false
+    }
+
+    private func choose(_ choice: ConfigOptionChoice, in option: ConfigOption) {
+        guard online, !saving else { return }
+        saving = true
+        Task {
+            defer { saving = false }
+            do {
+                if choice.value != option.currentValue {
+                    try await apply(option.id, choice.value)
+                }
+                if browsing, thought != nil { showPanel() } else { dismiss() }
+            } catch {
+                failure = error.localizedDescription
+            }
+        }
+    }
+}
+
+private struct ReasoningLayout: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        arrange(subviews, width: proposal.width ?? .infinity).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let layout = arrange(subviews, width: bounds.width)
+        for (view, frame) in zip(subviews, layout.frames) {
+            let origin = CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY)
+            view.place(at: origin, proposal: ProposedViewSize(frame.size))
+        }
+    }
+
+    private func arrange(_ views: Subviews, width: CGFloat) -> (size: CGSize, frames: [CGRect]) {
+        var frames: [CGRect] = []
+        var size = CGSize.zero
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        for view in views {
+            let item = view.sizeThatFits(ProposedViewSize(width: width.isFinite ? width : nil, height: nil))
+            if x > 0, x + item.width > width {
+                x = 0
+                y = size.height + 4
+            }
+            let frame = CGRect(origin: CGPoint(x: x, y: y), size: item)
+            frames.append(frame)
+            size.width = max(size.width, frame.maxX)
+            size.height = max(size.height, frame.maxY)
+            x = frame.maxX + 8
+        }
+        return (size, frames)
     }
 }
 #endif
