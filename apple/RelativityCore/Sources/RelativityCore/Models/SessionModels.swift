@@ -29,6 +29,7 @@ public struct SessionSummary: Codable, Sendable, Equatable, Hashable, Identifiab
     public var title: String
     public var configOptions: [ConfigOption]?
     public var modes: SessionModesState?
+    public var readOnly: Bool?
     public var runState: SessionRunState
     public var latestSeq: UInt64
     public var closed: Bool

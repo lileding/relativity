@@ -3,7 +3,7 @@ import SwiftUI
 
 extension ScopedApproval {
     fileprivate var needsForm: Bool {
-        toolName == "item/tool/requestUserInput" || toolName == "mcpServer/elicitation/request"
+        toolName == "item/tool/requestUserInput" || toolName == "mcpServer/elicitation/request" || toolName == "elicitation/create"
     }
 }
 
@@ -229,6 +229,7 @@ struct ApprovalDetailSheet: View {
     @State private var isSubmitting = false
     @State private var statusMessage: String?
     @State private var didCopyPayload = false
+    @State private var selections: [String: [String]] = [:]
     @State private var responses: [String: String] = [:]
 
     private func response(_ key: String) -> Binding<String> {
@@ -275,26 +276,50 @@ struct ApprovalDetailSheet: View {
                     }
                 }
             }
-        } else if let properties = raw["requestedSchema"]?["properties"]?.objectValue {
-            Text(raw["serverName"]?.stringValue ?? "MCP").font(.headline)
-            ForEach(properties.keys.sorted(), id: \.self) { key in
-                let field = properties[key]
-                let title = field?["title"]?.stringValue ?? key
-                Text(title).font(.headline)
-                if let detail = field?["description"]?.stringValue { Text(detail).font(.caption) }
-                let options =
-                    field?["type"]?.stringValue == "boolean"
-                    ? ["true", "false"] : field?["enum"]?.arrayValue?.compactMap(\.stringValue) ?? []
-                if options.isEmpty {
-                    TextField(title, text: response(key)).textFieldStyle(.roundedBorder)
+        } else if let schema = raw["requestedSchema"] {
+            if let server = raw["serverName"]?.stringValue { Text(server).font(.headline) }
+            ForEach(ElicitationField.fields(schema)) { field in
+                Text(field.title).font(.headline)
+                if let detail = field.detail { Text(detail).font(.callout).foregroundStyle(.secondary) }
+                if field.choices.isEmpty {
+                    TextField(field.title, text: response(field.id), axis: .vertical)
+                        .textFieldStyle(.roundedBorder)
                 } else {
-                    Picker(title, selection: response(key)) {
-                        Text("Choose…").tag("")
-                        ForEach(options, id: \.self) { Text($0).tag($0) }
+                    ForEach(field.choices) { choice in
+                        choiceButton(field, choice)
                     }
                 }
             }
         }
+    }
+
+    private func choiceButton(_ field: ElicitationField, _ choice: ElicitationField.Choice) -> some View {
+        let key = field.id
+        let selected = field.multiple
+            ? selections[key, default: []].contains(choice.value) : responses[key] == choice.value
+        return Button {
+            if field.multiple {
+                if selected { selections[key]?.removeAll { $0 == choice.value } }
+                else { selections[key, default: []].append(choice.value) }
+            } else {
+                responses[key] = selected ? nil : choice.value
+            }
+        } label: {
+            HStack(alignment: .firstTextBaseline) {
+                Image(systemName: field.multiple
+                    ? (selected ? "checkmark.square.fill" : "square")
+                    : (selected ? "checkmark.circle.fill" : "circle"))
+                    .foregroundStyle(Color.accentColor)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(choice.title)
+                    if let detail = choice.detail { Text(detail).font(.caption).foregroundStyle(.secondary) }
+                }
+                Spacer()
+            }
+            .frame(minHeight: 40)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     var body: some View {
@@ -419,8 +444,11 @@ struct ApprovalDetailSheet: View {
         isSubmitting = true
         Task {
             do {
-                let answers = responses.mapValues { text -> JSONValue in
+                var answers = responses.mapValues { text -> JSONValue in
                     approval.toolName == "item/tool/requestUserInput" ? .array([.string(text)]) : .string(text)
+                }
+                for (id, choices) in selections where !choices.isEmpty {
+                    answers[id] = .array(choices.map(JSONValue.string))
                 }
                 let res = try await manager.respondToApproval(
                     approval, optionId: optionId, answers: optionId == "accept" ? answers : [:]

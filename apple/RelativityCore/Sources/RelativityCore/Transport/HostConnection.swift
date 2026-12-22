@@ -339,7 +339,7 @@ public actor HostConnection {
                     "data": .string(attachment.data.base64EncodedString()),
                     "mimeType": .string(attachment.mimeType)
                 ]))
-            } else if harnessId != "codex", attachment.data.count <= 256 * 1024,
+            } else if harnessId != "codex", harnessId != "claude", attachment.data.count <= 256 * 1024,
                       let utf8Text = String(data: attachment.data, encoding: .utf8) {
                 promptBlocks.append(.object([
                     "type": .string("text"),

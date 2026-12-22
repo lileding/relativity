@@ -49,6 +49,8 @@ pub struct SessionSummary {
     pub project_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project_name: Option<String>,
+    #[serde(default)]
+    pub read_only: bool,
     pub execution_mode: String,
     pub cwd: String,
     #[serde(default)]
@@ -344,7 +346,7 @@ impl SqliteStore {
             INSERT OR IGNORE INTO sessions (
                 session_id, harness_id, session_kind, execution_mode, cwd,
                 title, run_state, latest_seq, closed, created_at, updated_at
-            ) VALUES (?1, ?2, 'workspace', 'local', ?3, ?4, 'idle', 0, 0, ?5, ?5)
+            ) VALUES (?1, ?2, 'workspace', CASE WHEN ?2='claude' THEN 'external' ELSE 'local' END, ?3, ?4, 'idle', 0, 0, ?5, ?5)
             ON CONFLICT(session_id) DO UPDATE SET
                 title = excluded.title, user_title = NULL,
                 updated_at = MAX(sessions.updated_at, excluded.updated_at)
@@ -547,6 +549,14 @@ impl SqliteStore {
             WHERE session_id = ?4
             "#,
             params![cfg_json, modes_json, now, session_id],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn reopen_session(&self, session_id: &str) -> Result<(), StoreError> {
+        self.conn.lock().unwrap().execute(
+            "UPDATE sessions SET closed = 0 WHERE session_id = ?1",
+            [session_id],
         )?;
         Ok(())
     }
@@ -937,12 +947,19 @@ fn map_session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary> 
     let modes_json: Option<String> = row.get(12)?;
     let modes: Option<Value> = modes_json.and_then(|s| serde_json::from_str(&s).ok());
 
+    let execution_mode: String = row.get(4)?;
+    let read_only = execution_mode == "external";
     Ok(SessionSummary {
         session_id: row.get(0)?,
         harness_id: row.get(1)?,
         session_kind: row.get(2)?,
         workspace_id: row.get(3)?,
-        execution_mode: row.get(4)?,
+        read_only,
+        execution_mode: if read_only {
+            "local".into()
+        } else {
+            execution_mode
+        },
         cwd: row.get(5)?,
         additional_directories,
         source_repo_path: row.get(7)?,

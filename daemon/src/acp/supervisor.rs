@@ -80,6 +80,7 @@ pub enum DownstreamEvent {
     Replay {
         session_id: String,
         file: File,
+        after: Option<String>,
         result: Value,
         reply: oneshot::Sender<Result<Value, RpcError>>,
     },
@@ -102,11 +103,11 @@ pub enum DownstreamEvent {
 struct PendingCall {
     reply: oneshot::Sender<Result<Value, RpcError>>,
     replay: Option<(String, BufWriter<File>)>,
+    after: Option<String>,
     error: Option<RpcError>,
 }
 
 struct HarnessProcess {
-    #[allow(dead_code)]
     harness_id: String,
     stdin_tx: mpsc::UnboundedSender<String>,
     next_id: AtomicI64,
@@ -116,14 +117,38 @@ struct HarnessProcess {
     init_result: Mutex<Value>,
 }
 
+fn filter_claude_options(result: &mut Value) {
+    if let Some(options) = result
+        .get_mut("configOptions")
+        .and_then(Value::as_array_mut)
+    {
+        options.retain(|option| {
+            option["type"] == "select"
+                && option["currentValue"].is_string()
+                && option["options"].as_array().is_some_and(|values| {
+                    values
+                        .iter()
+                        .all(|v| v["value"].is_string() && v["name"].is_string())
+                })
+        });
+    }
+}
+
 impl HarnessProcess {
     async fn call(&self, method: &str, params: Value) -> Result<Value, SupervisorError> {
         if !self.alive.load(Ordering::SeqCst) {
             return Err(SupervisorError::TransportClosed);
         }
+        if self.harness_id == "claude" && method == "session/cancel" {
+            let line = json!({"jsonrpc":"2.0","method":method,"params":params}).to_string();
+            self.stdin_tx
+                .send(line)
+                .map_err(|_| SupervisorError::TransportClosed)?;
+            return Ok(json!({}));
+        }
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = oneshot::channel();
-        let replay = if method == "session/load" {
+        let replay = if matches!(method, "session/load" | "_session/read") {
             let sid = params["sessionId"]
                 .as_str()
                 .ok_or_else(|| SupervisorError::Rpc {
@@ -142,6 +167,10 @@ impl HarnessProcess {
             PendingCall {
                 reply: tx,
                 replay,
+                after: params["replayFrom"]["cursorId"]
+                    .as_str()
+                    .filter(|_| method == "_session/read")
+                    .map(str::to_owned),
                 error: None,
             },
         );
@@ -419,6 +448,7 @@ impl AcpSupervisor {
                                                 .send(DownstreamEvent::Replay {
                                                     session_id,
                                                     file,
+                                                    after: pending.after,
                                                     result: value,
                                                     reply,
                                                 })
@@ -450,8 +480,13 @@ impl AcpSupervisor {
                         params,
                         ..
                     })) => {
-                        let params = params.unwrap_or(Value::Null);
+                        let mut params = params.unwrap_or(Value::Null);
                         if method == "session/update" {
+                            if hid == "claude"
+                                && params["update"]["sessionUpdate"] == "config_option_update"
+                            {
+                                filter_claude_options(&mut params["update"]);
+                            }
                             let mut pending = reader_proc.pending.lock().await;
                             if params["sessionId"].as_str().is_none_or(str::is_empty) {
                                 for call in
@@ -545,6 +580,14 @@ impl AcpSupervisor {
             });
         });
 
+        let mut capabilities = json!({
+            "fs": { "readTextFile": false, "writeTextFile": false },
+            "terminal": false
+        });
+        if spec.id == "claude" {
+            capabilities["session"] = json!({"cursors":{}});
+            capabilities["elicitation"] = json!({"form":{}});
+        }
         let init_res = proc_arc
             .call(
                 "initialize",
@@ -554,10 +597,7 @@ impl AcpSupervisor {
                         "name": "Relativity",
                         "version": env!("CARGO_PKG_VERSION")
                     },
-                    "clientCapabilities": {
-                        "fs": { "readTextFile": false, "writeTextFile": false },
-                        "terminal": false
-                    }
+                    "clientCapabilities": capabilities
                 }),
             )
             .await?;
@@ -594,7 +634,26 @@ impl AcpSupervisor {
                 data: None,
             });
         }
-        proc_handle.inner.call(method, params).await
+        if method == "_session/read"
+            && proc_handle.inner.init_result.lock().await["_meta"]["sessionRead"]["supported"]
+                != true
+        {
+            return Err(SupervisorError::Rpc {
+                code: -32601,
+                message: "Update Claude ACP to enable read-only history".into(),
+                data: None,
+            });
+        }
+        let mut params = params;
+        if harness_id == "claude" && matches!(method, "session/new" | "session/fork") {
+            // Start interactive sessions with permission prompts. Resume preserves the chosen mode.
+            params["configOptions"] = json!([{"configId":"mode","value":"default"}]);
+        }
+        let mut result = proc_handle.inner.call(method, params).await?;
+        if harness_id == "claude" {
+            filter_claude_options(&mut result);
+        }
+        Ok(result)
     }
 
     pub async fn call_default(
@@ -699,7 +758,7 @@ impl AcpSupervisor {
                 return Ok(None);
             }
         }
-        let res = proc_handle
+        let mut res = proc_handle
             .inner
             .call(
                 "session/resume",
@@ -710,6 +769,9 @@ impl AcpSupervisor {
                 }),
             )
             .await?;
+        if harness_id == "claude" {
+            filter_claude_options(&mut res);
+        }
         {
             let mut attached = proc_handle.inner.attached_sessions.lock().await;
             attached.insert(session_id.to_string());

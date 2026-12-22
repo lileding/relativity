@@ -126,6 +126,25 @@ For live sharing, the CLI and App must connect to that same server. Relativity u
 
 From `daemon/`, run `cargo test --test codex live_shared_codex -- --ignored` to check interoperability with `codex app-server proxy`. This opt-in test creates and archives two temporary threads and runs local printf commands without requesting model inference.
 
+## Claude Code
+
+Install the [ACP adapter](https://github.com/agentclientprotocol/claude-agent-acp) on the host running `relativityd`. Use the standalone release or the npm package. With an existing Claude Code installation, the tested versions are Claude Code 2.1.355 and ACP 0.119.2.
+
+```sh
+npm install --prefix "$HOME/.local/share/relativity/claude-acp" --omit=optional --ignore-scripts @agentclientprotocol/claude-agent-acp@0.119.2
+export CLAUDE_CODE_EXECUTABLE="$(command -v claude)"
+export PATH="$HOME/.local/share/relativity/claude-acp/node_modules/.bin:$PATH"
+relativityd
+```
+
+For a service, make the executable paths available in its environment or set the `claude` entry in `harnesses.toml`. Authenticate Claude on the host. Keep credentials out of harness configuration, which clients can inspect.
+
+Choose **Claude Code** for a new conversation. New conversations and forks request Claude's `default` permission mode. Change the mode, model and effort in the composer. Tool approvals and form responses are shared across connected clients. Common image formats, PDF and text resources are supported.
+
+Host refresh discovers Claude transcripts under configured workspace roots. Externally created conversations are read-only. While open, the client checks for new recorded messages every three seconds. **Fork** continues in a separate Claude conversation in the same working directory. The source terminal retains control of its tools and approvals. Use an adapter with `_session/read` support for history.
+
+From `daemon/`, run `cargo test --test claude` for the offline protocol tests.
+
 ## Repository Layout
 
 - `daemon/` — Peer-to-peer Rust ACP daemon (`relativityd`)
@@ -139,7 +158,7 @@ From `daemon/`, run `cargo test --test codex live_shared_codex -- --ignored` to 
 - [x] **Phase 1**: Rust `relativityd` daemon (ACP supervisor, SQLite WAL, WS mux, CAS arbiter, Git worktrees, admin inventory/console, E2E & live `agy` tests)
 - [x] **Phase 2**: `apple/RelativityCore` Swift Package (multi-host `HostConnection`, `MultiHostManager`, iCloud Keychain & KVS sync)
 - [x] **Phase 3**: `apple/Relativity` Multiplatform SwiftUI App (macOS, iPadOS, iOS)
-- [ ] **Phase 4**: Production hardening (static Linux builds, full `/admin` editor, `codex` / `claude` harnesses)
+- [ ] **Phase 4**: Production hardening (static Linux builds, full `/admin` editor)
 
 ## License
 

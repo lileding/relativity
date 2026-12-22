@@ -36,6 +36,7 @@ struct ConversationCanvasView: View {
     @State private var composerHeight: CGFloat = 0
     @State private var noticeHeight: CGFloat = 0
     @State private var actionError: String?
+    @State private var forking = false
     @State private var jump = 0
     @State private var unread = false
     @State private var file: ReadFileResponse?
@@ -402,7 +403,20 @@ struct ConversationCanvasView: View {
                 .buttonStyle(.plain)
             }
 
-            ComposerBarView(draft: draft, manager: manager, scopedId: scopedId, summary: summary)
+            if summary?.readOnly == true {
+                HStack {
+                    Label("Claude Code · Read only", systemImage: "eye")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    forkButton
+                }
+                .padding(12)
+                .relativityGlassCard(cornerRadius: 22)
+                .task(id: scopedId) { await manager.followExternalSession(scopedId) }
+            } else {
+                ComposerBarView(draft: draft, manager: manager, scopedId: scopedId, summary: summary)
+            }
         }
         #if os(macOS)
         .overlay(alignment: .top) {
@@ -569,8 +583,26 @@ struct ConversationCanvasView: View {
         }
     }
 
+    private var forkButton: some View {
+        Button {
+            forking = true
+            actionError = nil
+            Task {
+                defer { forking = false }
+                do {
+                    let branch = try await manager.forkSession(scopedId)
+                    if manager.activeSessionId == scopedId { onSelectSession(branch) }
+                } catch { actionError = error.localizedDescription }
+            }
+        } label: {
+            Label(forking ? "Forking…" : "Fork", systemImage: "arrow.triangle.branch")
+        }
+        .disabled(!isHostOnline || forking || summary?.runState == .running || summary?.runState == .waitingApproval)
+    }
+
     @ViewBuilder
     private var sessionOverflowMenuContents: some View {
+        if summary?.harnessId == "claude" { forkButton }
         if summary?.harnessId == "codex" {
             Button { showingCodexTools = true } label: {
                 Label("Codex", systemImage: "slider.horizontal.3")

@@ -92,50 +92,11 @@ pub(super) fn request_result(
             Ok(json!({"answers":result}))
         }
         "mcpServer/elicitation/request" => {
-            let mut content = Value::Null;
-            if accept {
-                if params["mode"] != "form" {
-                    return Err(invalid("Complete this request on the host"));
-                }
-                let schema = &params["requestedSchema"];
-                let fields = schema["properties"]
-                    .as_object()
-                    .ok_or_else(|| invalid("Invalid MCP schema"))?;
-                content = json!({});
-                for (name, field) in fields {
-                    let Some(value) = answers[name].as_str().filter(|v| !v.is_empty()) else {
-                        if schema["required"]
-                            .as_array()
-                            .is_some_and(|keys| keys.contains(&json!(name)))
-                        {
-                            return Err(invalid("Required MCP field missing"));
-                        }
-                        continue;
-                    };
-                    let parsed = match field["type"].as_str() {
-                        Some("string") => json!(value),
-                        Some("integer") => json!(value
-                            .parse::<i64>()
-                            .map_err(|_| invalid("Expected integer"))?),
-                        Some("number") => json!(value
-                            .parse::<f64>()
-                            .ok()
-                            .filter(|n| n.is_finite())
-                            .ok_or_else(|| invalid("Expected number"))?),
-                        Some("boolean") => json!(value
-                            .parse::<bool>()
-                            .map_err(|_| invalid("Expected true or false"))?),
-                        _ => return Err(invalid("Unsupported MCP field")),
-                    };
-                    if field["enum"]
-                        .as_array()
-                        .is_some_and(|options| !options.contains(&parsed))
-                    {
-                        return Err(invalid("Invalid MCP selection"));
-                    }
-                    content[name] = parsed;
-                }
-            }
+            let content = if accept {
+                crate::elicitation::content(params, answers).map_err(|err| invalid(&err.message))?
+            } else {
+                Value::Null
+            };
             Ok(json!({"action":choice,"content":content,"_meta":null}))
         }
         _ => Err(invalid("Unsupported Codex request")),

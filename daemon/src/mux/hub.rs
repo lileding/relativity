@@ -1,3 +1,4 @@
+mod claude;
 use crate::acp::codec::{
     permission_cancelled_result, permission_selected_result, JsonRpcNotification, JsonRpcResponse,
     RpcError, RpcId,
@@ -263,15 +264,32 @@ impl Hub {
             DownstreamEvent::Replay {
                 session_id,
                 file,
+                after,
                 result,
                 reply,
             } => {
-                let outcome = self
-                    .store
-                    .replace_acp(&session_id, file, self.config.max_events_per_session)
+                let cursor = result["cursorId"].as_str();
+                let unchanged = after.is_some()
+                    && after.as_deref() == cursor
+                    && file.metadata().is_ok_and(|meta| meta.len() == 0);
+                let commit = if unchanged {
+                    Ok(())
+                } else if after.is_some() || cursor.is_some() {
+                    self.store.commit_replay(
+                        &session_id,
+                        file,
+                        self.config.max_events_per_session,
+                        after.as_deref(),
+                        cursor,
+                    )
+                } else {
+                    self.store
+                        .replace_acp(&session_id, file, self.config.max_events_per_session)
+                };
+                let outcome = commit
                     .map(|()| result)
                     .map_err(|e| RpcError::new(-32603, e.to_string()));
-                if outcome.is_ok() {
+                if outcome.is_ok() && !unchanged {
                     self.broadcast_session_subscribers(
                         &session_id,
                         "x-relativity/session.historyChanged",
@@ -293,6 +311,11 @@ impl Hub {
                         warn!(error=?e, "Could not apply Codex event");
                     }
                 } else if method == "session/update" {
+                    if process_key.harness_id == "claude" {
+                        if let Err(error) = self.claude_config_update(&params).await {
+                            warn!(?error, "Cannot update Claude session settings");
+                        }
+                    }
                     self.handle_session_update(params).await;
                 } else {
                     debug!(method = %method, "unhandled downstream notification");
@@ -304,7 +327,18 @@ impl Hub {
                 method,
                 params,
             } => {
-                if method == "session/request_permission" {
+                if process_key.harness_id == "claude"
+                    && method == claude::FORM
+                    && params["mode"] == "form"
+                {
+                    let form = json!({
+                        "sessionId":params["sessionId"],
+                        "toolCall":{"name":claude::FORM,"title":params["message"],"rawInput":params},
+                        "options":[{"optionId":"accept","name":"Submit","kind":"allow_once"},
+                                   {"optionId":"decline","name":"Decline","kind":"reject_once"}]
+                    });
+                    self.handle_permission_request(&process_key, id, form).await;
+                } else if method == "session/request_permission" {
                     self.handle_permission_request(&process_key, id, params)
                         .await;
                 } else {
@@ -741,6 +775,18 @@ impl Hub {
     }
 
     async fn rpc_sessions_list(&self, params: Value) -> Result<Value, RpcError> {
+        if self
+            .registry
+            .get("claude")
+            .is_some_and(|spec| spec.enabled && spec.available)
+        {
+            if let Err(error) = self.discover_claude().await {
+                warn!(
+                    ?error,
+                    "Claude discovery unavailable; listing cached sessions"
+                );
+            }
+        }
         if self.registry.get("codex").is_some_and(|spec| spec.enabled) {
             if let Err(e) = self.refresh_codex().await {
                 warn!(error=?e,"Codex discovery unavailable; listing cached sessions");
@@ -1044,6 +1090,16 @@ impl Hub {
         let session = self.store.get_session(&pending.session_id)
             .map_err(|error| RpcError::new(-32603, error.to_string()))?
             .ok_or_else(|| RpcError::new(-32602, "Unknown approval session"))?;
+        let response = if session.harness_id == "claude" && pending.tool_name == claude::FORM {
+            match option_id {
+                "accept" => json!({"action":"accept","content":crate::elicitation::content(
+                    &pending.tool_call["rawInput"], &params["answers"])?}),
+                "decline" | "cancel" => json!({"action":option_id}),
+                _ => return Err(RpcError::new(-32602, "Invalid form action")),
+            }
+        } else {
+            permission_selected_result(option_id)
+        };
         let rpc_id: RpcId = serde_json::from_value(pending.upstream_rpc_id)
             .map_err(|error| RpcError::new(-32603, error.to_string()))?;
         if session.harness_id == "codex" {
@@ -1059,13 +1115,16 @@ impl Hub {
         {
             ApprovalResolutionOutcome::Resolved(rec) => {
                 if session.harness_id != "codex" {
-                    self.supervisor.send_response_for_session(
-                        &session.harness_id,
-                        &rec.session_id,
-                        &session.cwd,
-                        rpc_id,
-                        permission_selected_result(option_id),
-                    ).await.map_err(|error| error.to_rpc_error())?;
+                    self.supervisor
+                        .send_response_for_session(
+                            &session.harness_id,
+                            &rec.session_id,
+                            &session.cwd,
+                            rpc_id,
+                            response,
+                        )
+                        .await
+                        .map_err(|error| error.to_rpc_error())?;
                 }
                 let _ = self
                     .store
@@ -1424,6 +1483,11 @@ impl Hub {
         }
         .map_err(|e| e.to_rpc_error())?;
 
+        if harness_id == "claude" {
+            if let Some(items) = res["sessions"].as_array_mut() {
+                items.retain(|item| self.allowed_claude_session(item));
+            }
+        }
         if let Some(arr) = res.get("sessions").and_then(|v| v.as_array()) {
             for item in arr {
                 let Some(sid) = item.get("sessionId").and_then(|v| v.as_str()) else {
@@ -1518,6 +1582,9 @@ impl Hub {
             .try_write()
             .map_err(|_| RpcError::new(-32011, "Session is busy"))?;
 
+        if let Some(session) = existing.as_ref().filter(|s| s.harness_id == "claude") {
+            return self.read_claude(session).await;
+        }
         if existing.is_none() {
             self.store
                 .upsert_session(&NewSessionRecord {
@@ -1597,6 +1664,9 @@ impl Hub {
             .store
             .get_session(&session_id)
             .map_err(|e| RpcError::new(-32603, e.to_string()))?;
+        if let Some(session) = &existing {
+            claude::writable(session)?;
+        }
         let harness_id = existing
             .as_ref()
             .map(|s| s.harness_id.clone())
@@ -1627,11 +1697,15 @@ impl Hub {
         self.supervisor
             .mark_session_attached(&harness_id, &cwd, &session_id)
             .await;
-        let _ = self.store.update_session_config(
-            &session_id,
-            res.get("configOptions"),
-            res.get("modes"),
-        );
+        self.store
+            .update_session_config(&session_id, res.get("configOptions"), res.get("modes"))
+            .map_err(|e| RpcError::new(-32603, e.to_string()))?;
+        if harness_id == "claude" && existing.is_some_and(|session| session.closed) {
+            self.store
+                .reopen_session(&session_id)
+                .map_err(|e| RpcError::new(-32603, e.to_string()))?;
+            self.broadcast_session_summary(&session_id).await;
+        }
         Ok(res)
     }
 
@@ -1701,15 +1775,20 @@ impl Hub {
             ));
         }
 
-        let _ = self
-            .supervisor
-            .call_in_cwd(
-                &summary.harness_id,
-                &summary.cwd,
-                "session/close",
-                json!({ "sessionId": session_id }),
-            )
-            .await;
+        if !summary.read_only {
+            if let Err(error) = self
+                .supervisor
+                .call_in_cwd(
+                    &summary.harness_id,
+                    &summary.cwd,
+                    "session/close",
+                    json!({ "sessionId": session_id }),
+                )
+                .await
+            {
+                warn!(?error, "Closing deleted session failed");
+            }
+        }
         self.supervisor
             .unmark_session_attached(&summary.harness_id, &summary.cwd, &session_id)
             .await;
@@ -1741,6 +1820,9 @@ impl Hub {
             .store
             .get_session(&session_id)
             .map_err(|e| RpcError::new(-32603, e.to_string()))?;
+        if let Some(session) = &existing {
+            claude::writable(session)?;
+        }
         let harness_id = existing
             .as_ref()
             .map(|s| s.harness_id.clone())
@@ -1780,7 +1862,10 @@ impl Hub {
             .as_ref()
             .map(|s| s.cwd.clone())
             .unwrap_or_else(|| canonicalize_cwd(&self.config.scratch_dir.display().to_string()));
-        if let Some(s) = &existing {
+        let mut params = params;
+        if harness_id == "claude" {
+            params = json!({"sessionId":session_id, "cwd":cwd, "mcpServers":[]});
+        } else if let Some(s) = &existing {
             let _ = self
                 .supervisor
                 .ensure_session_attached(&harness_id, &session_id, &s.cwd)
@@ -1797,22 +1882,24 @@ impl Hub {
                 .mark_session_attached(&harness_id, &cwd, new_sid)
                 .await;
             if let Some(src) = existing {
-                let _ = self.store.upsert_session(&NewSessionRecord {
-                    session_id: new_sid.to_string(),
-                    harness_id,
-                    session_kind: src.session_kind,
-                    workspace_id: src.workspace_id,
-                    execution_mode: "local".to_string(),
-                    cwd: src.cwd,
-                    additional_directories: src.additional_directories,
-                    source_repo_path: None,
-                    worktree_branch: None,
-                    worktree_base_ref: None,
-                    title: format!("{} (Fork)", src.title),
-                    config_options: res.get("configOptions").cloned().or(src.config_options),
-                    modes: res.get("modes").cloned().or(src.modes),
-                    run_state: "idle".to_string(),
-                });
+                self.store
+                    .upsert_session(&NewSessionRecord {
+                        session_id: new_sid.to_string(),
+                        harness_id,
+                        session_kind: src.session_kind,
+                        workspace_id: src.workspace_id,
+                        execution_mode: "local".to_string(),
+                        cwd: src.cwd,
+                        additional_directories: src.additional_directories,
+                        source_repo_path: None,
+                        worktree_branch: None,
+                        worktree_base_ref: None,
+                        title: format!("{} (Fork)", src.title),
+                        config_options: res.get("configOptions").cloned().or(src.config_options),
+                        modes: res.get("modes").cloned().or(src.modes),
+                        run_state: "idle".to_string(),
+                    })
+                    .map_err(|e| RpcError::new(-32603, e.to_string()))?;
                 self.broadcast_session_summary(new_sid).await;
             }
         }
@@ -1828,6 +1915,10 @@ impl Hub {
             .ok_or_else(|| RpcError::new(-32002, format!("session not found: {session_id}")))?;
 
         let gate = self.session_gate(&session_id).await;
+        claude::writable(&summary)?;
+        if summary.harness_id == "claude" {
+            claude::validate_prompt(&params)?;
+        }
         let prompt_guard = gate.read().await;
         if let Some(resume_res) = self
             .supervisor
@@ -1910,6 +2001,7 @@ impl Hub {
             .map_err(|e| RpcError::new(-32603, e.to_string()))?
             .ok_or_else(|| RpcError::new(-32002, format!("session not found: {session_id}")))?;
 
+        claude::writable(&summary)?;
         let canceled = self.arbiter.cancel_for_session(&session_id).unwrap_or_default();
         for ap in canceled {
             if let Ok(rpc_id) = serde_json::from_value::<RpcId>(ap.upstream_rpc_id.clone()) {
@@ -1920,7 +2012,11 @@ impl Hub {
                         &session_id,
                         &summary.cwd,
                         rpc_id,
-                        permission_cancelled_result(),
+                        if summary.harness_id == "claude" && ap.tool_name == claude::FORM {
+                            json!({"action":"cancel"})
+                        } else {
+                            permission_cancelled_result()
+                        },
                     )
                     .await;
             }
@@ -1942,6 +2038,9 @@ impl Hub {
             .call_in_cwd(&summary.harness_id, &summary.cwd, "session/cancel", params)
             .await
             .map_err(|e| e.to_rpc_error())?;
+        if summary.harness_id == "claude" {
+            return Ok(res);
+        }
 
         let _ = self.store.update_session_run_state(&session_id, "idle");
         self.broadcast_session_summary(&session_id).await;
@@ -1955,6 +2054,7 @@ impl Hub {
             .get_session(&session_id)
             .map_err(|e| RpcError::new(-32603, e.to_string()))?
             .ok_or_else(|| RpcError::new(-32002, format!("session not found: {session_id}")))?;
+        claude::writable(&summary)?;
 
         let _ = self
             .supervisor
@@ -1994,6 +2094,7 @@ impl Hub {
             .get_session(&session_id)
             .map_err(|e| RpcError::new(-32603, e.to_string()))?
             .ok_or_else(|| RpcError::new(-32002, format!("session not found: {session_id}")))?;
+        claude::writable(&summary)?;
 
         let _ = self
             .supervisor

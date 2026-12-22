@@ -167,7 +167,7 @@ public struct ComposerConfigClassification: Equatable, Sendable {
         enum Slot { case model, thought, mode }
 
         let modelCats: Set<String> = ["model"]
-        let thoughtCats: Set<String> = ["thought_level", "thinking_level", "reasoning_effort", "thought"]
+        let thoughtCats: Set<String> = ["thought_level", "thinking_level", "reasoning_effort", "effort", "thought"]
         let modeCats: Set<String> = ["mode", "permission_mode", "approval_mode"]
 
         let modelNames: Set<String> = ["model"]

@@ -376,7 +376,7 @@ impl SqliteStore {
     pub(crate) fn history(&self, id: &str, query: &Value) -> Result<Value> {
         let db = self.conn.lock().unwrap();
         let (seq, reset, has_source, usage, commands) = db.query_row(
-            "SELECT latest_seq,COALESCE(reset,0),cursor IS NOT NULL,usage,commands
+            "SELECT latest_seq,COALESCE(reset,0),harness_id='codex' AND cursor IS NOT NULL,usage,commands
              FROM sessions LEFT JOIN history_state ON session=session_id WHERE session_id=?",
             [id],
             |r| {
@@ -451,7 +451,9 @@ impl SqliteStore {
         let db = self.conn.lock().unwrap();
         Ok(db
             .query_row(
-                "SELECT cursor FROM history_state WHERE session=?1 AND NOT EXISTS
+                "SELECT cursor FROM history_state WHERE session=?1
+            AND EXISTS (SELECT 1 FROM sessions WHERE session_id=?1 AND harness_id='codex')
+            AND NOT EXISTS
             (SELECT 1 FROM messages WHERE session=?1 AND position<?2)",
                 params![id, before],
                 |r| r.get(0),
@@ -460,11 +462,29 @@ impl SqliteStore {
             .flatten())
     }
 
-    pub(crate) fn replace_acp(
+    pub(crate) fn claude_cursor(&self, id: &str) -> Result<Option<String>> {
+        let db = self.conn.lock().unwrap();
+        Ok(db
+            .query_row(
+                "SELECT cursor FROM history_state WHERE session=?",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
+    pub(crate) fn replace_acp(&self, id: &str, file: std::fs::File, limit: usize) -> Result<()> {
+        self.commit_replay(id, file, limit, None, None)
+    }
+
+    pub(crate) fn commit_replay(
         &self,
         id: &str,
         mut file: std::fs::File,
         limit: usize,
+        after: Option<&str>,
+        cursor: Option<&str>,
     ) -> Result<()> {
         file.rewind()?;
         let mut db = self.conn.lock().unwrap();
@@ -474,17 +494,34 @@ impl SqliteStore {
             [id],
             |r| r.get(0),
         )?;
-        let previous = stage_previous(&tx, id)?;
-        tx.execute("DELETE FROM session_events WHERE session_id=?", [id])?;
-        tx.execute(
-            "INSERT OR REPLACE INTO history_state(session,reset) VALUES (?,?)",
-            params![id, prev + 1],
-        )?;
+        let previous = if let Some(expected) = after {
+            if tx.execute(
+                "UPDATE history_state SET cursor=? WHERE session=? AND cursor=?",
+                params![cursor, id, expected],
+            )? == 0
+            {
+                return Err(StoreError::Replay(std::io::Error::other(
+                    "Stale Claude history cursor",
+                )));
+            }
+            None
+        } else {
+            let previous = stage_previous(&tx, id)?;
+            tx.execute("DELETE FROM session_events WHERE session_id=?", [id])?;
+            tx.execute(
+                "INSERT OR REPLACE INTO history_state(session,reset,cursor) VALUES (?,?,?)",
+                params![id, prev + 1, cursor],
+            )?;
+            Some(previous)
+        };
         let mut seq = prev;
         let ts = now_rfc3339();
         for line in BufReader::new(file).lines() {
             let mut message: Value = serde_json::from_str(&line?)?;
             let params = &mut message["params"];
+            if params["update"]["sessionUpdate"] == "cursor_update" {
+                continue;
+            }
             seq += 1;
             record(&tx, id, seq, &ts, &params["update"])?;
             crate::workspace::attachment::strip_input_data(params);
@@ -500,9 +537,13 @@ impl SqliteStore {
         // Even a rollback to an empty transcript invalidates every previous cursor.
         tx.execute(
             "UPDATE sessions SET latest_seq=? WHERE session_id=?",
-            params![seq.max(prev + 1), id],
+            params![seq.max(prev + i64::from(previous.is_some())), id],
         )?;
-        finish_snapshot(tx, &previous, id)
+        if let Some(previous) = previous {
+            finish_snapshot(tx, &previous, id)
+        } else {
+            Ok(tx.commit()?)
+        }
     }
 
     pub(crate) fn native_history(

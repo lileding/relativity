@@ -2,6 +2,7 @@ pub mod acp;
 pub mod admin;
 mod codex;
 pub mod config;
+mod elicitation;
 pub mod harness;
 pub mod mux;
 pub mod store;

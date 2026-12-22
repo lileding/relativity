@@ -387,6 +387,35 @@ public final class MultiHostManager {
         )
     }
 
+    public func followExternalSession(_ id: ScopedSessionID) async {
+        while !Task.isCancelled {
+            do {
+                try await Task.sleep(for: .seconds(3))
+                guard activeSessionId == id, sessionSummary(for: id)?.readOnly == true,
+                      let connection = connections[id.hostId] else { continue }
+                _ = try await connection.call(
+                    method: "x-relativity/session.refresh",
+                    params: .object(["sessionId": .string(id.sessionId)]), timeoutSeconds: 120
+                )
+                historyErrors[id] = nil
+            } catch is CancellationError {
+                return
+            } catch {
+                historyErrors[id] = error.localizedDescription
+            }
+        }
+    }
+
+    public func forkSession(_ id: ScopedSessionID) async throws -> ScopedSessionID {
+        guard let connection = connections[id.hostId] else { throw HostConnectionError.notConnected }
+        let result = try await connection.call(
+            method: "session/fork", params: .object(["sessionId": .string(id.sessionId)]),
+            timeoutSeconds: 120
+        )
+        guard let newID = result["sessionId"]?.stringValue else { throw CocoaError(.coderReadCorrupt) }
+        return ScopedSessionID(hostId: id.hostId, sessionId: newID)
+    }
+
     public func cancelSession(_ scopedId: ScopedSessionID) async throws {
         guard let conn = connections[scopedId.hostId] else {
             throw HostConnectionError.notConnected
