@@ -18,12 +18,12 @@ struct ConversationCanvasView: View {
     var onDeleteSession: (() -> Void)? = nil
 
     @Environment(\.colorScheme) private var colorScheme
+    @State private var showingCodexTools = false
     #if os(macOS)
     @Environment(\.relativityFontScale) private var fontScale
     @State private var draft = ComposerDraft()
     @AppStorage(RelativityFontScale.storageKey) private var storedFontScale: Double = RelativityFontScale.defaultScale
     #else
-    @State private var showingCodexTools = false
     @State private var showingInfo = false
     @State private var inspectedApproval: ScopedApproval?
     @Environment(MobileDrafts.self) private var drafts
