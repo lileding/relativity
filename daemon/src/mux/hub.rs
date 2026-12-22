@@ -526,6 +526,7 @@ impl Hub {
     ) -> JsonRpcResponse {
         let res = match method {
             "x-relativity/host.info" => Ok(json!(self.snapshot().await)),
+            "x-relativity/codex.action" => self.rpc_codex_action(params).await,
             "x-relativity/codex.capabilities" => self.supervisor
                 .call_in_cwd("codex", "", "codex/capabilities", json!({}))
                 .await
@@ -761,6 +762,26 @@ impl Hub {
             "sessions": sessions,
             "pendingApprovals": pending_approvals
         }))
+    }
+
+    async fn rpc_codex_action(&self, mut params: Value) -> Result<Value, RpcError> {
+        let id = require_str(&params, "sessionId")?.to_owned();
+        let session = self.store.get_session(&id)
+            .map_err(|error| RpcError::new(-32603, error.to_string()))?
+            .filter(|record| record.harness_id == "codex")
+            .ok_or_else(|| RpcError::new(-32602, "Unknown Codex session"))?;
+        let action = require_str(&params, "action")?.to_owned();
+        if matches!(action.as_str(), "revert" | "archive") && session.run_state != "idle" {
+            return Err(RpcError::new(-32602, "Wait until the turn finishes"));
+        }
+        params["cwd"] = json!(session.cwd);
+        let result = self.supervisor.call_in_cwd("codex", &session.cwd, "codex/action", params)
+            .await.map_err(|error| error.to_rpc_error())?;
+        if action == "revert" {
+            self.supervisor.call_in_cwd("codex", &session.cwd, "session/resume", json!({"sessionId":id}))
+                .await.map_err(|error| error.to_rpc_error())?;
+        }
+        Ok(result)
     }
 
     async fn rpc_attachment(&self, params: Value) -> Result<Value, RpcError> {

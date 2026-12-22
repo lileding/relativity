@@ -1102,3 +1102,73 @@ async fn codex_independent_calls_and_connection_metadata() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn reconnect_refreshes_the_active_thread_and_preserves_native_request_ids() {
+    let tmp = tempfile::tempdir().unwrap();
+    let control = tmp.path().join("app-server-control");
+    std::fs::create_dir(&control).unwrap();
+    let listener = UnixListener::bind(control.join("app-server-control.sock")).unwrap();
+    let h = hub(tmp.path(), tmp.path());
+    h.store
+        .sync_discovered_session("shared", "codex", "/tmp", None, None)
+        .unwrap();
+    let mut events = h.register_client("apple".into()).await;
+    let (resume_tx, resume_rx) = tokio::sync::oneshot::channel();
+    let server = async {
+        for pass in 0..2 {
+            let mut ws = accept_async(listener.accept().await.unwrap().0)
+                .await
+                .unwrap();
+            loop {
+                let request = receive(&mut ws).await;
+                let result = match request["method"].as_str().unwrap() {
+                    "initialize" => json!({"userAgent":"test"}),
+                    "initialized" => continue,
+                    "model/list" => json!({"data":[]}),
+                    "thread/resume" => {
+                        if pass == 1 {
+                            send(&mut ws,json!({"id":731,"method":"item/tool/requestUserInput","params":{"threadId":"shared","questions":[{"id":"key","question":"Which?"}]}})).await;
+                        }
+                        json!({"thread":{"id":"shared","turns":[{"id":"live","status":"inProgress","items":[]}]}})
+                    }
+                    unexpected => panic!("unexpected request {unexpected}"),
+                };
+                send(&mut ws, json!({"id":request["id"],"result":result})).await;
+                if request["method"] == "thread/resume" {
+                    break;
+                }
+            }
+            if pass == 0 {
+                ws.close(None).await.unwrap();
+            } else {
+                assert_eq!(
+                    receive(&mut ws).await,
+                    json!({"id":731,"result":{"answers":{"key":{"answers":["iPad"]}}}})
+                );
+            }
+        }
+        resume_tx.send(()).unwrap();
+    };
+    let client = async {
+        call(
+            &h,
+            "x-relativity/session.subscribe",
+            json!({"sessionId":"shared","paged":true}),
+        )
+        .await;
+        assert_eq!(
+            h.store.get_session("shared").unwrap().unwrap().run_state,
+            "running"
+        );
+        let question = next_event(&mut events, "permission.requested").await;
+        let ack=call(&h,"x-relativity/permission.respond",json!({"approvalId":question["params"]["approvalId"],"optionId":"accept","answers":{"key":["iPad"]}})).await;
+        assert_eq!(ack["applied"], true);
+        resume_rx.await.unwrap();
+    };
+    timeout(Duration::from_secs(8), async {
+        tokio::join!(server, client);
+    })
+    .await
+    .unwrap();
+}

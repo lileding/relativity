@@ -324,6 +324,7 @@ struct OverviewWorkspaceView: View {
         ConversationCanvasView(
             manager: manager,
             scopedId: selectedSession,
+            onSelectSession: { self.selectedSession = $0 },
             onToggleDiff: { showDiffInspector.toggle() },
             onRenameSession: {
                 if let sess = manager.allScopedSessions.first(where: { $0.id == selectedSession }) {

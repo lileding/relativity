@@ -9,13 +9,39 @@ pub(super) struct Request {
     pub params: Value,
 }
 
+pub(super) fn request_options(method: &str, params: &Value) -> Vec<Value> {
+    let label = match method {
+        "item/tool/requestUserInput" | "mcpServer/elicitation/request" => "Submit",
+        "item/permissions/requestApproval" => "Allow for turn",
+        _ => "Allow once",
+    };
+    let mut choices = vec![];
+    let available = params["availableDecisions"].as_array();
+    for (id, name, kind) in [
+        ("accept", label, "allow_once"),
+        ("acceptForSession", "Allow for session", "allow_always"),
+        ("decline", "Decline", "reject_once"),
+        ("cancel", "Cancel", "reject_once"),
+    ] {
+        let offered = match available {
+            Some(values) => values.iter().any(|choice| choice == id),
+            None => matches!(id, "accept" | "decline"),
+        };
+        if offered {
+            choices.push(json!({"optionId":id,"name":name,"kind":kind}));
+        }
+    }
+    choices
+}
+
 pub(super) fn request_result(
     method: &str,
     params: &Value,
     choice: &str,
     answers: &Value,
 ) -> Result<Value> {
-    if !matches!(choice, "accept" | "decline" | "cancel") {
+    let offered = request_options(method, params);
+    if choice != "cancel" && !offered.iter().any(|v| v["optionId"] == choice) {
         return Err(invalid("Invalid Codex decision"));
     }
     let accept = choice == "accept";
@@ -114,4 +140,46 @@ pub(super) fn request_result(
         }
         _ => Err(invalid("Unsupported Codex request")),
     }
+}
+
+#[test]
+fn permission_and_form_responses_are_limited_to_the_request() {
+    let p = json!({"permissions":{"network":{"enabled":true},"fileSystem":null}});
+    let answer = request_result(
+        "item/permissions/requestApproval",
+        &p,
+        "accept",
+        &json!({"scope":"session"}),
+    )
+    .unwrap();
+    assert_eq!(
+        answer,
+        json!({"permissions":{"network":{"enabled":true}},"scope":"turn"})
+    );
+    let p = json!({"mode":"form","requestedSchema":{"properties":{"enabled":{"type":"boolean"},"count":{"type":"integer"}},"required":["count"]}});
+    assert!(request_result("mcpServer/elicitation/request", &p, "accept", &json!({})).is_err());
+    let answer = request_result(
+        "mcpServer/elicitation/request",
+        &p,
+        "accept",
+        &json!({"count":"2","enabled":"true","extra":"unknown"}),
+    )
+    .unwrap();
+    assert_eq!(answer["content"], json!({"count":2,"enabled":true}));
+}
+
+#[test]
+fn command_choices_follow_the_server_and_require_explicit_session_scope() {
+    let method = "item/commandExecution/requestApproval";
+    let params = json!({"availableDecisions":["acceptForSession","cancel"]});
+    let choices = request_options(method, &params);
+    assert!(choices.iter().any(|v| v["optionId"] == "acceptForSession"));
+    assert!(choices.iter().any(|v| v["optionId"] == "cancel"));
+    assert!(!choices.iter().any(|v| v["optionId"] == "accept"));
+    assert!(request_result(method, &params, "accept", &Value::Null).is_err());
+    assert_eq!(
+        request_result(method, &params, "acceptForSession", &Value::Null).unwrap()["decision"],
+        "acceptForSession"
+    );
+    assert!(request_result(method, &json!({}), "acceptForSession", &Value::Null).is_err());
 }

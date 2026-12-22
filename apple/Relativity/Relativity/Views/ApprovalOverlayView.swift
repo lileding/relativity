@@ -1,8 +1,8 @@
 import RelativityCore
 import SwiftUI
 
-private extension ScopedApproval {
-    var needsForm: Bool {
+extension ScopedApproval {
+    fileprivate var needsForm: Bool {
         toolName == "item/tool/requestUserInput" || toolName == "mcpServer/elicitation/request"
     }
 }
@@ -32,8 +32,10 @@ struct GlobalApprovalBanner: View {
 
     private var allowOnceOption: PermissionOption? {
         approval.options.first(where: { ($0.kind ?? "") == "allow_once" || $0.optionId == "allow" })
-            ?? approval.options.first(where: { ($0.kind ?? "").contains("allow") })
-            ?? approval.options.first
+            ?? approval.options.first(where: {
+                let kind = $0.kind ?? ""
+                return kind.contains("allow") && !kind.contains("always")
+            })
     }
 
     private var allowAlwaysOption: PermissionOption? {
@@ -154,7 +156,7 @@ struct GlobalApprovalBanner: View {
                 #endif
 
                 if let denyOption {
-                    Button("Deny") {
+                    Button(denyOption.name) {
                         submit(optionId: denyOption.optionId)
                     }
                     .relativityGlassButton(prominent: false)
@@ -229,6 +231,10 @@ struct ApprovalDetailSheet: View {
     @State private var didCopyPayload = false
     @State private var responses: [String: String] = [:]
 
+    private func response(_ key: String) -> Binding<String> {
+        Binding(get: { responses[key] ?? "" }, set: { responses[key] = $0 })
+    }
+
     private var raw: JSONValue { approval.toolCall["rawInput"] ?? .null }
 
     @ViewBuilder
@@ -260,9 +266,11 @@ struct ApprovalDetailSheet: View {
                         }
                     }
                     if question["isSecret"]?.boolValue == true {
-                        SecureField("Answer", text: $responses[key, default: ""])
-                    } else if question["isOther"]?.boolValue == true || question["options"]?.arrayValue?.isEmpty != false {
-                        TextField("Answer", text: $responses[key, default: ""], axis: .vertical)
+                        SecureField("Answer", text: response(key))
+                    } else if question["isOther"]?.boolValue == true
+                        || question["options"]?.arrayValue?.isEmpty != false
+                    {
+                        TextField("Answer", text: response(key), axis: .vertical)
                             .textFieldStyle(.roundedBorder)
                     }
                 }
@@ -274,12 +282,13 @@ struct ApprovalDetailSheet: View {
                 let title = field?["title"]?.stringValue ?? key
                 Text(title).font(.headline)
                 if let detail = field?["description"]?.stringValue { Text(detail).font(.caption) }
-                let options = field?["type"]?.stringValue == "boolean"
+                let options =
+                    field?["type"]?.stringValue == "boolean"
                     ? ["true", "false"] : field?["enum"]?.arrayValue?.compactMap(\.stringValue) ?? []
                 if options.isEmpty {
-                    TextField(title, text: $responses[key, default: ""]).textFieldStyle(.roundedBorder)
+                    TextField(title, text: response(key)).textFieldStyle(.roundedBorder)
                 } else {
-                    Picker(title, selection: $responses[key, default: ""]) {
+                    Picker(title, selection: response(key)) {
                         Text("Choose…").tag("")
                         ForEach(options, id: \.self) { Text($0).tag($0) }
                     }
@@ -338,8 +347,11 @@ struct ApprovalDetailSheet: View {
                                         didCopyPayload = false
                                     }
                                 } label: {
-                                    Label(didCopyPayload ? "Copied" : "Copy", systemImage: didCopyPayload ? "checkmark" : "doc.on.doc")
-                                        .font(.caption2)
+                                    Label(
+                                        didCopyPayload ? "Copied" : "Copy",
+                                        systemImage: didCopyPayload ? "checkmark" : "doc.on.doc"
+                                    )
+                                    .font(.caption2)
                                 }
                                 .relativityGlassButton(prominent: false)
                                 .controlSize(.mini)
@@ -349,7 +361,10 @@ struct ApprovalDetailSheet: View {
                                 .textSelection(.enabled)
                                 .padding(12)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .background(
+                                    Color.primary.opacity(0.05),
+                                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                )
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                                         .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)

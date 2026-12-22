@@ -879,3 +879,20 @@ public actor HostConnection {
         return try workspaceDecoder.decode(type, from: data)
     }
 }
+
+extension HostConnection {
+    public func codexAction(
+        _ action: String, session: String, text: String = "", key: String? = nil,
+        cursor: String? = nil, order: [String] = []
+    ) async throws -> CodexActionPage {
+        var params: [String: JSONValue] = ["sessionId": .string(session), "action": .string(action)]
+        if !text.isEmpty { params["text"] = .string(text) }
+        if let key { params["key"] = .string(key) }
+        if !order.isEmpty { params["ids"] = .array(order.map(JSONValue.string)) }
+        if let cursor { params["cursor"] = .string(cursor) }
+        let response = try await call(
+            method: "x-relativity/codex.action", params: .object(params), timeoutSeconds: 45
+        )
+        return try ACPCodec.decodeValue(CodexActionPage.self, from: response)
+    }
+}

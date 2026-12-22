@@ -87,6 +87,14 @@ final class MacSidebarTests: XCTestCase {
         XCTAssertEqual(MacSidebarSections(sessions: rows, pinnedIDs: [], query: "kernel").recent, [first])
     }
 
+    func testCodexActionPageDecodesOptionalKeysAndPagination() throws {
+        let data = Data(#"{"rows":[{"title":"First","detail":"A","key":null}],"nextCursor":"after"}"#.utf8)
+        let page = try JSONDecoder().decode(CodexActionPage.self, from: data)
+        XCTAssertEqual(page.nextCursor, "after")
+        XCTAssertEqual(page.rows.first?.title, "First")
+        XCTAssertNil(page.rows.first?.key)
+    }
+
     func testCodexDocumentUploadPreservesOriginalBytes() {
         let file = PromptAttachment(filename: "报告.md", mimeType: "text/markdown", data: Data("内容".utf8), isImage: false)
         let blocks = HostConnection.promptBlocks(text: "", attachments: [file], harnessId: "codex")

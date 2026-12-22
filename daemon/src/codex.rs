@@ -1,3 +1,4 @@
+mod actions;
 mod inputs;
 mod requests;
 use crate::acp::codec::RpcId;
@@ -481,6 +482,78 @@ impl Connection {
                 json!({"userAgent":self.identity["userAgent"],"experimentalApi":true,"models":self.models}),
             );
         }
+        if method == "codex/action" {
+            let id = str_field(&p, "sessionId")?;
+            let action = str_field(&p, "action")?;
+            let (rpc, args) = actions::operation(action, id, str_field(&p, "cwd")?, &p)?;
+            if matches!(action, "archive" | "revert") {
+                let read = self
+                    .rpc("thread/read", json!({"threadId":id,"includeTurns":false}))
+                    .await?;
+                if !matches!(
+                    read["thread"]["status"]["type"].as_str(),
+                    Some("idle" | "notLoaded")
+                ) {
+                    return Err(invalid("Wait until the turn finishes"));
+                }
+                if action == "revert" {
+                    let page=self.rpc("thread/turns/list",json!({"threadId":id,"limit":1,"sortDirection":"desc","itemsView":"notLoaded"})).await?;
+                    if page["data"][0]["id"] != args["beforeTurnId"] {
+                        return Err(invalid(
+                            "History changed. Reload the conversation before reverting",
+                        ));
+                    }
+                }
+            }
+            if action == "setModel"
+                && !self
+                    .models
+                    .iter()
+                    .any(|m| m["id"] == args["model"] && m["hidden"] != true)
+            {
+                return Err(invalid("Unknown Codex model"));
+            }
+            let result = self.rpc(rpc, args).await.map_err(|error| match error {
+                Error::Rpc { code: -32601, .. } => Error::Rpc {
+                    code: -32601,
+                    message: format!("This Codex host does not support {rpc}"),
+                    data: None,
+                },
+                other => other,
+            })?;
+            match action {
+                "search" => {
+                    for matched in result["data"].as_array().into_iter().flatten() {
+                        if let Some(row) = summary(&matched["thread"]) {
+                            self.notify("codex/discovered", row)?;
+                        }
+                    }
+                }
+                "archive" => {
+                    self.threads.lock().await.remove(id);
+                }
+                "restore" => {
+                    if let Some(row) = summary(&result["thread"]) {
+                        self.notify("codex/discovered", row)?;
+                    }
+                }
+                "setModel" => {
+                    if let Some(t) = self.threads.lock().await.get_mut(id) {
+                        t.model = str_field(&p, "key")?.to_owned();
+                        t.effort.clear();
+                        self.notify(
+                            "codex/config",
+                            json!({"sessionId":id,"options":options(t,&self.models)}),
+                        )?;
+                    }
+                }
+                "stopTerminal" if result["terminated"] == false => {
+                    return Err(invalid("Terminal was not stopped"))
+                }
+                _ => {}
+            }
+            return Ok(actions::display(action, &result));
+        }
         if method == "session/list" {
             let mut args =
                 json!({"limit":100,"sourceKinds":["cli","vscode","appServer"],"modelProviders":[]});
@@ -866,18 +939,14 @@ impl Connection {
                     .or_else(|| p["questions"][0]["question"].as_str())
                     .or_else(|| p["message"].as_str())
                     .unwrap_or(method);
-                let label = match method {
-                    "item/tool/requestUserInput" | "mcpServer/elicitation/request" => "Submit",
-                    "item/permissions/requestApproval" => "Allow for turn",
-                    _ => "Allow once",
-                };
+                let mut visible = p.clone();
+                if let Some(map) = visible.as_object_mut() {
+                    map.remove("_meta");
+                }
                 let params = json!({
                     "sessionId":id,
-                    "toolCall":{"name":method,"title":title,"rawInput":p},
-                    "options":[
-                        {"optionId":"accept","name":label,"kind":"allow_once"},
-                        {"optionId":"decline","name":"Decline","kind":"reject_once"}
-                    ]
+                    "toolCall":{"name":method,"title":title,"rawInput":visible},
+                    "options":requests::request_options(method,p)
                 });
                 self.events
                     .send(DownstreamEvent::ServerRequest {
@@ -981,6 +1050,37 @@ impl Connection {
                     }
                     self.update(id, update)?;
                 }
+            }
+            "turn/plan/updated" | "turn/diff/updated" => {
+                let diff = method == "turn/diff/updated";
+                let key = format!("relativity:{method}");
+                let mut update = json!({"sessionUpdate":"tool_call","toolCallId":key,"itemId":key,
+                    "turnId":p["turnId"],"name":method,"kind":if diff{"edit"}else{"other"},
+                    "title":if diff{"Changes"}else{"Plan"},"status":"completed"});
+                if diff {
+                    update["content"] = json!([{"type":"diff","newText":p["diff"]}]);
+                } else {
+                    let steps = p["plan"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|entry| {
+                            Some(format!(
+                                "{} · {}",
+                                entry["status"].as_str()?,
+                                entry["step"].as_str()?
+                            ))
+                        })
+                        .collect::<Vec<_>>();
+                    update["rawOutput"] = json!(steps.join("\n"));
+                }
+                self.update(id, update)?;
+            }
+            "thread/status/changed" if p["status"]["type"] == "idle" && t.turn.is_none() => {
+                self.state(id, "idle")?
+            }
+            "thread/closed" | "thread/archived" | "thread/deleted" => {
+                threads.remove(id);
             }
             "thread/tokenUsage/updated" => {
                 let usage = &p["tokenUsage"];
@@ -1176,7 +1276,28 @@ fn item_update(item: &Value, turn: Option<&str>) -> Result<Option<Value>> {
             }
             update
         }
-        _ => return Ok(None),
+        _ => {
+            // Keep unknown items visible without persisting opaque server payloads.
+            let title = match kind {
+                "hookPrompt" => "Hook prompt",
+                "functionCallOutput" => item["name"].as_str().unwrap_or("Function output"),
+                "subAgentActivity" => item["agentPath"].as_str().unwrap_or("Subagent"),
+                "imageView" => item["path"].as_str().unwrap_or("View image"),
+                "sleep" => "Wait",
+                "imageGeneration" => "Generate image",
+                "enteredReviewMode" => "Review started",
+                "exitedReviewMode" => "Review finished",
+                "contextCompaction" => "Context compacted",
+                _ => "Unsupported Codex item",
+            };
+            let detail = match kind {
+                "enteredReviewMode" | "exitedReviewMode" => item["review"].as_str(),
+                "subAgentActivity" => item["agentThreadId"].as_str(),
+                "functionCallOutput" => item["output"].as_str(),
+                _ => None,
+            };
+            json!({"sessionUpdate":"tool_call","toolCallId":item["id"],"name":kind,"kind":"other","title":title,"status":"completed","rawOutput":detail})
+        }
     };
     update["itemId"] = item["id"].clone();
     update["turnId"] = turn.into();
@@ -1360,5 +1481,26 @@ mod native_contract {
             reply,
             json!({"answers":{"beta":{"answers":["B"]},"alpha":{"answers":["A"]}}})
         );
+    }
+    #[test]
+    fn extra_items_keep_identity_without_dumping_opaque_payloads() {
+        for kind in [
+            "hookPrompt",
+            "functionCallOutput",
+            "subAgentActivity",
+            "imageView",
+            "sleep",
+            "imageGeneration",
+            "enteredReviewMode",
+            "exitedReviewMode",
+            "contextCompaction",
+            "futureKind",
+        ] {
+            let item = json!({"type":kind,"id":"i","opaque":"do-not-copy"});
+            let row = item_update(&item, Some("t")).unwrap().unwrap();
+            assert_eq!(row["itemId"], "i");
+            assert_eq!(row["turnId"], "t");
+            assert!(!row.to_string().contains("do-not-copy"));
+        }
     }
 }

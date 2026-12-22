@@ -409,3 +409,14 @@ public struct ToggleResult: Codable, Sendable, Equatable {
     public let enabled: Bool
     public let output: String
 }
+
+public struct CodexActionPage: Decodable, Sendable {
+    public struct Row: Decodable, Sendable {
+        public let title: String
+        public let detail: String
+        public let key: String?
+    }
+
+    public let rows: [Row]
+    public let nextCursor: String?
+}

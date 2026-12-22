@@ -12,6 +12,7 @@ import UIKit
 struct ConversationCanvasView: View {
     let manager: MultiHostManager
     let scopedId: ScopedSessionID
+    var onSelectSession: (ScopedSessionID) -> Void = { _ in }
     var onToggleDiff: (() -> Void)? = nil
     var onRenameSession: (() -> Void)? = nil
     var onDeleteSession: (() -> Void)? = nil
@@ -22,6 +23,7 @@ struct ConversationCanvasView: View {
     @State private var draft = ComposerDraft()
     @AppStorage(RelativityFontScale.storageKey) private var storedFontScale: Double = RelativityFontScale.defaultScale
     #else
+    @State private var showingCodexTools = false
     @State private var showingInfo = false
     @State private var inspectedApproval: ScopedApproval?
     @Environment(MobileDrafts.self) private var drafts
@@ -267,6 +269,13 @@ struct ConversationCanvasView: View {
             #else
             panel
             #endif
+        }
+        .sheet(isPresented: $showingCodexTools) {
+            CodexTools(
+                manager: manager, session: scopedId,
+                lastTurn: items.last(where: { $0.turnId?.isEmpty == false })?.turnId,
+                select: onSelectSession
+            )
         }
         .sheet(item: presentedQuestion) { draft in
             QuestionSheet(draft: draft, isHostOnline: isHostOnline) { answer in
@@ -562,6 +571,12 @@ struct ConversationCanvasView: View {
 
     @ViewBuilder
     private var sessionOverflowMenuContents: some View {
+        if summary?.harnessId == "codex" {
+            Button { showingCodexTools = true } label: {
+                Label("Codex", systemImage: "slider.horizontal.3")
+            }
+            .disabled(!isHostOnline)
+        }
         if let summary {
             Text("Mode: \(summary.executionMode.rawValue)")
             if let branch = summary.worktreeBranch {
@@ -1102,3 +1117,219 @@ extension PDFPreview: UIViewRepresentable {
     func updateUIView(_ view: PDFView, context: Context) {}
 }
 #endif
+
+private struct CodexTools: View {
+    @Environment(\.dismiss) private var dismiss
+    let manager: MultiHostManager
+    let session: ScopedSessionID
+    let lastTurn: String?
+    let select: (ScopedSessionID) -> Void
+    @State private var section = "queue"
+    @State private var rows: [CodexActionPage.Row] = []
+    @State private var cursor: String?
+    @State private var input = ""
+    @State private var editingKey: String?
+    @State private var busy = false
+    @State private var problem: String?
+    @State private var confirmation: String?
+    @State private var target: String?
+
+    private let sections = [
+        ("queue", "Queue"), ("goal", "Goal"), ("search", "Search conversations"),
+        ("archived", "Archived"), ("projects", "Projects"), ("terminals", "Background terminals"),
+        ("files", "Project files"), ("sections", "Sections"), ("memory", "Memory"),
+        ("attachments", "Thread references"), ("models", "Models"), ("providers", "Providers"),
+        ("permissions", "Permission profiles"),
+        ("skills", "Skills"), ("plugins", "Plugins"), ("hooks", "Hooks"), ("apps", "Apps"),
+        ("mcp", "MCP servers"), ("features", "Experimental features"), ("voices", "Voices"),
+        ("account", "Account"), ("limits", "Rate limits"), ("usage", "Token usage"),
+        ("remote", "Remote control"),
+    ]
+
+    private var mutation: String {
+        if section == "queue" { return editingKey == nil ? "enqueue" : "editQueued" }
+        return section == "goal" ? "setGoal" : "search"
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Picker("Codex", selection: $section) {
+                        ForEach(sections, id: \.0) { pair in Text(pair.1).tag(pair.0) }
+                    }
+                    .pickerStyle(.menu)
+                    .disabled(busy)
+                    if ["queue", "goal", "search"].contains(section) {
+                        HStack {
+                            TextField(section == "search" ? "Search" : "Enter text", text: $input, axis: .vertical)
+                                .lineLimit(1...6)
+                            Button(section == "search" ? "Search" : mutation == "enqueue" ? "Add" : "Save") {
+                                run(mutation, key: editingKey)
+                            }
+                            .disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || busy)
+                        }
+                        if editingKey != nil {
+                            Button("Cancel edit") {
+                                editingKey = nil
+                                input = ""
+                            }
+                        }
+                    }
+                }
+                if let problem { Text(problem).foregroundStyle(.red).textSelection(.enabled) }
+                if busy { ProgressView() }
+                if rows.isEmpty && !busy && problem == nil && section != "search" {
+                    Text("No entries").foregroundStyle(.secondary)
+                }
+                ForEach(rows.indices, id: \.self) { index in
+                    let row = rows[index]
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(row.title).font(.headline).textSelection(.enabled)
+                        if !row.detail.isEmpty {
+                            Text(row.detail).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                        }
+                        if section == "goal" {
+                            Button("Clear goal") { confirm("clearGoal") }.disabled(busy)
+                        } else if let key = row.key {
+                            controls(key, row.title).buttonStyle(.borderless).disabled(busy)
+                        }
+                    }.padding(.vertical, 4)
+                }
+                if let cursor {
+                    Button("Load more") { run(section, cursor: cursor) }.disabled(busy)
+                }
+                Section("Conversation") {
+                    Button("Fork conversation") { run("fork") }
+                    Button("Compact context") { confirm("compact") }
+                    Button("Archive on host") { confirm("archive") }
+                    if let lastTurn {
+                        Button("Remove last turn from history", role: .destructive) { confirm("revert", lastTurn) }
+                    }
+                }.disabled(busy)
+            }
+            .navigationTitle("Codex")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Refresh", systemImage: "arrow.clockwise") { run(section) }
+                        .disabled(busy || (section == "search" && input.isEmpty))
+                }
+            }
+            .onAppear { run(section) }
+            .onChange(of: section) {
+                input = ""
+                editingKey = nil
+                problem = nil
+                rows = []
+                cursor = nil
+                if section != "search" { run(section) }
+            }
+            .confirmationDialog(
+                confirmation == "revert"
+                    ? "Remove the last turn on the host? Files will stay unchanged." : "Apply this change on the host?",
+                isPresented: Binding(get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }),
+                titleVisibility: .visible
+            ) {
+                if let confirmation {
+                    Button("Confirm", role: .destructive) { run(confirmation, key: target) }
+                }
+            }
+        }
+        #if os(macOS)
+        .frame(minWidth: 520, minHeight: 500)
+        #endif
+    }
+
+    @ViewBuilder
+    private func controls(_ key: String, _ text: String) -> some View {
+        switch section {
+        case "queue":
+            HStack(spacing: 18) {
+                Button("Start") { run("startQueued", key: key) }
+                if cursor == nil, rows.first?.key != key, rows.allSatisfy({ $0.key != nil }) {
+                    Button("Move to top") { run("reorder", key: key) }
+                }
+                Button("Edit") {
+                    input = text
+                    editingKey = key
+                }
+                Button("Remove", role: .destructive) { confirm("removeQueued", key) }
+            }
+        case "models":
+            Button("Set for future turns") { confirm("setModel", key) }
+        case "terminals":
+            Button("Terminate", role: .destructive) { confirm("stopTerminal", key) }
+        case "search":
+            Button("Open") { open(key) }
+        case "archived":
+            Button("Restore") { confirm("restore", key) }
+        default: EmptyView()
+        }
+    }
+
+    private func confirm(_ action: String, _ key: String? = nil) {
+        target = key
+        confirmation = action
+    }
+
+    private func open(_ id: String) {
+        dismiss()
+        select(ScopedSessionID(hostId: session.hostId, sessionId: id))
+    }
+
+    private func run(_ action: String, key: String? = nil, cursor: String? = nil) {
+        guard !busy, let host = manager.connection(for: session.hostId) else {
+            problem = "Host unavailable"
+            return
+        }
+        busy = true
+        problem = nil
+        let text = input
+        Task {
+            defer { busy = false }
+            do {
+                if action == "fork" {
+                    let response = try await host.call(
+                        method: "session/fork", params: .object(["sessionId": .string(session.sessionId)])
+                    )
+                    guard let id = response["sessionId"]?.stringValue else {
+                        throw CocoaError(.coderValueNotFound)
+                    }
+                    open(id)
+                    return
+                }
+                if action != section {
+                    var order: [String] = []
+                    if action == "reorder", let key {
+                        order = [key] + rows.compactMap(\.key).filter { $0 != key }
+                    }
+                    _ = try await host.codexAction(
+                        action, session: session.sessionId, text: text, key: key, order: order
+                    )
+                    if action == "archive" || action == "setModel" {
+                        dismiss()
+                        return
+                    }
+                    if action == "revert" {
+                        await manager.openSession(session)
+                        dismiss()
+                        return
+                    }
+                    if action == "compact" {
+                        dismiss()
+                        return
+                    }
+                    editingKey = nil
+                    if input == text && ["enqueue", "editQueued", "setGoal"].contains(action) { input = "" }
+                }
+                let page = try await host.codexAction(section, session: session.sessionId, text: text, cursor: cursor)
+                if cursor == nil { rows = [] }
+                rows.append(contentsOf: page.rows)
+                self.cursor = page.nextCursor
+            } catch {
+                problem = error.localizedDescription
+            }
+        }
+    }
+}
