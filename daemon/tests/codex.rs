@@ -1022,9 +1022,24 @@ async fn report_attachments_are_scoped_to_the_authorized_workspace() {
     for dir in [&cwd, &reports, &extra, &unrelated, &base.join("cfg")] {
         std::fs::create_dir(dir).unwrap();
     }
+    let archive = reports.join("axge-tx.patch");
+    let outside = unrelated.join("outside.patch");
+    std::fs::write(&archive, b"saved").unwrap();
+    std::fs::write(&outside, b"outside").unwrap();
     std::fs::write(
         base.join("cfg/daemon.toml"),
-        format!("[attachment_roots]\n{cwd:?} = [{reports:?}]\n"),
+        format!(
+            r#"[attachment_roots]
+{cwd:?} = [{reports:?}]
+[[attachment_archives]]
+session_id = "drm"
+message_id = 'codex:["tx","result"]'
+[attachment_archives.files]
+"/tmp/axge/axge-tx.patch" = {archive:?}
+"/tmp/axge/unmentioned.patch" = {archive:?}
+"/tmp/axge/outside.patch" = {outside:?}
+"#
+        ),
     )
     .unwrap();
     let h = hub(&base, &base);
@@ -1049,7 +1064,11 @@ async fn report_attachments_are_scoped_to_the_authorized_workspace() {
         "\n\n:codex-file-citation{{path=\"{}\" purpose=\"output\"}}",
         output.display()
     ));
-    for (session, root) in [("drm", &cwd), ("other", &base.join("cfg"))] {
+    for (session, root) in [
+        ("drm", &cwd),
+        ("other", &base.join("cfg")),
+        ("same-root", &cwd),
+    ] {
         h.store
             .upsert_session(&relativityd::store::NewSessionRecord {
                 session_id: session.into(),
@@ -1106,6 +1125,42 @@ async fn report_attachments_are_scoped_to_the_authorized_workspace() {
                 assert_eq!(reply.result.unwrap()["data"], "YWJj");
             } else {
                 assert_eq!(reply.error.unwrap().code, -32602, "{session} {path:?}");
+            }
+        }
+        for item in ["result", "different"] {
+            let links = "- [独立 TX 补丁]( /tmp/axge/axge-tx.patch )\n- [other](/tmp/other/axge-tx.patch)\n- [outside](/tmp/axge/outside.patch)";
+            h.store
+                .append_event(
+                    session,
+                    "session/update",
+                    &json!({"update":{
+                        "sessionUpdate":"agent_message_chunk", "turnId":"tx", "itemId":item,
+                        "content":{"text":links}
+                    }}),
+                    5000,
+                )
+                .unwrap();
+            let key = format!("codex:{}", json!(["tx", item]));
+            for path in [
+                "/tmp/axge/axge-tx.patch",
+                "/tmp/other/axge-tx.patch",
+                "/tmp/axge/unmentioned.patch",
+                "/tmp/axge/outside.patch",
+            ] {
+                let reply = h
+                    .handle_client_request(
+                        "apple",
+                        RpcId::Int(2),
+                        "x-relativity/session.attachment",
+                        json!({"sessionId":session,"id":key,"path":path,"offset":1}),
+                    )
+                    .await;
+                if session == "drm" && item == "result" && path == "/tmp/axge/axge-tx.patch" {
+                    assert!(reply.error.is_none(), "{:?}", reply.error);
+                    assert_eq!(reply.result.unwrap(), json!({"total":5,"data":"YXZlZA=="}));
+                } else {
+                    assert_eq!(reply.error.unwrap().code, -32602, "{session} {item} {path}");
+                }
             }
         }
     }

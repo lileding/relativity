@@ -206,6 +206,7 @@ pub(crate) fn chunk<'a>(
     mut extra_roots: impl Iterator<Item = &'a Path>,
     text: &str,
     path: &str,
+    archived: Option<&Path>,
     offset: u64,
 ) -> Result<Value, AttachmentError> {
     if !root.is_absolute()
@@ -215,7 +216,12 @@ pub(crate) fn chunk<'a>(
     {
         return Err(AttachmentError::Invalid);
     }
-    let requested = Path::new(path);
+    // Verify the original link above, then apply all file checks to the saved copy.
+    let requested = match archived {
+        Some(file) if file.is_absolute() => file,
+        Some(_) => return Err(AttachmentError::Invalid),
+        None => Path::new(path),
+    };
     let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
     let directory = flags | OFlags::DIRECTORY;
     // Relative links always resolve in the session cwd. Never search for a matching basename.
@@ -277,7 +283,7 @@ mod tests {
     use super::*;
 
     fn chunk(root: &Path, text: &str, path: &str, offset: u64) -> Result<Value, AttachmentError> {
-        super::chunk(root, std::iter::empty(), text, path, offset)
+        super::chunk(root, std::iter::empty(), text, path, None, offset)
     }
 
     #[test]
@@ -297,6 +303,7 @@ mod tests {
                 [root].into_iter(),
                 &format!("[report]({name})"),
                 name,
+                None,
                 2,
             )
         };

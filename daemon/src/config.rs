@@ -75,6 +75,13 @@ pub enum ServiceAction {
     Uninstall,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct AttachmentArchive {
+    pub(crate) session_id: String,
+    pub(crate) message_id: String,
+    pub(crate) files: HashMap<String, PathBuf>,
+}
+
 #[derive(Debug, Clone, Deserialize, Default)]
 pub struct DaemonFileConfig {
     pub host_name: Option<String>,
@@ -85,6 +92,8 @@ pub struct DaemonFileConfig {
     pub max_events_per_session: Option<usize>,
     #[serde(default)]
     pub attachment_roots: HashMap<PathBuf, Vec<PathBuf>>,
+    #[serde(default)]
+    pub(crate) attachment_archives: Vec<AttachmentArchive>,
 }
 
 #[derive(Debug, Clone)]
@@ -103,6 +112,7 @@ pub struct DaemonConfig {
     pub max_events_per_session: usize,
     /// Additional read-only attachment directories keyed by exact session cwd.
     pub attachment_roots: HashMap<PathBuf, Vec<PathBuf>>,
+    pub(crate) attachment_archives: Vec<AttachmentArchive>,
 }
 
 impl DaemonConfig {
@@ -188,6 +198,7 @@ impl DaemonConfig {
             api_token,
             workspace_roots,
             attachment_roots: file_cfg.attachment_roots,
+            attachment_archives: file_cfg.attachment_archives,
             max_events_per_session,
         })
     }

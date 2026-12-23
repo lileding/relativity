@@ -833,6 +833,15 @@ impl Hub {
     async fn rpc_attachment(&self, params: Value) -> Result<Value, RpcError> {
         let data = self.config.data_dir.clone();
         let attachment_roots = self.config.attachment_roots.clone();
+        let archived = self
+            .config
+            .attachment_archives
+            .iter()
+            .filter(|entry| {
+                params["sessionId"] == entry.session_id && params["id"] == entry.message_id
+            })
+            .find_map(|entry| entry.files.get(params["path"].as_str()?))
+            .cloned();
         let store = self.store.clone();
         tokio::task::spawn_blocking(move || {
             let session = require_str(&params, "sessionId")?;
@@ -879,6 +888,7 @@ impl Hub {
                 extra_roots,
                 message["text"].as_str().unwrap_or_default(),
                 path,
+                archived.as_deref(),
                 offset,
             )
             .map_err(|e| RpcError::new(-32602, e.to_string()))

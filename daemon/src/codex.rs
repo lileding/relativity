@@ -1746,6 +1746,7 @@ mod native_contract {
             std::iter::once(scoped.as_path()),
             text,
             path,
+            None,
             0,
         )
         .unwrap();
@@ -1756,6 +1757,7 @@ mod native_contract {
             std::iter::once(other.as_path()),
             text,
             path,
+            None,
             0
         )
         .is_err());
