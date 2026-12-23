@@ -203,7 +203,7 @@ button.attachment > span { font: .88em ui-monospace, monospace; margin-inline-en
 .notice > span { display: block; white-space: pre-wrap; }
 .references { color: var(--muted); }
 .references > div { margin-block: .3em; }
-\nbody.source { display: flex; position: relative; width: max-content; min-width: 100%; }
+body.source { display: flex; position: relative; width: max-content; min-width: 100%; }
 .source pre { font-size: 1rem; padding: 0 .75em; overflow: visible; }
 .source code { font: inherit; }
 .source pre:last-child { position: relative; }

@@ -132,6 +132,43 @@ final class TranscriptTests: XCTestCase {
     }
 
     @MainActor
+    func testSourceLineNumbersStayBesideTextOnNarrowScreens() async throws {
+      #if os(macOS)
+        guard ProcessInfo.processInfo.environment["RELATIVITY_WEBKIT_TEST"] == "1" else {
+          throw XCTSkip("Run with RELATIVITY_WEBKIT_TEST=1 in a graphical login.")
+        }
+      #endif
+      let text = String(repeating: "0123456789", count: 8) + String(repeating: "\nline", count: 37)
+      let file = try await TranscriptFile(path: "report.txt", data: Data(text.utf8))
+      let preview = TextAttachmentPreview(
+        content: file.content, file: file, size: 16, failed: .constant(false))
+      let coordinator = preview.makeCoordinator()
+      let web = preview.makeWebView(coordinator)
+      web.frame = CGRect(x: 0, y: 0, width: 375, height: 680)
+      defer { withExtendedLifetime(coordinator) { web.stopLoading() } }
+      for _ in 0..<100 {
+        try await Task.sleep(for: .milliseconds(50))
+        if web.isLoading { continue }
+        let result = try await web.evaluateJavaScript(
+          """
+          (() => {
+            const numbers = document.querySelector('#numbers')
+            if (!numbers?.textContent) return null
+            const gutter = numbers.getBoundingClientRect()
+            const body = document.querySelector('code').parentElement.getBoundingClientRect()
+            return [gutter.top === body.top, gutter.right <= body.left,
+                    gutter.height === body.height, body.width > innerWidth]
+          })()
+          """)
+        if let checks = result as? [Bool] {
+          XCTAssertEqual(checks, [true, true, true, true])
+          return
+        }
+      }
+      XCTFail("The source preview did not render.")
+    }
+
+    @MainActor
     func testMarkdownMathUsesBundledSVG() async throws {
       #if os(macOS)
         guard ProcessInfo.processInfo.environment["RELATIVITY_WEBKIT_TEST"] == "1" else {
