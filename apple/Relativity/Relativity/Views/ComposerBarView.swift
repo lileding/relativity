@@ -51,7 +51,6 @@ struct ComposerBarView: View {
     let summary: SessionSummary?
 
     @Environment(\.relativityFontScale) private var fontScale
-    @Environment(\.colorScheme) private var scheme
     @State private var applyingModel = false
     @State private var macEditorHeight: CGFloat = 24
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
@@ -702,11 +701,14 @@ struct ComposerBarView: View {
 
     private var sendButton: some View {
         Button(action: sendPrompt) {
-            Image(systemName: isRunning ? "arrow.triangle.turn.up.right" : "arrow.up")
+            Image(systemName: isRunning ? "arrow.turn.up.right" : "arrow.up")
                 .font(.system(size: 14, weight: .bold))
-                .foregroundStyle(canSend ? (scheme == .dark ? Color.black : Color.white) : Color.secondary)
+                .foregroundStyle(canSend ? Color.black : Color.secondary)
                 .frame(width: 32, height: 32)
-                .background(canSend ? Color.primary : Color.primary.opacity(0.12), in: Circle())
+                .background(
+                    canSend ? Color(red: 0.97, green: 0.77, blue: 0.25) : Color.primary.opacity(0.12),
+                    in: Circle()
+                )
                 #if os(iOS)
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
