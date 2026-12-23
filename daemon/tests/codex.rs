@@ -1040,9 +1040,15 @@ async fn report_attachments_are_scoped_to_the_authorized_workspace() {
     }
     std::os::unix::fs::symlink(&other, &link).unwrap();
     let escape = reports.join("../dfly-drm-local-other/other.md");
-    let text = [&report, &sites, &note, &other, &hidden, &link, &escape]
+    let output = reports.join("水波如何记住过去.pdf");
+    std::fs::write(&output, b"abc").unwrap();
+    let mut text = [&report, &sites, &note, &other, &hidden, &link, &escape]
         .map(|path| format!("- [报告]({})", path.display()))
         .join("\n");
+    text.push_str(&format!(
+        "\n\n:codex-file-citation{{path=\"{}\" purpose=\"output\"}}",
+        output.display()
+    ));
     for (session, root) in [("drm", &cwd), ("other", &base.join("cfg"))] {
         h.store
             .upsert_session(&relativityd::store::NewSessionRecord {
@@ -1079,7 +1085,7 @@ async fn report_attachments_are_scoped_to_the_authorized_workspace() {
         let id = &page["messages"][0]["id"];
         assert!(id.is_string());
         for path in [
-            &report, &sites, &note, &other, &hidden, &unlinked, &link, &escape,
+            &report, &sites, &note, &other, &hidden, &unlinked, &link, &escape, &output,
         ] {
             let reply = h
                 .handle_client_request(
@@ -1089,7 +1095,9 @@ async fn report_attachments_are_scoped_to_the_authorized_workspace() {
                     json!({"sessionId":session,"id":id,"path":path,"offset":0}),
                 )
                 .await;
-            if path == &note || (root == &cwd && (path == &report || path == &sites)) {
+            if path == &note
+                || (root == &cwd && (path == &report || path == &sites || path == &output))
+            {
                 assert!(
                     reply.error.is_none(),
                     "{session} {path:?}: {:?}",

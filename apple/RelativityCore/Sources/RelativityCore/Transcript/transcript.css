@@ -141,7 +141,69 @@ button.attachment > span { font: .88em ui-monospace, monospace; margin-inline-en
     button[aria-label] { min-height: 44px; min-width: 44px; }
 }
 
-body.source { display: flex; position: relative; width: max-content; min-width: 100%; }
+.outputs {
+    border: 1px solid var(--line); border-radius: 16px; margin: var(--block-gap) 0;
+    background: color-mix(in srgb, var(--panel) 42%, transparent);
+}
+.output {
+    display: grid; grid-template-columns: minmax(0,1fr) auto;
+    align-items: center; padding: 6px 10px 6px 12px;
+}
+.output + .output { border-top: 1px solid var(--line); }
+.output button { font-size: var(--detail-size); color: var(--ink); }
+.output > button:first-child {
+    display: flex; align-items: center; min-height: 48px; gap: 14px;
+    text-align: start; padding: 5px 0 5px 6px; font-size: 1rem;
+}
+.output > button:first-child > :nth-child(2) { min-width: 0; overflow-wrap: anywhere; }
+.output > button:first-child > :last-child {
+    margin-left: auto; font-size: var(--detail-size); font-weight: 500; padding: 6px 0 6px 11px;
+    line-height: 1.35em; white-space: nowrap;
+    border: 1px solid var(--line); border-right: 0; border-radius: 10px 0 0 10px;
+}
+.output > button[aria-expanded] {
+    min-height: 44px; padding: 0; display: grid; align-items: center; min-width: 34px;
+    justify-items: start;
+}
+.output > button[aria-expanded] svg {
+    color: var(--muted); padding: 6px 8px 6px 5px; height: 1.35em; width: 1.2em;
+    border: 1px solid var(--line); border-left: 0; border-radius: 0 10px 10px 0;
+}
+.output > button[aria-expanded="true"] path { transform-origin: center; transform: rotate(180deg); }
+.output > div { grid-column: 1 / -1; text-align: end; }
+.output > div button { color: var(--accent); padding: 6px 10px; }
+.file-icon {
+    position: relative; display: grid; place-items: end center; flex-shrink: 0;
+    width: 26px; height: 32px; box-sizing: border-box; padding-bottom: 3px;
+    font-size: 10px; font-weight: 700; color: var(--accent);
+}
+.file-icon::before {
+    content: ""; position: absolute; inset: 0 2px; border: 1.8px solid currentColor;
+    border-radius: 4px; clip-path: polygon(0 0,65% 0,100% 25%,100% 100%,0 100%);
+}
+.file-icon::after {
+    content: ""; position: absolute; right: 2px; top: 0; width: 6px; height: 6px;
+    border: solid currentColor; border-width: 0 0 1.8px 1.8px; border-radius: 0 0 0 2px;
+    background: linear-gradient(45deg, transparent 42%, currentColor 43% 60%, transparent 61%);
+}
+.file-icon.pdf { color: light-dark(#c9312e,#ff8c80); }
+@media (max-width: 440px) {
+    .output { padding: 4px 6px; }
+    .output > button[aria-expanded] { min-width: 44px; }
+    .output > button:first-child { gap: 8px; }
+}
+.citation {
+    font-size: .8em; background: var(--panel); color: var(--muted); padding: 2px 6px;
+    white-space: nowrap; border-radius: .8em;
+}
+.notice, .references {
+    display: block; margin-block: var(--block-gap); padding: .6em .9em;
+    border: 1px solid var(--line); border-radius: 10px; font-size: var(--detail-size);
+}
+.notice > span { display: block; white-space: pre-wrap; }
+.references { color: var(--muted); }
+.references > div { margin-block: .3em; }
+\nbody.source { display: flex; position: relative; width: max-content; min-width: 100%; }
 .source pre { font-size: 1rem; padding: 0 .75em; overflow: visible; }
 .source code { font: inherit; }
 .source pre:last-child { position: relative; }

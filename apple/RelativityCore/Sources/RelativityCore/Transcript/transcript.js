@@ -12,15 +12,20 @@ const typeset = markdownMath(markdown, () => {
 markdown.linkify.set({fuzzyLink:false, fuzzyEmail:false})
 const imagePath = /\.(png|jpe?g|gif|webp)$/i
 const htmlPath = /\.html?$/i
+codexDirectives(markdown)
+function validAttachment(path) {
+    return path && !path.endsWith('/') && !/^(?:[a-z][\w+.-]*:|\/\/)|[\\\x00-\x1f]|(?:^|\/)\.\.(?:\/|$)/i.test(path)
+}
 function attachmentPath(url) {
     try {
-        const path = decodeURIComponent(url.split(/[?#]/, 1)[0])
-        if (!path || /^(?:[a-z][\w+.-]*:|\/\/)|[\\\x00-\x1f]|(?:^|\/)\.\.(?:\/|$)/i.test(path)) return null
-        return path
+        const destination = url.split(/[?#]/, 1)[0].replace(/^(?:file:\/\/|sandbox:|codex-file-mention:\/\/)(?=\/)/, '')
+        const path = decodeURIComponent(destination)
+        return validAttachment(path) ? path : null
     } catch { return null }
 }
 const validateLink = markdown.validateLink
-markdown.validateLink = url => validateLink(url) && (/^https?:\/\//i.test(url) || !!attachmentPath(url))
+markdown.validateLink = url => (validateLink(url) || url.startsWith('file:///')) &&
+    (/^https?:\/\//i.test(url) || !!attachmentPath(url))
 markdown.renderer.rules.image = (tokens, index) => {
     const token = tokens[index]
     const path = attachmentPath(token.attrGet('src'))
@@ -163,7 +168,9 @@ function renderUser(row, entry) {
 
 function renderMarkdown(row, text, id) {
     const previous = row.querySelectorAll('.math')
-    row.innerHTML = markdown.render(text)
+    const directives = []
+    row.innerHTML = markdown.render(text, {directives})
+    if (directives.length) showCodexResults(row, id, directives)
     for (const code of row.querySelectorAll('pre > code')) {
         const source = code.textContent
         const language = code.className.replace(/^language-/, '')
@@ -193,7 +200,9 @@ function renderMarkdown(row, text, id) {
     }
     bindLinks(row, id)
     typeset(row, previous)
-    row.append(copyButton('Copy', text))
+    const copy = copyButton('Copy', text)
+    if (directives.length) copy.onclick = () => post('copyCode',{text:copyCodexReply(markdown,text)})
+    row.append(copy)
 }
 
 function bindLinks(row, id) {

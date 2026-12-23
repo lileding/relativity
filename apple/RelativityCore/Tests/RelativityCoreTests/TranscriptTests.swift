@@ -234,14 +234,18 @@ final class TranscriptTests: XCTestCase {
       #endif
       let page = try XCTUnwrap(TranscriptResources.page)
       let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 375, height: 700))
+      let path = "/workspace/水波如何记住过去.pdf"
+      let text = "**hello**\n\n:codex-file-citation{path=\"\(path)\" purpose=\"output\"}"
       let entry = ConversationTimelineEntry.message(
-        TimelineItem(id: "1", role: .assistant, text: "**hello**"))
+        TimelineItem(id: "1", role: .assistant, text: text))
       var errors = [String]()
       var earlierRequests = 0
+      var previews = [String]()
       let screen = TranscriptWebView(
         entries: [entry], scale: 1, online: true, state: .idle, jump: 0, hasOlder: true
       ) { event in
         if case .older = event { earlierRequests += 1 }
+        if case .preview(let id, let file, _) = event { previews.append(id + file) }
         if case .error(let error) = event { errors.append(error) }
       }
       let bridge = screen.makeCoordinator()
@@ -267,6 +271,14 @@ final class TranscriptTests: XCTestCase {
                 getComputedStyle(document.querySelector("strong")).fontFamily.includes("Google Sans Code")
               """, arguments: [:], in: nil, contentWorld: .page)
             XCTAssertEqual(loaded as? Bool, true)
+            XCTAssertTrue(previews.isEmpty)
+            let output = try await web.evaluateJavaScript(
+              """
+              document.querySelector('.output button')?.click()
+              document.querySelector('.output')?.innerText.includes('水波如何记住过去.pdf') &&
+                !main.innerText.includes('/workspace/')
+              """)
+            XCTAssertEqual(output as? Bool, true)
             let result = try await web.evaluateJavaScript(
               """
               window.transcript.apply({topInset:52,bottomInset:120,hasOlder:false,entries:[{id:'old',role:'assistant',
@@ -275,6 +287,7 @@ final class TranscriptTests: XCTestCase {
               main.lastElementChild.getBoundingClientRect().bottom <= innerHeight - 119
               """)
             XCTAssertEqual(result as? Bool, true)
+            XCTAssertEqual(previews, ["1" + path])
             return
           }
         }

@@ -272,7 +272,7 @@ test('HTML links open an isolated preview only after a click', async t => {
   const file = '/Users/lileding/Documents/Codex/2026-12-16/ipad/Relativity-Question-Design/Preview.html'
   const label = '打开可交互设计稿，亲自试一下'
   const text = '**['+label+']('+file+')**\n\n[relative](My%20Page.HTM) [site](https://example.org/a.html) ' +
-    '[bad](../test.html) [local](file:///tmp/a.html) ![no](test.html) <iframe></iframe>'
+    '[bad](../test.html) [local](file://remote/tmp/a.html) ![no](test.html) <iframe></iframe>'
   await page.evaluate(text => window.transcript.apply({reset:true,online:true,
     entries:[{role:'assistant',id:'msg:a',messageID:'a',text}]}), text)
   assert.equal(await page.locator('button.attachment').count(),2)
@@ -305,7 +305,7 @@ test('file links in tables keep anchors separate and never load files before a c
   const text = '| 文件 | 改动 |\n| --- | --- |\n| [linux_fence-array.c]('+root+'linux_fence-array.c#L119) | ANY |\n' +
     '| [linux_fence.c]('+root+'linux_fence.c#L73-L89) | sleep |\n\n' +
     '[build](Makefile) [binary](a%20%23b(1).bin "Binary") [pdf](demo.pdf) [unknown][a]\n\n[a]: plan.dat\n\n' +
-    '[unsafe](%2e%2e/file) [bad](javascript:alert) [file](file:///tmp/a) [site](https://example.org/p#L9) https://example.org/docs\n\n`[code](a.c)`'
+    '[unsafe](%2e%2e/file) [bad](javascript:alert) [file](file://remote/tmp/a) [site](https://example.org/p#L9) https://example.org/docs\n\n`[code](a.c)`'
   await page.evaluate(text => window.transcript.apply({reset:true,online:true,mobile:true,
     entries:[{role:'assistant',id:'msg:1',messageID:'1',text}]}), text)
   assert.equal(await page.locator('td .attachment').count(), 2)
@@ -537,4 +537,89 @@ $\pdv{\psi}{t}$ 与 $\text{能量}\quad E=mc^2$`
   assert.equal(await page.locator('[data-mml-node="merror"]').count(),0)
   assert.deepEqual(await page.evaluate(()=>events.filter(e=>e.violation)),[])
   assert.deepEqual(errors,[])
+})
+
+test('Codex directives preserve prose, isolate code and open only the selected message file', async t => {
+  const browser = await chromium.launch({
+    executablePath: process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    chromiumSandbox: true
+  })
+  t.after(() => browser.close())
+  const page = await browser.newPage({viewport:{width:320,height:700},offline:true})
+  await page.addInitScript(() => {
+    window.events = []
+    window.webkit = {messageHandlers:{transcript:{postMessage:e => events.push(e)}}}
+  })
+  await page.goto(pathToFileURL(path.join(__dirname, '../RelativityCore/Sources/RelativityCore/Transcript/index.html')).href)
+  const render = text => page.evaluate(text => window.transcript.apply({online:true,mobile:true,phone:true,dark:true,
+    entries:[{role:'assistant',id:'msg:a',messageID:'a',text}]}), text)
+  const pdf = '/workspace/水波如何记住过去 #1 [a].pdf'
+  const output = ':codex-file-citation{path="'+pdf+'" purpose="output"}'
+  const article = page.locator('article')
+  await render('**PDF 阅读版**\n\n'+output.slice(0,-1))
+  assert.equal(await article.locator('.outputs').count(),0)
+  assert.doesNotMatch(await article.innerText(),/codex-file|workspace/)
+  const text = '**PDF 阅读版**\n\n'+output+'\n\n**Markdown 可编辑版**\n\n'+
+    '::codex-file-citation{purpose="output" path="/workspace/水波.md"}\n\n'+output+'\n\n末段。'
+  await render(text)
+  await render(text)
+  assert.equal(await article.locator('.outputs').count(),1)
+  assert.equal(await article.locator('.outputs .output').count(),2)
+  assert.equal(await article.locator('p').last().innerText(),'末段。')
+  assert.doesNotMatch(await article.innerText(),/codex-file|workspace/)
+  assert.match(await article.innerText(),/末段。[^]*水波如何记住过去 #1 \[a\].pdf[^]*水波.md/)
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+  assert.equal(await page.evaluate(()=>events.some(e=>['preview','thumbnail','openLink'].includes(e.action))),false)
+  await article.getByRole('button',{name:'Open 水波.md',exact:true}).click({timeout:2000})
+  await article.locator('.outputs .output').first().getByText('Open',{exact:true}).click()
+  await article.getByRole('button',{name:'Copy',exact:true}).click()
+  assert.deepEqual(await page.evaluate(()=>events.filter(e=>e.action==='preview')),[
+    {action:'preview',id:'a',path:'/workspace/水波.md'},{action:'preview',id:'a',path:pdf}
+  ])
+  const copied = await page.evaluate(()=>events.find(e=>e.action==='copyCode').text)
+  assert.doesNotMatch(copied,/codex-file-citation|\/workspace\//)
+  assert.match(copied,/\*\*PDF 阅读版\*\*[^]*水波如何记住过去 #1 \[a\].pdf/)
+  await article.getByRole('button',{name:'More actions for 水波.md'}).click()
+  await article.getByRole('button',{name:'Copy path',exact:true}).click()
+  assert.equal(await page.evaluate(()=>events.at(-1).text),'/workspace/水波.md')
+  await render('`'+output+'` 与 '+output+'\n\n[paper](https://example.org) $x^2$')
+  await article.getByRole('button',{name:'Copy',exact:true}).click()
+  assert.equal(await page.evaluate(()=>events.filter(e=>e.action==='copyCode').at(-1).text),
+    '`'+output+'` 与 水波如何记住过去 #1 [a].pdf\n\n[paper](https://example.org) $x^2$')
+  await render('见 :codex-file-citation{path="src/main.rs" purpose="source" line_range_start=7 line_range_end=11}。\n\n'+
+    '::code-comment{file="a.c" start=8 title="[P1] Fix" body="Check {x} <img src=x>"}\n\n'+
+    '【F:b.c†L2-L4】 [PDF](sandbox:/tmp/a.pdf) [note](file:///tmp/n%20b.md) [name](codex-file-mention:///tmp/f.md)\n\n'+
+    '::codex-inline-vis{file="plot.html"}')
+  assert.doesNotMatch(await article.innerText(),/codex-|code-comment|【F:/)
+  assert.match(await article.innerText(),/Check \{x\} <img src=x>/)
+  assert.equal(await article.locator('img,iframe,a').count(),0)
+  for (const control of await article.locator('button.attachment').all()) await control.click()
+  assert.deepEqual(await page.evaluate(()=>events.filter(e=>e.action==='preview').slice(2).map(e=>[e.path,e.line??null])),[
+    ['src/main.rs',7],['a.c',8],['b.c',2],['/tmp/a.pdf',null],['/tmp/n b.md',null],['/tmp/f.md',null],['plot.html',null]
+  ])
+  await render('::browser-complete{title="Checked docs"}\n::git-commit{hash="abc123"}\n::created-thread{threadId="123"}\n\n'+
+    ':::github-details{summary="Changes" open="true"}\n**important**\n:::\n\n'+
+    '<oai-mem-citation>\n<citation_entries>\nMEMORY.md:2-4|note=[one]\n</citation_entries>\n<rollout_ids>\nprivate-id\n</rollout_ids>\n</oai-mem-citation>')
+  assert.match(await article.innerText(),/Checked docs[^]*abc123[^]*Changes[^]*important/)
+  assert.doesNotMatch(await article.innerText(),/::|rollout|private-id|oai-mem/)
+  assert.match(await article.textContent(),/MEMORY.md:2-4/)
+  await render(':::writing{title="Reply"}\n**draft**\n:::\n\n:::task-stub{title="Fix"}\nSteps\n:::\n\n'+
+    '::automation-update{mode="create" name="Daily" prompt="Check docs"}\n::inbox-item{title="Review" summary="Ready"}\n'+
+    '::git-create-pr{title="Patch" url="https://example.org/pr"}\n::scheduled-task-receipt{id=456}')
+  assert.match(await article.innerText(),/Reply[^]*draft[^]*Fix[^]*Steps[^]*Daily[^]*Check docs[^]*Ready[^]*Patch[^]*Scheduled task/)
+  assert.doesNotMatch(await article.innerText(),/::/)
+  assert.equal(await page.evaluate(()=>events.filter(e=>e.action==='openLink').length),0)
+  await render('<proposed_plan>\n1. **Review** the patch\n2. Run tests\n</proposed_plan>\n\n'+
+    'References \ue200cite\ue202turn1search0\ue202turn1search2\ue201 and \ue200filecite\ue202turn0file0\ue201.\n\n'+
+    '`\ue200cite\ue202turn1search0\ue201`')
+  assert.equal(await article.locator('details[open] li').count(),2)
+  assert.equal(await article.locator('code').innerText(),'\ue200cite\ue202turn1search0\ue201')
+  assert.equal(await article.locator('.citation').count(),3)
+  assert.equal(await article.locator('a').count(),0)
+  assert.doesNotMatch(await article.locator('p').first().innerText(),/turn\d|\ue200/)
+  await render('`'+output+'`\n\n~~~\n'+output+'\n~~~\n\n\\'+output+'\n\n:unknown{x=1}\n\n'+
+    ':codex-file-citation{path="../outside" purpose="output"}\n\n:codex-file-citation{path="x" path="y"}')
+  assert.equal(await article.locator('button.attachment,.outputs').count(),0)
+  assert.deepEqual(await article.locator('code').allTextContents(),[output,output+'\n'])
+  assert.match(await article.innerText(),/:unknown\{x=1\}/)
 })

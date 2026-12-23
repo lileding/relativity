@@ -102,17 +102,103 @@ pub(crate) fn input_bytes(block: &Value) -> Option<(&'static str, Vec<u8>)> {
     (!bytes.is_empty() && bytes.len() <= MAX_BYTES as usize).then_some((ext, bytes))
 }
 
+// A citation carries a literal path, unlike a URL in a Markdown destination.
+fn directive_path(line: &str) -> Option<String> {
+    if let Some(legacy) = line.strip_prefix("【F:") {
+        let (path, lines) = legacy.split_once('】')?.0.split_once("†L")?;
+        let valid = |number: &str| number.parse::<u32>().is_ok_and(|n| n > 0);
+        let (start, end) = lines.split_once("-L").unwrap_or((lines, lines));
+        return (valid(start) && valid(end)).then(|| path.to_owned());
+    }
+    let (name, mut rest) = line.split_once('{')?;
+    let key = match name {
+        ":codex-file-citation" | "::codex-file-citation" => "path",
+        "::code-comment" | "::codex-inline-vis" => "file",
+        _ => return None,
+    };
+    let mut path = None;
+    let mut keys = std::collections::HashSet::new();
+    loop {
+        rest = rest.trim_start_matches([' ', '\t']);
+        if rest.starts_with('}') {
+            return path;
+        }
+        let (key_name, value) = rest.split_once('=')?;
+        if key_name.is_empty()
+            || !key_name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+            || !keys.insert(key_name)
+        {
+            return None;
+        }
+        if value.starts_with('"') {
+            let mut json = serde_json::Deserializer::from_str(value).into_iter::<String>();
+            let decoded = json.next()?.ok()?;
+            if key_name == key {
+                path = Some(decoded);
+            }
+            rest = &value[json.byte_offset()..];
+        } else {
+            let end = value.find([' ', '\t', '}'])?;
+            if end == 0 || key_name == key || value[..end].contains(['{', '"']) {
+                return None;
+            }
+            rest = &value[end..];
+        }
+        if !rest.starts_with([' ', '\t', '}']) {
+            return None;
+        }
+    }
+}
+
 fn references(text: &str, path: &str) -> bool {
-    Parser::new_ext(text, Options::ENABLE_TABLES).any(|event| {
-        let Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) = event else {
-            return false;
-        };
-        // Split before decoding so a literal %23 in a filename stays part of the path.
-        let destination = dest_url.split(['#', '?']).next().unwrap_or_default();
-        percent_encoding::percent_decode_str(destination)
-            .decode_utf8()
-            .is_ok_and(|s| s == path)
-    })
+    let mut code = false;
+    for (event, range) in Parser::new_ext(text, Options::ENABLE_TABLES).into_offset_iter() {
+        match event {
+            Event::Start(Tag::CodeBlock(_)) => code = true,
+            Event::End(pulldown_cmark::TagEnd::CodeBlock) => code = false,
+            Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) => {
+                // Split before decoding so %23 in a filename stays part of the path.
+                let url = dest_url.split(['#', '?']).next().unwrap_or_default();
+                let destination = url
+                    .strip_prefix("file://")
+                    .or_else(|| url.strip_prefix("sandbox:"))
+                    .or_else(|| url.strip_prefix("codex-file-mention://"));
+                if destination.is_some_and(|s| !s.starts_with('/') || s.starts_with("//")) {
+                    continue;
+                }
+                if percent_encoding::percent_decode_str(destination.unwrap_or(url))
+                    .decode_utf8()
+                    .is_ok_and(|s| s == path)
+                {
+                    return true;
+                }
+            }
+            Event::Text(_) if !code => {
+                // Use source offsets: brackets and emphasis inside filenames can split text events.
+                for (offset, _) in text[range.clone()].match_indices([':', '【']) {
+                    let start = range.start + offset;
+                    let source = &text[start..];
+                    if !(source.starts_with(":codex-")
+                        || source.starts_with("::codex-")
+                        || source.starts_with("::code-comment{")
+                        || source.starts_with("【F:"))
+                        || text[..start].ends_with(['\\', ':'])
+                    {
+                        continue;
+                    }
+                    if directive_path(source.lines().next().unwrap_or_default()).as_deref()
+                        == Some(path)
+                    {
+                        return true;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 pub(crate) fn chunk<'a>(
@@ -259,6 +345,50 @@ mod tests {
             std::os::unix::fs::symlink(&file, root.join("other.png")).unwrap();
             assert!(chunk(root, "[x](other.png)", "other.png", 0).is_err());
         }
+    }
+
+    #[test]
+    fn codex_references_require_an_exact_file_outside_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let file = root.join("水波 #1 [a].pdf");
+        let path = file.to_str().unwrap();
+        std::fs::write(&file, b"sample").unwrap();
+        let output = format!(r#":codex-file-citation{{path="{path}" purpose="output"}}"#);
+        for text in [
+            format!("**PDF**\n\n{output}\n\n正文"),
+            format!(
+                r#"见 :codex-file-citation{{purpose="source" path="{path}" line_range_start=7}}"#
+            ),
+            format!(r#"::code-comment{{title="Review" body="Check {{x}}" file="{path}" start=1}}"#),
+            format!(r#"::codex-inline-vis{{file="{path}"}}"#),
+            format!("【F:{path}†L7-L9】"),
+        ] {
+            assert_eq!(
+                chunk(root, &text, path, 1).unwrap()["data"],
+                "YW1wbGU=",
+                "{text}"
+            );
+        }
+        for text in [
+            format!("`{output}`"),
+            format!("~~~\n{output}\n~~~"),
+            format!("    {output}"),
+            format!("\\{output}"),
+            format!(r#":codex-file-citation{{path="abc" path="{path}"}}"#),
+            format!(r#":codex-file-citation{{path="{path}.bak"}}"#),
+            format!(r#":codex-file-citation{{label="{path}"}}"#),
+            format!(r#"::git-commit{{path="{path}"}}"#),
+            output.trim_end_matches('}').to_owned(),
+        ] {
+            assert!(chunk(root, &text, path, 0).is_err(), "{text}");
+        }
+        let encoded = path.replace(' ', "%20").replace('#', "%23");
+        for url in ["file://", "sandbox:", "codex-file-mention://"] {
+            let text = format!("[report]({url}{encoded}#L7)");
+            assert_eq!(chunk(root, &text, path, 0).unwrap()["total"], 6);
+        }
+        assert!(!references(&format!("[x](file://host{encoded})"), path));
     }
 
     #[test]
